@@ -2,6 +2,8 @@ package com.bhukkad.support.config;
 
 import com.bhukkad.common.security.PlatformJwtAuthFilter;
 import com.bhukkad.common.security.PlatformJwtProperties;
+import com.bhukkad.common.security.ServiceAuthProperties;
+import com.bhukkad.common.security.ServiceJwtAuthFilter;
 import com.bhukkad.common.web.SecurityHeadersFilter;
 import jakarta.servlet.http.HttpServletResponse;
 import org.springframework.beans.factory.ObjectProvider;
@@ -25,17 +27,23 @@ import java.nio.charset.StandardCharsets;
  * gateway-verified identity JWT; roles are enforced at the controller via
  * {@code @PreAuthorize} (Track A — the dev-only in-memory basic-auth stub was
  * removed per the migration execution plan §0.P4/§Phase0.3).
+ *
+ * <p>Service-mesh leg: order proxies dispute operations (file/list/resolve)
+ * onto this service. The mesh token filter authenticates those calls as
+ * {@code ROLE_SERVICE}; controllers mapping the mesh calls accept either the
+ * service principal or the matching user role.</p>
  */
 @Configuration
 @EnableWebSecurity
 @EnableMethodSecurity
-@EnableConfigurationProperties(PlatformJwtProperties.class)
+@EnableConfigurationProperties({PlatformJwtProperties.class, ServiceAuthProperties.class})
 public class SupportSecurityConfig {
 
     @Bean
     public SecurityFilterChain supportSecurityFilterChain(HttpSecurity http,
                                                           SecurityHeadersFilter securityHeadersFilter,
-                                                          ObjectProvider<PlatformJwtAuthFilter> jwtAuthFilter)
+                                                          ObjectProvider<PlatformJwtAuthFilter> jwtAuthFilter,
+                                                          ObjectProvider<ServiceJwtAuthFilter> serviceJwtAuthFilter)
             throws Exception {
         http
                 .csrf(AbstractHttpConfigurer::disable)
@@ -50,6 +58,11 @@ public class SupportSecurityConfig {
                         .anyRequest().authenticated());
 
         http.addFilterBefore(securityHeadersFilter, UsernamePasswordAuthenticationFilter.class);
+        ServiceJwtAuthFilter serviceFilter = serviceJwtAuthFilter.getIfAvailable();
+        if (serviceFilter != null) {
+            // Must run before the user JWT filter (service leg first).
+            http.addFilterBefore(serviceFilter, UsernamePasswordAuthenticationFilter.class);
+        }
         PlatformJwtAuthFilter filter = jwtAuthFilter.getIfAvailable();
         if (filter != null) {
             http.addFilterBefore(filter, UsernamePasswordAuthenticationFilter.class);
