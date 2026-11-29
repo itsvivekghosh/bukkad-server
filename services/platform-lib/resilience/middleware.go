@@ -1,7 +1,6 @@
 package resilience
 
 import (
-	"context"
 	"sync"
 	"time"
 
@@ -10,14 +9,14 @@ import (
 
 // ResilienceMiddleware wraps Fiber handlers with circuit breaker protection.
 type ResilienceMiddleware struct {
-	mu      sync.RWMutex
-	cbs     map[string]*CircuitBreaker
+	mu   sync.RWMutex
+	cbs  map[string]*CircuitBreaker
 }
 
 // NewResilienceMiddleware creates a new resilience middleware.
 func NewResilienceMiddleware() *ResilienceMiddleware {
 	return &ResilienceMiddleware{
-		circuitBreakers: make(map[string]*CircuitBreaker),
+		cbs: make(map[string]*CircuitBreaker),
 	}
 }
 
@@ -31,13 +30,12 @@ func (r *ResilienceMiddleware) Middleware() fiber.Handler {
 			return c.Next()
 		})
 	}
-
 }
 
 // getOrCreateCircuitBreaker returns or creates a circuit breaker for a route.
 func (r *ResilienceMiddleware) getOrCreateCircuitBreaker(route string) *CircuitBreaker {
 	r.mu.RLock()
-	cb, ok := r.circuitBreakers[route]
+	cb, ok := r.cbs[route]
 	r.mu.RUnlock()
 
 	if ok {
@@ -48,13 +46,11 @@ func (r *ResilienceMiddleware) getOrCreateCircuitBreaker(route string) *CircuitB
 	defer r.mu.Unlock()
 
 	// Double-check after acquiring write lock
-	if cb, ok := r.circuitBreakers[route]; ok {
+	if cb, ok := r.cbs[route]; ok {
 		return cb
 	}
 
 	cb = NewCircuitBreaker(5, 30*time.Second)
-	r.circuitBreakers[route] = cb
+	r.cbs[route] = cb
 	return cb
 }
-
-var _ error = ErrCircuitBreakerOpen
