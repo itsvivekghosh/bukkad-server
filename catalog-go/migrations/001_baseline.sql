@@ -1,9 +1,0 @@
-CREATE TABLE IF NOT EXISTS restaurants (id UUID PRIMARY KEY DEFAULT gen_random_uuid(), name TEXT, rating NUMERIC DEFAULT 0, is_active BOOLEAN DEFAULT true, created_at TIMESTAMPTZ DEFAULT now(), updated_at TIMESTAMPTZ DEFAULT now());
-CREATE TABLE IF NOT EXISTS categories (id UUID PRIMARY KEY DEFAULT gen_random_uuid(), restaurant_id UUID, name TEXT, sort_order INT, created_at TIMESTAMPTZ DEFAULT now());
-CREATE TABLE IF NOT EXISTS cuisines (id UUID PRIMARY KEY DEFAULT gen_random_uuid(), name TEXT UNIQUE, is_active BOOLEAN DEFAULT true, created_at TIMESTAMPTZ DEFAULT now());
-CREATE TABLE IF NOT EXISTS menu_items (id UUID PRIMARY KEY DEFAULT gen_random_uuid(), restaurant_id UUID, name TEXT, price NUMERIC, is_available BOOLEAN DEFAULT true, created_at TIMESTAMPTZ DEFAULT now(), updated_at TIMESTAMPTZ DEFAULT now());
-CREATE TABLE IF NOT EXISTS inventory (id UUID PRIMARY KEY DEFAULT gen_random_uuid(), menu_item_id UUID, stock INT DEFAULT 0, low_stock_threshold INT DEFAULT 5);
-CREATE TABLE IF NOT EXISTS reviews (id UUID PRIMARY KEY DEFAULT gen_random_uuid(), user_id UUID, entity_type TEXT, entity_id UUID, rating INT, content TEXT, status TEXT DEFAULT 'APPROVED', helpful_count INT DEFAULT 0, created_at TIMESTAMPTZ DEFAULT now());
-CREATE TABLE IF NOT EXISTS dynamic_pricing_rules (id UUID PRIMARY KEY DEFAULT gen_random_uuid(), restaurant_id UUID, name TEXT, multiplier NUMERIC, is_active BOOLEAN DEFAULT true, created_at TIMESTAMPTZ DEFAULT now());
-CREATE TABLE IF NOT EXISTS inventory_alerts (id UUID PRIMARY KEY DEFAULT gen_random_uuid(), menu_item_id UUID, current_stock INT, threshold INT, acknowledged BOOLEAN DEFAULT false, created_at TIMESTAMPTZ DEFAULT now());
-CREATE TABLE IF NOT EXISTS tenants (id UUID PRIMARY KEY DEFAULT gen_random_uuid(), name TEXT, slug TEXT UNIQUE, is_active BOOLEAN DEFAULT true, created_at TIMESTAMPTZ DEFAULT now());
