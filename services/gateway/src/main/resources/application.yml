@@ -21,6 +21,19 @@ spring:
     lazy-initialization: true
     banner-mode: "off"
     allow-bean-definition-overriding: true
+  # H2 in-memory database for gateway (no real DB needed)
+  datasource:
+    url: jdbc:h2:mem:gateway;DB_CLOSE_DELAY=-1;DB_CLOSE_ON_EXIT=FALSE
+    driver-class-name: org.h2.Driver
+    username: sa
+    password:
+  h2:
+    console:
+      enabled: false
+  jpa:
+    database-platform: org.hibernate.dialect.H2Dialect
+    hibernate:
+      ddl-auto: none
   task:
     scheduling:
       pool:
@@ -142,7 +155,7 @@ app:
   # pod DNS names.
   # ---------------------------------------------------------------------------
   routes:
-    identity-uri: http://identity:8080
+    identity-uri: http://identity:8081
 
     # commerce = order + payment + delivery
     order-uri: http://commerce:8080

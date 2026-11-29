@@ -1,0 +1,213 @@
+openapi: 3.0.3
+info:
+  title: Bhukkad Backend API
+  description: REST API for the Bhukkad food delivery platform
+  version: 1.0.0
+  contact:
+    name: Bhukkad Team
+    email: api@bhukkad.com
+
+servers:
+  - url: http://localhost:8000
+    description: Gateway (production)
+  - url: http://localhost:8080
+    description: Identity service (direct)
+  - url: http://localhost:8081
+    description: Catalog service (direct)
+  - url: http://localhost:8082
+    description: Commerce service (direct)
+  - url: http://localhost:8083
+    description: Engagement service (direct)
+  - url: http://localhost:8084
+    description: Admin service (direct)
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+
+  schemas:
+    Error:
+      type: object
+      properties:
+        code:
+          type: string
+        message:
+          type: string
+
+    Success:
+      type: object
+      properties:
+        success:
+          type: boolean
+        data:
+          type: object
+
+    User:
+      type: object
+      properties:
+        id:
+          type: integer
+        email:
+          type: string
+        full_name:
+          type: string
+        phone_number:
+          type: string
+        role:
+          type: string
+        is_active:
+          type: boolean
+
+    Restaurant:
+      type: object
+      properties:
+        id:
+          type: integer
+        name:
+          type: string
+        address:
+          type: string
+        cuisine_id:
+          type: integer
+        is_active:
+          type: boolean
+
+    Order:
+      type: object
+      properties:
+        id:
+          type: integer
+        customer_id:
+          type: integer
+        restaurant_id:
+          type: integer
+        status:
+          type: string
+        total_amount:
+          type: number
+        created_at:
+          type: string
+          format: date-time
+
+security:
+  - bearerAuth: []
+
+paths:
+  /health:
+    get:
+      summary: Health check
+      responses:
+        '200':
+          description: Service is healthy
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Success'
+
+  /api/v1/auth/login:
+    post:
+      summary: User login
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, password]
+              properties:
+                email:
+                  type: string
+                password:
+                  type: string
+      responses:
+        '200':
+          description: Login successful
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Success'
+
+  /api/v1/users/me:
+    get:
+      summary: Get current user profile
+      responses:
+        '200':
+          description: User profile
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/User'
+
+  /api/v1/restaurants:
+    get:
+      summary: List restaurants
+      parameters:
+        - name: offset
+          in: query
+          schema:
+            type: integer
+            default: 0
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            default: 20
+      responses:
+        '200':
+          description: List of restaurants
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Restaurant'
+
+  /api/v1/orders:
+    post:
+      summary: Create order
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [restaurant_id, items]
+              properties:
+                restaurant_id:
+                  type: integer
+                items:
+                  type: array
+                  items:
+                    type: object
+      responses:
+        '201':
+          description: Order created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Order'
+
+  /api/v1/loyalty/me:
+    get:
+      summary: Get my loyalty points
+      responses:
+        '200':
+          description: Loyalty points
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Success'
+
+  /api/v1/admin/audit-trail:
+    get:
+      summary: Get audit trail (admin only)
+      responses:
+        '200':
+          description: Audit trail
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Success'

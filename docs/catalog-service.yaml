@@ -1,0 +1,607 @@
+openapi: 3.0.3
+info:
+  title: Bhukkad Catalog Service API
+  description: Restaurant and menu catalog service for Bhukkad platform
+  version: 1.0.0
+  contact:
+    name: Bhukkad Platform Team
+    email: platform@bhukkad.com
+servers:
+  - url: http://localhost:8082/api/v1
+    description: Development server
+  - url: https://api.bhukkad.com/catalog/v1
+    description: Production server
+security:
+  - BearerAuth: []
+tags:
+  - name: Restaurants
+    description: Restaurant management endpoints
+  - name: Categories
+    description: Category management endpoints
+  - name: Menu Items
+    description: Menu item management endpoints
+  - name: Inventory
+    description: Inventory management endpoints
+  - name: Search
+    description: Search and filter endpoints
+paths:
+  /health:
+    get:
+      tags:
+        - Health
+      summary: Health check endpoint
+      responses:
+        '200':
+          description: Service is healthy
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    example: ok
+                  service:
+                    type: string
+                    example: catalog
+                  timestamp:
+                    type: string
+                    format: date-time
+  /restaurants:
+    get:
+      tags:
+        - Restaurants
+      summary: List restaurants with filters
+      parameters:
+        - name: q
+          in: query
+          schema:
+            type: string
+          description: Search query
+        - name: city
+          in: query
+          schema:
+            type: string
+        - name: cuisine
+          in: query
+          schema:
+            type: string
+        - name: min_rating
+          in: query
+          schema:
+            type: number
+            minimum: 0
+            maximum: 5
+        - name: lat
+          in: query
+          schema:
+            type: number
+        - name: lng
+          in: query
+          schema:
+            type: number
+        - name: radius_km
+          in: query
+          schema:
+            type: number
+            default: 10
+        - name: page
+          in: query
+          schema:
+            type: integer
+            default: 1
+        - name: page_size
+          in: query
+          schema:
+            type: integer
+            default: 20
+            maximum: 100
+      responses:
+        '200':
+          description: List of restaurants
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Restaurant'
+                  total:
+                    type: integer
+                  page:
+                    type: integer
+                  page_size:
+                    type: integer
+  /restaurants:
+    post:
+      tags:
+        - Restaurants
+      summary: Create a new restaurant
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RestaurantRequest'
+      responses:
+        '201':
+          description: Restaurant created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Restaurant'
+  /restaurants/{id}:
+    get:
+      tags:
+        - Restaurants
+      summary: Get restaurant by ID
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Restaurant details
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Restaurant'
+        '404':
+          description: Not found
+  /restaurants/{id}:
+    put:
+      tags:
+        - Restaurants
+      summary: Update restaurant
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RestaurantRequest'
+      responses:
+        '200':
+          description: Restaurant updated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Restaurant'
+  /restaurants/{id}:
+    delete:
+      tags:
+        - Restaurants
+      summary: Delete restaurant
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Restaurant deleted
+        '404':
+          description: Not found
+  /categories:
+    get:
+      tags:
+        - Categories
+      summary: List categories
+      responses:
+        '200':
+          description: List of categories
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Category'
+  /categories:
+    post:
+      tags:
+        - Categories
+      summary: Create category
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CategoryRequest'
+      responses:
+        '201':
+          description: Category created
+  /menu-items:
+    get:
+      tags:
+        - Menu Items
+      summary: List menu items
+      parameters:
+        - name: restaurant_id
+          in: query
+          schema:
+            type: string
+            format: uuid
+        - name: category_id
+          in: query
+          schema:
+            type: string
+            format: uuid
+        - name: page
+          in: query
+          schema:
+            type: integer
+            default: 1
+        - name: page_size
+          in: query
+          schema:
+            type: integer
+            default: 20
+      responses:
+        '200':
+          description: List of menu items
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/MenuItem'
+                  total:
+                    type: integer
+  /menu-items:
+    post:
+      tags:
+        - Menu Items
+      summary: Create menu item
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MenuItemRequest'
+      responses:
+        '201':
+          description: Menu item created
+  /inventory/reserve:
+    post:
+      tags:
+        - Inventory
+      summary: Reserve inventory
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - items
+              properties:
+                items:
+                  type: array
+                  items:
+                    type: object
+                    required:
+                      - menu_item_id
+                      - quantity
+                    properties:
+                      menu_item_id:
+                        type: string
+                        format: uuid
+                      quantity:
+                        type: integer
+                        minimum: 1
+      responses:
+        '200':
+          description: Inventory reserved
+        '409':
+          description: Insufficient inventory
+components:
+  securitySchemes:
+    BearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+  schemas:
+    Restaurant:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        description:
+          type: string
+        address:
+          type: string
+        city:
+          type: string
+        state:
+          type: string
+        pincode:
+          type: string
+        latitude:
+          type: number
+          format: double
+        longitude:
+          type: number
+          format: double
+        phone:
+          type: string
+        email:
+          type: string
+          format: email
+        image_url:
+          type: string
+        is_active:
+          type: boolean
+        is_open:
+          type: boolean
+        rating:
+          type: number
+          format: float
+        review_count:
+          type: integer
+        min_order:
+          type: number
+          format: double
+        delivery_fee:
+          type: number
+          format: double
+        delivery_time:
+          type: integer
+        cuisines:
+          type: array
+          items:
+            type: string
+        tags:
+          type: array
+          items:
+            type: string
+        opening_hours:
+          type: object
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+    RestaurantRequest:
+      type: object
+      required:
+        - name
+        - address
+        - city
+        - state
+        - pincode
+        - latitude
+        - longitude
+        - phone
+      properties:
+        name:
+          type: string
+        description:
+          type: string
+        address:
+          type: string
+        city:
+          type: string
+        state:
+          type: string
+        pincode:
+          type: string
+        latitude:
+          type: number
+          format: double
+        longitude:
+          type: number
+          format: double
+        phone:
+          type: string
+        email:
+          type: string
+          format: email
+        image_url:
+          type: string
+        is_active:
+          type: boolean
+          default: true
+        is_open:
+          type: boolean
+          default: true
+        min_order:
+          type: number
+          format: double
+        delivery_fee:
+          type: number
+          format: double
+        delivery_time:
+          type: integer
+        cuisines:
+          type: array
+          items:
+            type: string
+        tags:
+          type: array
+          items:
+            type: string
+        opening_hours:
+          type: object
+    Category:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        description:
+          type: string
+        image_url:
+          type: string
+        is_active:
+          type: boolean
+        display_order:
+          type: integer
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+    CategoryRequest:
+      type: object
+      required:
+        - name
+      properties:
+        name:
+          type: string
+        description:
+          type: string
+        image_url:
+          type: string
+        is_active:
+          type: boolean
+          default: true
+        display_order:
+          type: integer
+    MenuItem:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        restaurant_id:
+          type: string
+          format: uuid
+        category_id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        description:
+          type: string
+        price:
+          type: number
+          format: double
+        is_veg:
+          type: boolean
+        is_active:
+          type: boolean
+        image_url:
+          type: string
+        nutrition_info:
+          type: object
+        tags:
+          type: array
+          items:
+            type: string
+        variants:
+          type: array
+          items:
+            $ref: '#/components/schemas/MenuItemVariant'
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+    MenuItemRequest:
+      type: object
+      required:
+        - restaurant_id
+        - category_id
+        - name
+        - price
+      properties:
+        restaurant_id:
+          type: string
+          format: uuid
+        category_id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        description:
+          type: string
+        price:
+          type: number
+          format: double
+        is_veg:
+          type: boolean
+        image_url:
+          type: string
+        nutrition_info:
+          type: object
+        tags:
+          type: array
+          items:
+            type: string
+        variants:
+          type: array
+          items:
+            $ref: '#/components/schemas/MenuItemVariantRequest'
+    MenuItemVariant:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        menu_item_id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        price_adjustment:
+          type: number
+          format: double
+        is_active:
+          type: boolean
+        display_order:
+          type: integer
+        created_at:
+          type: string
+          format: date-time
+    MenuItemVariantRequest:
+      type: object
+      required:
+        - name
+        - price_adjustment
+      properties:
+        name:
+          type: string
+        price_adjustment:
+          type: number
+          format: double
+        is_active:
+          type: boolean
+          default: true
+        display_order:
+          type: integer

@@ -1,0 +1,493 @@
+package model
+
+import (
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/shopspring/decimal"
+)
+
+// Restaurant represents a restaurant
+type Restaurant struct {
+	ID          uuid.UUID       `json:"id" db:"id"`
+	Name        string          `json:"name" db:"name"`
+	Description string          `json:"description,omitempty" db:"description"`
+	Address     string          `json:"address" db:"address"`
+	City        string          `json:"city" db:"city"`
+	State       string          `json:"state" db:"state"`
+	Pincode     string          `json:"pincode" db:"pincode"`
+	Latitude    decimal.Decimal `json:"latitude" db:"latitude"`
+	Longitude   decimal.Decimal `json:"longitude" db:"longitude"`
+	Phone       string          `json:"phone,omitempty" db:"phone"`
+	Email       string          `json:"email,omitempty" db:"email"`
+	ImageURL    string          `json:"image_url,omitempty" db:"image_url"`
+	IsActive    bool            `json:"is_active" db:"is_active"`
+	IsOpen      bool            `json:"is_open" db:"is_open"`
+	Rating      decimal.Decimal `json:"rating" db:"rating"`
+	ReviewCount int             `json:"review_count" db:"review_count"`
+	MinOrder    decimal.Decimal `json:"min_order" db:"min_order"`
+	DeliveryFee decimal.Decimal `json:"delivery_fee" db:"delivery_fee"`
+	DeliveryTime int            `json:"delivery_time" db:"delivery_time"` // in minutes
+	Cuisines    []string        `json:"cuisines,omitempty" db:"cuisines"`
+	Tags        []string        `json:"tags,omitempty" db:"tags"`
+	OpeningHours string         `json:"opening_hours,omitempty" db:"opening_hours"`
+	CreatedAt   time.Time       `json:"created_at" db:"created_at"`
+	UpdatedAt   time.Time       `json:"updated_at" db:"updated_at"`
+}
+
+// Cuisine represents a cuisine type
+type Cuisine struct {
+	ID        uuid.UUID `json:"id" db:"id"`
+	Name      string    `json:"name" db:"name"`
+	ImageURL  string    `json:"image_url,omitempty" db:"image_url"`
+	IsActive  bool      `json:"is_active" db:"is_active"`
+	CreatedAt time.Time `json:"created_at" db:"created_at"`
+	UpdatedAt time.Time `json:"updated_at" db:"updated_at"`
+}
+
+// Category represents a menu category
+type Category struct {
+	ID          uuid.UUID `json:"id" db:"id"`
+	RestaurantID uuid.UUID `json:"restaurant_id" db:"restaurant_id"`
+	Name        string    `json:"name" db:"name"`
+	Description string    `json:"description,omitempty" db:"description"`
+	ImageURL    string    `json:"image_url,omitempty" db:"image_url"`
+	SortOrder   int       `json:"sort_order" db:"sort_order"`
+	IsActive    bool      `json:"is_active" db:"is_active"`
+	CreatedAt   time.Time `json:"created_at" db:"created_at"`
+	UpdatedAt   time.Time `json:"updated_at" db:"updated_at"`
+}
+
+// MenuItem represents a menu item
+type MenuItem struct {
+	ID            uuid.UUID       `json:"id" db:"id"`
+	RestaurantID  uuid.UUID       `json:"restaurant_id" db:"restaurant_id"`
+	CategoryID    uuid.UUID       `json:"category_id" db:"category_id"`
+	Name          string          `json:"name" db:"name"`
+	Description   string          `json:"description,omitempty" db:"description"`
+	ImageURL      string          `json:"image_url,omitempty" db:"image_url"`
+	Price         decimal.Decimal `json:"price" db:"price"`
+	OriginalPrice decimal.Decimal `json:"original_price,omitempty" db:"original_price"`
+	IsVeg         bool            `json:"is_veg" db:"is_veg"`
+	IsActive      bool            `json:"is_active" db:"is_active"`
+	IsAvailable   bool            `json:"is_available" db:"is_available"`
+	SortOrder     int             `json:"sort_order" db:"sort_order"`
+	Tags          []string        `json:"tags,omitempty" db:"tags"`
+	NutritionInfo NutritionInfo   `json:"nutrition_info,omitempty" db:"nutrition_info"`
+	CreatedAt     time.Time       `json:"created_at" db:"created_at"`
+	UpdatedAt     time.Time       `json:"updated_at" db:"updated_at"`
+}
+
+// NutritionInfo represents nutritional information
+type NutritionInfo struct {
+	Calories       int     `json:"calories,omitempty"`
+	Protein        float64 `json:"protein,omitempty"`
+	Carbohydrates  float64 `json:"carbohydrates,omitempty"`
+	Fat            float64 `json:"fat,omitempty"`
+	Fiber          float64 `json:"fiber,omitempty"`
+	Sugar          float64 `json:"sugar,omitempty"`
+	Sodium         float64 `json:"sodium,omitempty"`
+}
+
+// MenuItemVariant represents a variant of a menu item
+type MenuItemVariant struct {
+	ID          uuid.UUID       `json:"id" db:"id"`
+	MenuItemID  uuid.UUID       `json:"menu_item_id" db:"menu_item_id"`
+	Name        string          `json:"name" db:"name"`
+	Price       decimal.Decimal `json:"price" db:"price"`
+	IsDefault   bool            `json:"is_default" db:"is_default"`
+	IsActive    bool            `json:"is_active" db:"is_active"`
+	SortOrder   int             `json:"sort_order" db:"sort_order"`
+	CreatedAt   time.Time       `json:"created_at" db:"created_at"`
+	UpdatedAt   time.Time       `json:"updated_at" db:"updated_at"`
+}
+
+// Inventory represents inventory for a menu item
+type Inventory struct {
+	ID           uuid.UUID `json:"id" db:"id"`
+	MenuItemID   uuid.UUID `json:"menu_item_id" db:"menu_item_id"`
+	Quantity     int       `json:"quantity" db:"quantity"`
+	ReservedQty  int       `json:"reserved_qty" db:"reserved_qty"`
+	LowStockThreshold int  `json:"low_stock_threshold" db:"low_stock_threshold"`
+	IsTracked    bool      `json:"is_tracked" db:"is_tracked"`
+	CreatedAt    time.Time `json:"created_at" db:"created_at"`
+	UpdatedAt    time.Time `json:"updated_at" db:"updated_at"`
+}
+
+// RestaurantSearchFilter represents filters for restaurant search
+type RestaurantSearchFilter struct {
+	Query       string
+	Cuisines    []string
+	Tags        []string
+	Latitude    decimal.Decimal
+	Longitude   decimal.Decimal
+	RadiusKm    float64
+	MinRating   float64
+	MaxDeliveryTime int
+	IsOpen      *bool
+	MinOrder    decimal.Decimal
+	MaxDeliveryFee decimal.Decimal
+	Page        int
+	PageSize    int
+	SortBy      string // rating, delivery_time, delivery_fee, min_order
+	SortOrder   string // asc, desc
+}
+
+// MenuItemSearchFilter represents filters for menu item search
+type MenuItemSearchFilter struct {
+	Query       string
+	RestaurantID uuid.UUID
+	CategoryID   uuid.UUID
+	IsVeg       *bool
+	MinPrice    decimal.Decimal
+	MaxPrice    decimal.Decimal
+	Tags        []string
+	IsAvailable *bool
+	Page        int
+	PageSize    int
+	SortBy      string // price, rating, name
+	SortOrder   string // asc, desc
+}
+
+// ReviewStatus represents the moderation status of a review.
+type ReviewStatus string
+
+const (
+	ReviewStatusPending  ReviewStatus = "PENDING"
+	ReviewStatusApproved ReviewStatus = "APPROVED"
+	ReviewStatusRejected ReviewStatus = "REJECTED"
+)
+
+// Review represents a customer review for a restaurant (extends Rating with
+// food/delivery ratings, images, and owner response).
+type Review struct {
+	ID             uuid.UUID    `json:"id" db:"id"`
+	RestaurantID   uuid.UUID    `json:"restaurant_id" db:"restaurant_id"`
+	CustomerID     uuid.UUID    `json:"customer_id" db:"customer_id"`
+	Rating         int          `json:"rating" db:"rating"`               // 1-5 overall
+	Comment        string       `json:"comment,omitempty" db:"comment"`   // text body
+	FoodRating     *int         `json:"food_rating,omitempty" db:"food_rating"`
+	DeliveryRating *int         `json:"delivery_rating,omitempty" db:"delivery_rating"`
+	Images         []string     `json:"images,omitempty" db:"images"`
+	Status         ReviewStatus `json:"status" db:"status"`
+	OwnerResponse  string       `json:"owner_response,omitempty" db:"owner_response"`
+	CreatedAt      time.Time    `json:"created_at" db:"created_at"`
+	UpdatedAt      time.Time    `json:"updated_at" db:"updated_at"`
+}
+
+// ReviewFilter represents filters for listing reviews.
+type ReviewFilter struct {
+	RestaurantID uuid.UUID
+	CustomerID   *uuid.UUID
+	Status       *ReviewStatus
+	Page         int
+	PageSize     int
+	SortBy       string // created_at, rating
+	SortOrder    string // asc, desc
+}
+
+// Rating represents a rating/review for a restaurant or menu item
+type Rating struct {
+	ID           uuid.UUID       `json:"id" db:"id"`
+	UserID       uuid.UUID       `json:"user_id" db:"user_id"`
+	EntityType   string          `json:"entity_type" db:"entity_type"` // restaurant, menu_item
+	EntityID     uuid.UUID       `json:"entity_id" db:"entity_id"`
+	Rating       decimal.Decimal `json:"rating" db:"rating"`
+	Title        string          `json:"title,omitempty" db:"title"`
+	Content      string          `json:"content,omitempty" db:"content"`
+	Photos       []string        `json:"photos,omitempty" db:"photos"`
+	IsVerified   bool            `json:"is_verified" db:"is_verified"`
+	IsAnonymous  bool            `json:"is_anonymous" db:"is_anonymous"`
+	HelpfulCount int             `json:"helpful_count" db:"helpful_count"`
+	Status       string          `json:"status" db:"status"` // pending, approved, rejected
+	CreatedAt    time.Time       `json:"created_at" db:"created_at"`
+	UpdatedAt    time.Time       `json:"updated_at" db:"updated_at"`
+}
+
+// Image represents an image for a restaurant or menu item
+type Image struct {
+	ID          uuid.UUID `json:"id" db:"id"`
+	EntityType  string    `json:"entity_type" db:"entity_type"` // restaurant, menu_item
+	EntityID    uuid.UUID `json:"entity_id" db:"entity_id"`
+	URL         string    `json:"url" db:"url"`
+	AltText     string    `json:"alt_text,omitempty" db:"alt_text"`
+	SortOrder   int       `json:"sort_order" db:"sort_order"`
+	IsPrimary   bool      `json:"is_primary" db:"is_primary"`
+	CreatedAt   time.Time `json:"created_at" db:"created_at"`
+	UpdatedAt   time.Time `json:"updated_at" db:"updated_at"`
+}
+
+// SearchFilter represents a generic search filter
+type SearchFilter struct {
+	Query       string
+	EntityTypes []string
+	UserID      *uuid.UUID
+	Status      *string
+	Rating      *int
+	DateFrom    *time.Time
+	DateTo      *time.Time
+	Tags        []string
+	Page        int
+	PageSize    int
+	SortBy      string
+	SortOrder   string
+	Latitude    *decimal.Decimal
+	Longitude   *decimal.Decimal
+	RadiusKm    *float64
+}
+
+// MenuCategory represents a menu grouping inside a restaurant. It is a
+// first-class catalog entity (menu_categories) distinct from the legacy
+// Category that backs the categories table.
+type MenuCategory struct {
+	ID           uuid.UUID `json:"id" db:"id"`
+	RestaurantID uuid.UUID `json:"restaurant_id" db:"restaurant_id"`
+	Name         string    `json:"name" db:"name"`
+	Description  string    `json:"description,omitempty" db:"description"`
+	DisplayOrder int       `json:"display_order" db:"display_order"`
+	IsActive     bool      `json:"is_active" db:"is_active"`
+	CreatedAt    time.Time `json:"created_at" db:"created_at"`
+	UpdatedAt    time.Time `json:"updated_at" db:"updated_at"`
+}
+
+// MenuCategoryFilter represents filters for listing menu categories.
+type MenuCategoryFilter struct {
+	RestaurantID uuid.UUID
+	IsActive     *bool
+	Page         int
+	PageSize     int
+	SortBy       string // display_order, name
+	SortOrder    string // asc, desc
+}
+
+// InventoryReservation represents a held stock reservation against a menu
+// item's inventory. A reservation moves inventory from available to reserved
+// until it is released (checkout confirmed/cancelled) or expires.
+type InventoryReservation struct {
+	ID         uuid.UUID  `json:"id" db:"id"`
+	MenuItemID uuid.UUID  `json:"menu_item_id" db:"menu_item_id"`
+	Quantity   int        `json:"quantity" db:"quantity"`
+	Status     string     `json:"status" db:"status"` // active, released, expired
+	ExpiresAt  *time.Time `json:"expires_at,omitempty" db:"expires_at"`
+	CreatedAt  time.Time  `json:"created_at" db:"created_at"`
+	UpdatedAt  time.Time  `json:"updated_at" db:"updated_at"`
+}
+
+// RestaurantPromotion represents a promotion campaign that can be evaluated
+// against a cart to produce a discount. It is the Go port of the Java
+// PromotionCampaign entity.
+type RestaurantPromotion struct {
+	ID                   uuid.UUID       `json:"id" db:"id"`
+	RestaurantID         *uuid.UUID      `json:"restaurant_id,omitempty" db:"restaurant_id"` // nil = all restaurants
+	Name                 string          `json:"name" db:"name"`
+	Description          string          `json:"description,omitempty" db:"description"`
+	CampaignType         string          `json:"campaign_type" db:"campaign_type"` // PERCENTAGE, FLAT, FREE_DELIVERY, BUY_X_GET_Y
+	DiscountPercent      decimal.Decimal `json:"discount_percent" db:"discount_percent"`
+	FlatDiscountAmount   decimal.Decimal `json:"flat_discount_amount" db:"flat_discount_amount"`
+	MaxDiscountAmount    decimal.Decimal `json:"max_discount_amount" db:"max_discount_amount"`
+	MinOrderAmount       decimal.Decimal `json:"min_order_amount" db:"min_order_amount"`
+	FreeDelivery         bool            `json:"free_delivery" db:"free_delivery"`
+	Priority             int             `json:"priority" db:"priority"`
+	UsageLimit           *int            `json:"usage_limit,omitempty" db:"usage_limit"`
+	PerUserLimit         int             `json:"per_user_limit" db:"per_user_limit"`
+	BuyQuantity          *int            `json:"buy_quantity,omitempty" db:"buy_quantity"`
+	GetQuantity          *int            `json:"get_quantity,omitempty" db:"get_quantity"`
+	GetDiscountPercent   decimal.Decimal `json:"get_discount_percent" db:"get_discount_percent"`
+	ApplicableMenuItemID *uuid.UUID      `json:"applicable_menu_item_id,omitempty" db:"applicable_menu_item_id"`
+	StartsAt             time.Time       `json:"starts_at" db:"starts_at"`
+	EndsAt               time.Time       `json:"ends_at" db:"ends_at"`
+	IsActive             bool            `json:"is_active" db:"is_active"`
+	CreatedAt            time.Time       `json:"created_at" db:"created_at"`
+	UpdatedAt            time.Time       `json:"updated_at" db:"updated_at"`
+}
+
+// RestaurantExperiment represents a user's exposure to an experiment variant
+// (the Go port of the Java ExperimentExposure entity). The unique key is
+// (experiment_key, user_id).
+type RestaurantExperiment struct {
+	ID            uuid.UUID `json:"id" db:"id"`
+	ExperimentKey string    `json:"experiment_key" db:"experiment_key"`
+	UserID        uuid.UUID `json:"user_id" db:"user_id"`
+	Variant       string    `json:"variant" db:"variant"`
+	Bucket        int       `json:"bucket" db:"bucket"`
+	ExposedAt     time.Time `json:"exposed_at" db:"exposed_at"`
+}
+
+// MenuVersion is a versioned snapshot of a restaurant's menu, used for
+// audit/rollback (the Go port of the Java MenuVersion entity).
+type MenuVersion struct {
+	ID           uuid.UUID  `json:"id" db:"id"`
+	RestaurantID uuid.UUID  `json:"restaurant_id" db:"restaurant_id"`
+	Version      int        `json:"version" db:"version"`
+	Label        string     `json:"label,omitempty" db:"label"`
+	SnapshotJSON string     `json:"snapshot_json" db:"snapshot_json"`
+	Status       string     `json:"status" db:"status"` // DRAFT, PUBLISHED
+	PublishedAt  *time.Time `json:"published_at,omitempty" db:"published_at"`
+	CreatedAt    time.Time  `json:"created_at" db:"created_at"`
+}
+
+// MenuVersion status constants.
+const (
+	MenuVersionStatusDraft     = "DRAFT"
+	MenuVersionStatusPublished = "PUBLISHED"
+)
+
+// Reservation status constants.
+const (
+	ReservationStatusActive   = "active"
+	ReservationStatusReleased = "released"
+	ReservationStatusExpired  = "expired"
+)
+
+// AutocompleteSuggestion is a ranked menu-name suggestion returned to the
+// client by the autocomplete endpoint.
+type AutocompleteSuggestion struct {
+	Text  string  `json:"text"`
+	Score float64 `json:"score"`
+}
+
+// FeedItem is a public restaurant projection used by the home/mobile feed.
+type FeedItem struct {
+	ID          uuid.UUID       `json:"id" db:"id"`
+	Name        string          `json:"name" db:"name"`
+	Address     string          `json:"address" db:"address"`
+	ImageURL    string          `json:"image_url,omitempty" db:"image_url"`
+	Rating      decimal.Decimal `json:"rating" db:"rating"`
+	ReviewCount int             `json:"review_count" db:"review_count"`
+	IsOpen      bool            `json:"is_open" db:"is_open"`
+	Score       float64         `json:"score"`
+}
+
+// CartItem is a single line of a cart used during promotion evaluation.
+type CartItem struct {
+	MenuItemID uuid.UUID       `json:"menu_item_id" binding:"required"`
+	Name       string          `json:"name,omitempty"`
+	Price      decimal.Decimal `json:"price"`
+	Quantity   int             `json:"quantity"`
+}
+
+// PromotionEvaluateRequest is the request body for evaluating the best
+// promotion for a cart.
+type PromotionEvaluateRequest struct {
+	RestaurantID uuid.UUID       `json:"restaurant_id" binding:"required"`
+	Subtotal     decimal.Decimal `json:"subtotal"`
+	CustomerID   *uuid.UUID      `json:"customer_id,omitempty"`
+	CartItems    []CartItem      `json:"cart_items"`
+}
+
+// PromotionDiscountResult is the best discount that applies to a cart.
+type PromotionDiscountResult struct {
+	CampaignID     *uuid.UUID      `json:"campaign_id,omitempty"`
+	DiscountAmount decimal.Decimal `json:"discount_amount"`
+	FreeDelivery   bool            `json:"free_delivery"`
+}
+
+// StockReservationItem is a single line in a stock reservation request.
+type StockReservationItem struct {
+	MenuItemID uuid.UUID `json:"menu_item_id" binding:"required"`
+	Name       string    `json:"name,omitempty"`
+	Quantity   int       `json:"quantity" binding:"required,min=1"`
+}
+
+// StockReservationRequest is the request body for reserve/release operations.
+type StockReservationRequest struct {
+	Items []StockReservationItem `json:"items" binding:"required,min=1,dive"`
+}
+
+// PromoBanner represents a promotional banner displayed on the home feed.
+type PromoBanner struct {
+	ID        uuid.UUID `json:"id" db:"id"`
+	Title     string    `json:"title" db:"title"`
+	ImageURL  string    `json:"image_url,omitempty" db:"image_url"`
+	CampaignID *uuid.UUID `json:"campaign_id,omitempty" db:"campaign_id"`
+	IsActive  bool      `json:"is_active" db:"is_active"`
+	CreatedAt time.Time `json:"created_at" db:"created_at"`
+	UpdatedAt time.Time `json:"updated_at" db:"updated_at"`
+}
+
+// SearchSuggestion represents a unified autocomplete suggestion with type.
+type SearchSuggestion struct {
+	Text string `json:"text"`
+	Type string `json:"type"` // RESTAURANT, MENU_ITEM
+}
+
+// UnifiedSearchResponse represents search results across restaurants and menu items.
+type UnifiedSearchResponse struct {
+	Restaurants    []*RestaurantSearchResult `json:"restaurants"`
+	MenuItems      []*MenuItemSearchResult   `json:"menu_items"`
+	RestaurantCount int                      `json:"restaurant_count"`
+	MenuItemCount  int                       `json:"menu_item_count"`
+}
+
+// RestaurantSearchResult represents a restaurant in search results.
+type RestaurantSearchResult struct {
+	ID              uuid.UUID       `json:"id"`
+	Name            string          `json:"name"`
+	Description     string          `json:"description,omitempty"`
+	ImageURL        string          `json:"image_url,omitempty"`
+	IsOpen          bool            `json:"is_open"`
+	IsActive        bool            `json:"is_active"`
+	AverageRating   decimal.Decimal `json:"average_rating"`
+	TotalReviews    int             `json:"total_reviews"`
+	CuisineSummary  string          `json:"cuisine_summary,omitempty"`
+	DistanceKm      *float64        `json:"distance_km,omitempty"`
+}
+
+// MenuItemSearchResult represents a menu item in search results.
+type MenuItemSearchResult struct {
+	ID                 uuid.UUID       `json:"id"`
+	Name               string          `json:"name"`
+	Description        string          `json:"description,omitempty"`
+	CategoryName       string          `json:"category_name,omitempty"`
+	Price              decimal.Decimal `json:"price"`
+	OriginalPrice      decimal.Decimal `json:"original_price,omitempty"`
+	DiscountPercentage *decimal.Decimal `json:"discount_percentage,omitempty"`
+	Available          bool            `json:"available"`
+	FoodType           string          `json:"food_type,omitempty"` // VEG, NON_VEG
+	IsVeg              bool            `json:"is_veg"`
+	ImageURL           string          `json:"image_url,omitempty"`
+	PreparationTime    int             `json:"preparation_time,omitempty"`
+	Bestseller         bool            `json:"bestseller"`
+	RestaurantName     string          `json:"restaurant_name,omitempty"`
+	RestaurantDistanceKm *float64      `json:"restaurant_distance_km,omitempty"`
+}
+
+
+// ============================================================================
+// Dynamic Pricing / Inventory Alert / Tenant / Bulk Models
+// ============================================================================
+
+type DynamicPricingRule struct {
+	ID           uuid.UUID       `json:"id" db:"id"`
+	RestaurantID uuid.UUID       `json:"restaurant_id" db:"restaurant_id"`
+	Name         string          `json:"name" db:"name"`
+	Multiplier   decimal.Decimal `json:"multiplier" db:"multiplier"`
+	IsActive     bool            `json:"is_active" db:"is_active"`
+	CreatedAt    time.Time       `json:"created_at" db:"created_at"`
+	UpdatedAt    time.Time       `json:"updated_at" db:"updated_at"`
+}
+
+type InventoryAlert struct {
+	ID            uuid.UUID `json:"id" db:"id"`
+	MenuItemID    uuid.UUID `json:"menu_item_id" db:"menu_item_id"`
+	CurrentStock  int       `json:"current_stock" db:"current_stock"`
+	Threshold     int       `json:"threshold" db:"threshold"`
+	Acknowledged  bool      `json:"acknowledged" db:"acknowledged"`
+	CreatedAt     time.Time `json:"created_at" db:"created_at"`
+}
+
+type Tenant struct {
+	ID       uuid.UUID `json:"id" db:"id"`
+	Name     string    `json:"name" db:"name"`
+	Slug     string    `json:"slug" db:"slug"`
+	IsActive bool      `json:"is_active" db:"is_active"`
+	CreatedAt time.Time `json:"created_at" db:"created_at"`
+	UpdatedAt time.Time `json:"updated_at" db:"updated_at"`
+}
+
+type BulkMenuItem struct {
+	ID        int64           `json:"id"`
+	Name      string          `json:"name"`
+	Price     decimal.Decimal `json:"price"`
+	Available bool            `json:"available"`
+}

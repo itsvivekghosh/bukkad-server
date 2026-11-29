@@ -1,0 +1,145 @@
+version: '3.8'
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: bhukkad
+    ports: ["5432:5432"]
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./migrations:/docker-entrypoint-initdb.d
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  redis:
+    image: redis:7-alpine
+    ports: ["6379:6379"]
+    volumes: [redis_data:/data]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  identity:
+    build:
+      context: ./services/identity
+      args:
+        SERVICE: identity
+    ports: ["8080:8080"]
+    environment:
+      - PORT=8080
+      - DATABASE_URL=postgres://postgres:postgres@postgres:5432/identity?sslmode=disable
+      - REDIS_ADDR=redis:6379
+      - JWT_SECRET=dev-secret-change-in-production
+    depends_on:
+      postgres: {condition: service_healthy}
+      redis: {condition: service_healthy}
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://localhost:8080/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  catalog:
+    build:
+      context: ./services/catalog
+      args: {SERVICE: catalog}
+    ports: ["8081:8081"]
+    environment:
+      - PORT=8081
+      - DATABASE_URL=postgres://postgres:postgres@postgres:5432/catalog?sslmode=disable
+      - REDIS_ADDR=redis:6379
+    depends_on:
+      postgres: {condition: service_healthy}
+      redis: {condition: service_healthy}
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://localhost:8081/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  commerce:
+    build:
+      context: ./services/commerce
+      args: {SERVICE: commerce}
+    ports: ["8082:8082"]
+    environment:
+      - PORT=8082
+      - DATABASE_URL=postgres://postgres:postgres@postgres:5432/commerce?sslmode=disable
+      - REDIS_ADDR=redis:6379
+    depends_on:
+      postgres: {condition: service_healthy}
+      redis: {condition: service_healthy}
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://localhost:8082/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  engagement:
+    build:
+      context: ./services/engagement
+      args: {SERVICE: engagement}
+    ports: ["8083:8083"]
+    environment:
+      - PORT=8083
+      - DATABASE_URL=postgres://postgres:postgres@postgres:5432/engagement?sslmode=disable
+      - REDIS_ADDR=redis:6379
+    depends_on:
+      postgres: {condition: service_healthy}
+      redis: {condition: service_healthy}
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://localhost:8083/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  admin:
+    build:
+      context: ./services/admin
+      args: {SERVICE: admin}
+    ports: ["8084:8084"]
+    environment:
+      - PORT=8084
+      - DATABASE_URL=postgres://postgres:postgres@postgres:5432/admin?sslmode=disable
+      - REDIS_ADDR=redis:6379
+    depends_on:
+      postgres: {condition: service_healthy}
+      redis: {condition: service_healthy}
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://localhost:8084/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  gateway:
+    build:
+      context: ./services/gateway
+      args: {SERVICE: gateway}
+    ports: ["8000:8000"]
+    environment:
+      - GATEWAY_PORT=8000
+      - REDIS_ADDR=redis:6379
+    depends_on:
+      redis: {condition: service_healthy}
+      identity: {condition: service_healthy}
+      catalog: {condition: service_healthy}
+      commerce: {condition: service_healthy}
+      engagement: {condition: service_healthy}
+      admin: {condition: service_healthy}
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://localhost:8000/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+volumes:
+  postgres_data:
+  redis_data:

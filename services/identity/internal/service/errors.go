@@ -1,0 +1,31 @@
+package service
+
+import "errors"
+
+var (
+	ErrInvalidToken          = errors.New("invalid token")
+	ErrTokenExpired          = errors.New("token expired")
+	ErrInvalidClaims         = errors.New("invalid claims")
+	ErrInvalidRefreshToken   = errors.New("invalid refresh token")
+	ErrTokenRevoked          = errors.New("token revoked")
+	ErrTokenReused           = errors.New("token reuse detected")
+	ErrInvalidCredentials    = errors.New("invalid email or password")
+	ErrEmailAlreadyExists    = errors.New("email already registered")
+	ErrUserNotFound          = errors.New("user not found")
+	ErrInvalidRole           = errors.New("unsupported role")
+	ErrAccountDeactivated    = errors.New("account is deactivated")
+	ErrPasswordMismatch      = errors.New("current password is incorrect")
+	ErrPasswordSame          = errors.New("new password must differ from current password")
+	ErrResetTokenInvalid     = errors.New("invalid or expired reset token")
+	ErrTOTPRequired          = errors.New("TOTP code required")
+	ErrTOTPInvalid           = errors.New("invalid TOTP code")
+	ErrUnauthorized          = errors.New("unauthorized")
+	ErrTOTPNotEnrolled       = errors.New("no TOTP enrollment in progress")
+	ErrTOTPAlreadyEnabled    = errors.New("TOTP already enabled")
+	ErrTOTPInvalidCode       = errors.New("invalid TOTP code")
+	ErrTOTPSecretMissing     = errors.New("TOTP secret not found")
+	ErrInvalidPassword       = errors.New("invalid password")
+	ErrPasswordTooWeak       = errors.New("password does not meet requirements")
+	ErrInvalidHash           = errors.New("invalid hash format")
+	ErrIncompatibleVersion   = errors.New("incompatible argon2 version")
+)

@@ -1,0 +1,400 @@
+groups:
+  - name: bhukkad-infrastructure
+    interval: 30s
+    rules:
+      # Node alerts
+      - alert: NodeDown
+        expr: up{job="node-exporter"} == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Node {{ $labels.instance }} is down"
+          description: "Node {{ $labels.instance }} has been down for more than 1 minute."
+
+      - alert: NodeHighCPU
+        expr: 100 - (avg by(instance) (irate(node_cpu_seconds_total{mode="idle"}[5m])) * 100) > 85
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Node {{ $labels.instance }} CPU usage > 85%"
+          description: "Node {{ $labels.instance }} CPU usage has been above 85% for 5 minutes."
+
+      - alert: NodeHighMemory
+        expr: (1 - (node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes)) * 100 > 85
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Node {{ $labels.instance }} memory usage > 85%"
+          description: "Node {{ $labels.instance }} memory usage has been above 85% for 5 minutes."
+
+      - alert: NodeDiskFull
+        expr: (node_filesystem_avail_bytes{mountpoint="/"} / node_filesystem_size_bytes{mountpoint="/"}) * 100 < 10
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Node {{ $labels.instance }} disk space < 10%"
+          description: "Node {{ $labels.instance }} disk space is below 10%."
+
+      - alert: NodeNetworkHigh
+        expr: (irate(node_network_receive_bytes_total[5m]) + irate(node_network_transmit_bytes_total[5m])) > 100000000
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Node {{ $labels.instance }} network traffic > 100MB/s"
+          description: "Node {{ $labels.instance }} network traffic has been above 100MB/s for 5 minutes."
+
+  - name: bhukkad-kubernetes
+    interval: 30s
+    rules:
+      # Pod alerts
+      - alert: PodDown
+        expr: kube_pod_status_phase{phase="Failed"} == 1
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Pod {{ $labels.namespace }}/{{ $labels.pod }} is in Failed state"
+          description: "Pod {{ $labels.namespace }}/{{ $labels.pod }} has been in Failed state for more than 1 minute."
+
+      - alert: PodNotReady
+        expr: kube_pod_status_ready{condition="true"} == 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Pod {{ $labels.namespace }}/{{ $labels.pod }} not ready"
+          description: "Pod {{ $labels.namespace }}/{{ $labels.pod }} has not been ready for 5 minutes."
+
+      - alert: PodRestartLoop
+        expr: increase(kube_pod_container_status_restarts_total[15m]) > 5
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Pod {{ $labels.namespace }}/{{ $labels.pod }} restarting frequently"
+          description: "Pod {{ $labels.namespace }}/{{ $labels.pod }} has restarted more than 5 times in 15 minutes."
+
+      - alert: PodOOMKilled
+        expr: kube_pod_container_status_last_terminated_reason{reason="OOMKilled"} == 1
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Pod {{ $labels.namespace }}/{{ $labels.pod }} OOM killed"
+          description: "Pod {{ $labels.namespace }}/{{ $labels.pod }} container was OOM killed."
+
+      # Deployment alerts
+      - alert: DeploymentReplicasMismatch
+        expr: kube_deployment_status_replicas_available != kube_deployment_spec_replicas
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Deployment {{ $labels.namespace }}/{{ $labels.deployment }} replica mismatch"
+          description: "Deployment {{ $labels.namespace }}/{{ $labels.deployment }} has {{ $value }} available replicas, expected {{ $labels.replicas }}."
+
+      - alert: DeploymentReplicasZero
+        expr: kube_deployment_status_replicas_available == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Deployment {{ $labels.namespace }}/{{ $labels.deployment }} has 0 replicas"
+          description: "Deployment {{ $labels.namespace }}/{{ $labels.deployment }} has 0 available replicas."
+
+      # HPA alerts
+      - alert: HPAMaxReplicasReached
+        expr: kube_hpa_status_current_replicas == kube_hpa_spec_max_replicas
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "HPA {{ $labels.namespace }}/{{ $labels.hpa }} at max replicas"
+          description: "HPA {{ $labels.namespace }}/{{ $labels.hpa }} has reached max replicas."
+
+      # Pod resource alerts
+      - alert: PodMemoryUsageHigh
+        expr: (container_memory_usage_bytes / container_spec_memory_limit_bytes) > 0.85
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Pod {{ $labels.namespace }}/{{ $labels.pod }} memory usage > 85%"
+          description: "Pod {{ $labels.namespace }}/{{ $labels.pod }} memory usage above 85% limit."
+
+      - alert: PodCPUUsageHigh
+        expr: (sum(rate(container_cpu_usage_seconds_total[5m])) by (namespace, pod) / sum(container_spec_cpu_quota / container_spec_cpu_period) by (namespace, pod)) > 0.85
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Pod {{ $labels.namespace }}/{{ $labels.pod }} CPU usage > 85%"
+          description: "Pod {{ $labels.namespace }}/{{ $labels.pod }} CPU usage above 85% limit."
+
+  - name: bhukkad-services
+    interval: 30s
+    rules:
+      # Service availability
+      - alert: ServiceDown
+        expr: up{job=~"bhukkad-.*"} == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Service {{ $labels.job }} is down"
+          description: "Service {{ $labels.job }} has been down for more than 1 minute."
+
+      # HTTP error rate
+      - alert: HighErrorRate
+        expr: |
+          sum(rate(http_requests_total{job=~"bhukkad-.*",status=~"5.."}[5m])) by (job)
+          /
+          sum(rate(http_requests_total{job=~"bhukkad-.*"}[5m])) by (job) > 0.05
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "High error rate for {{ $labels.job }}"
+          description: "Service {{ $labels.job }} error rate is above 5%."
+
+      - alert: HighLatency
+        expr: |
+          histogram_quantile(0.95, sum(rate(http_request_duration_seconds_bucket{job=~"bhukkad-.*"}[5m])) by (job, le)) > 1
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "High latency for {{ $labels.job }}"
+          description: "Service {{ $labels.job }} p95 latency is above 1 second."
+
+      # Business metrics
+      - alert: OrderCreationRateDrop
+        expr: |
+          rate(orders_created_total[5m]) < 0.1
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Order creation rate dropped significantly"
+          description: "Order creation rate dropped below 0.1 orders/second for 10 minutes."
+
+      - alert: PaymentFailureRateHigh
+        expr: |
+          sum(rate(payments_total{status="FAILED"}[5m])) by (method)
+          /
+          sum(rate(payments_total[5m])) by (method) > 0.1
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "High payment failure rate for {{ $labels.method }}"
+          description: "Payment failure rate for {{ $labels.method }} is above 10%."
+
+      - alert: DeliveryAssignmentStuck
+        expr: |
+          sum(deliveries_assigned_total - deliveries_completed_total) by (zone_id) > 50
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Delivery assignments stuck in zone {{ $labels.zone_id }}"
+          description: "More than 50 deliveries stuck in assigned state in zone {{ $labels.zone_id }}."
+
+      # Database alerts
+      - alert: DatabaseConnectionsHigh
+        expr: pg_stat_activity_count / pg_settings_max_connections > 0.85
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "PostgreSQL connections > 85%"
+          description: "PostgreSQL connection usage is above 85%."
+
+      - alert: DatabaseSlowQueries
+        expr: |
+          rate(pg_stat_statements_total_time_ms_sum[5m]) / rate(pg_stat_statements_calls[5m]) > 1000
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Slow queries detected"
+          description: "Average query time exceeds 1 second."
+
+      # Redis alerts
+      - alert: RedisMemoryHigh
+        expr: redis_memory_used_bytes / redis_memory_max_bytes > 0.85
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Redis memory usage > 85%"
+          description: "Redis memory usage is above 85%."
+
+      - alert: RedisConnectedClientsHigh
+        expr: redis_connected_clients > 10000
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Redis connected clients > 10000"
+          description: "Redis has more than 10000 connected clients."
+
+      # Kafka alerts
+      - alert: KafkaConsumerLagHigh
+        expr: kafka_consumer_lag > 10000
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Kafka consumer lag > 10000"
+          description: "Kafka consumer lag for topic {{ $labels.topic }} partition {{ $labels.partition }} is above 10000."
+
+      - alert: KafkaUnderReplicated
+        expr: kafka_topic_partition_under_replicated > 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Kafka topic under-replicated"
+          description: "Topic {{ $labels.topic }} has under-replicated partitions."
+
+      # Circuit breaker alerts
+      - alert: CircuitBreakerOpen
+        expr: circuit_breaker_state{state="open"} == 1
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Circuit breaker {{ $labels.name }} is OPEN"
+          description: "Circuit breaker {{ $labels.name }} has been OPEN for 1 minute."
+
+      - alert: CircuitBreakerHalfOpen
+        expr: circuit_breaker_state{state="half-open"} == 1
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Circuit breaker {{ $labels.name }} is HALF-OPEN"
+          description: "Circuit breaker {{ $labels.name }} has been HALF-OPEN for 5 minutes."
+
+      # Rate limiting
+      - alert: RateLimitExceeded
+        expr: |
+          sum(rate(http_requests_total{status="429"}[5m])) by (job)
+          /
+          sum(rate(http_requests_total[5m])) by (job) > 0.1
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Rate limit exceeded for {{ $labels.job }}"
+          description: "Rate limit exceeded for more than 10% of requests on {{ $labels.job }}."
+
+      # Dead letter queue
+      - alert: DeadLetterQueueGrowing
+        expr: dead_letter_queue_size > 1000
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Dead letter queue growing"
+          description: "Dead letter queue has more than 1000 messages."
+
+  - name: bhukkad-business
+    interval: 1m
+    rules:
+      # Business KPIs
+      - alert: RevenueDrop
+        expr: |
+          rate(revenue_total[1h]) < 0.5 * rate(revenue_total[1h] offset 24h)
+        for: 15m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Revenue dropped significantly"
+          description: "Revenue dropped more than 50% compared to 24 hours ago."
+
+      - alert: ActiveUsersDrop
+        expr: |
+          active_users < 0.5 * active_users offset 24h
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Active users dropped significantly"
+          description: "Active users dropped more than 50% compared to 24 hours ago."
+
+      - alert: NewUserSignupDrop
+        expr: |
+          rate(new_users_total[1h]) < 0.5 * rate(new_users_total[1h] offset 24h)
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "New user signups dropped significantly"
+          description: "New user signups dropped more than 50% compared to 24 hours ago."
+
+      - alert: OrderCancellationRateHigh
+        expr: |
+          rate(orders_cancelled_total[1h]) / rate(orders_created_total[1h]) > 0.2
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Order cancellation rate > 20%"
+          description: "Order cancellation rate is above 20%."
+
+      - alert: DeliveryTimeHigh
+        expr: |
+          histogram_quantile(0.95, sum(rate(delivery_duration_seconds_bucket[5m])) by (le)) > 3600
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Delivery time > 1 hour (p95)"
+          description: "95th percentile delivery time exceeds 1 hour."
+
+      - alert: RestaurantOfflineHigh
+        expr: |
+          count(restaurant_is_open == 0) / count(restaurant_is_open) > 0.3
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "High percentage of restaurants offline"
+          description: "More than 30% of restaurants are offline."
+
+      - alert: LowStockAlert
+        expr: |
+          sum(inventory_quantity - inventory_reserved_qty <= inventory_low_stock_threshold) by (restaurant_id) > 10
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Low stock items > 10 for restaurant {{ $labels.restaurant_id }}"
+          description: "Restaurant {{ $labels.restaurant_id }} has more than 10 items below low stock threshold."
+
+      - alert: RiderEarningsLow
+        expr: |
+          avg(rider_earnings_per_hour) < 50
+        for: 30m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Average rider earnings per hour < 50 INR"
+          description: "Average rider earnings per hour dropped below 50 INR."
+
+      - alert: CustomerSupportTicketsHigh
+        expr: |
+          rate(support_tickets_created_total[1h]) > 100
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Customer support tickets > 100/hour"
+          description: "Customer support ticket volume exceeded 100 tickets per hour."

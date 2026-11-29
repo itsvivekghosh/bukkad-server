@@ -14,7 +14,7 @@ x-common-env: &common-env
   # RS256 verification. Without this the platform validator falls back to
   # HMAC, every gateway-forwarded request is rejected 401, and the order
   # circuit breaker trips (surfacing as a 503 fallback).
-  JWKS_URL: ${JWKS_URL:-http://identity:8080/.well-known/jwks.json}
+  JWKS_URL: ${JWKS_URL:-http://identity:8081/.well-known/jwks.json}
   SERVICE_JWT_SECRET: ${SERVICE_JWT_SECRET:-bhukkad-local-service-secret-2024}
   # Service-mesh allow-list (ServiceJwtAuthFilter, platform-lib). MUST contain
   # every value a service can present as its token subject — i.e. each
@@ -26,16 +26,22 @@ x-common-env: &common-env
   SERVICE_ALLOWED_SERVICES: gateway,identity,catalog,commerce,engagement,admin,restaurant,order,payment,delivery,notification,search,admin-analytics,survey,referral,supportticket,realtime,personalization,growth
   TRACING_SAMPLE_PROBABILITY: '0.0'
   EVENTS_EXTERNAL_ENABLED: 'true'
+  EVENTS_EXTERNAL_TYPE: 'kafka'
   KAFKA_BOOTSTRAP_SERVERS: kafka:9092
   APP_SEARCH_ELASTICSEARCH_ENABLED: 'true'
   APP_SEARCH_ELASTICSEARCH_HOST: elasticsearch
   APP_SEARCH_ELASTICSEARCH_PORT: '9200'
+  # Disable OTEL exporter for local dev (no tempo)
+  OTEL_EXPORTER_OTLP_ENDPOINT: ""
+  OTEL_TRACES_EXPORTER: "none"
+  OTEL_METRICS_EXPORTER: "none"
+  OTEL_LOGS_EXPORTER: "none"
   MALLOC_ARENA_MAX: '1'
   JAVA_OPTS: >-
-    -Xms96m -Xmx320m
-    -XX:MaxMetaspaceSize=256m
-    -XX:ReservedCodeCacheSize=96m
-    -XX:MaxDirectMemorySize=32m
+    -Xms256m -Xmx512m
+    -XX:MaxMetaspaceSize=512m
+    -XX:ReservedCodeCacheSize=128m
+    -XX:MaxDirectMemorySize=64m
     -XX:+UseG1GC
     -XX:MaxGCPauseMillis=100
     -XX:TieredStopAtLevel=1
@@ -71,7 +77,7 @@ x-common-env: &common-env
 x-common-deploy: &common-deploy
   resources:
     limits:
-      memory: 1024M
+      memory: 2048M
 
 x-common-depends: &common-depends
   postgres:
@@ -209,7 +215,7 @@ services:
     init: true
     environment:
       <<: *common-env
-      SERVER_PORT: '8080'
+      SERVER_PORT: '8081'
       IDENTITY_DB_URL: jdbc:postgresql://postgres:5432/identity
       # Referral module lives in the engagement service (ADR-005 codegen).
       ENGAGEMENT_SERVICE_URL: http://engagement:8080
@@ -356,7 +362,7 @@ services:
     environment:
       <<: *common-env
       SERVER_PORT: '8080'
-      IDENTITY_SERVICE_URL: http://identity:8080
+      IDENTITY_SERVICE_URL: http://identity:8081
       COMMERCE_SERVICE_URL: http://commerce:8080
       CATALOG_SERVICE_URL: http://catalog:8080
       ENGAGEMENT_SERVICE_URL: http://engagement:8080
@@ -366,6 +372,11 @@ services:
       AWS_DEFAULT_REGION: us-east-1
       AWS_ACCESS_KEY_ID: test
       AWS_SECRET_ACCESS_KEY: test
+      # Disable DataSource auto-configuration (gateway is reactive, no DB)
+      SPRING_AUTOCONFIGURE_EXCLUDE: org.springframework.boot.autoconfigure.jdbc.DataSourceAutoConfiguration,org.springframework.boot.autoconfigure.jdbc.DataSourceTransactionManagerAutoConfiguration,org.springframework.boot.autoconfigure.orm.jpa.HibernateJpaAutoConfiguration,org.springframework.boot.actuate.autoconfigure.jdbc.DataSourcePoolMetricsAutoConfiguration,org.springframework.boot.actuate.autoconfigure.metrics.jdbc.DataSourcePoolMetricsAutoConfiguration,org.springframework.boot.actuate.autoconfigure.jdbc.DataSourceHealthContributorAutoConfiguration
+      # Disable DB health check (no DataSource)
+      MANAGEMENT_HEALTH_DB_ENABLED: 'false'
+      MANAGEMENT_HEALTH_DATASOURCE_ENABLED: 'false'
     deploy: *common-deploy
     depends_on:
       postgres:

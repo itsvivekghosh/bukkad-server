@@ -1,0 +1,12 @@
+go 1.26.4
+
+use (
+	./services/admin
+	./services/catalog
+	./services/commerce
+	./services/engagement
+	./services/gateway
+	./services/identity
+	./services/platform-lib
+	./tests/contract
+)

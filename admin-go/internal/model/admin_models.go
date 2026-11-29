@@ -1,0 +1,646 @@
+package model
+
+import (
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/shopspring/decimal"
+)
+
+// Admin role names.
+const (
+	RoleSuperAdmin = "super_admin"
+	RoleAdmin      = "admin"
+	RoleModerator  = "moderator"
+	RoleSupport    = "support"
+)
+
+// PermissionWildcard grants every permission when present in a user's set.
+const PermissionWildcard = "*"
+
+// Audit log actions.
+const (
+	AuditActionCreate = "create"
+	AuditActionUpdate = "update"
+	AuditActionDelete = "delete"
+	AuditActionView   = "view"
+	AuditActionExport = "export"
+)
+
+// Restaurant moderation statuses.
+const (
+	ModerationStatusPending   = "pending"
+	ModerationStatusApproved  = "approved"
+	ModerationStatusRejected  = "rejected"
+	ModerationStatusSuspended = "suspended"
+)
+
+// User moderation actions.
+const (
+	ModerationActionWarn    = "warn"
+	ModerationActionSuspend = "suspend"
+	ModerationActionBan     = "ban"
+	ModerationActionDelete  = "delete"
+)
+
+// Dispute types (ported from Dispute.DisputeType).
+const (
+	DisputeTypeOrderNotReceived = "ORDER_NOT_RECEIVED"
+	DisputeTypeWrongOrder       = "WRONG_ORDER"
+	DisputeTypeLateDelivery     = "LATE_DELIVERY"
+	DisputeTypeFoodQuality      = "FOOD_QUALITY"
+	DisputeTypePaymentIssue     = "PAYMENT_ISSUE"
+	DisputeTypeOther            = "OTHER"
+)
+
+// Dispute statuses (ported from Dispute.DisputeStatus).
+const (
+	DisputeStatusOpen           = "OPEN"
+	DisputeStatusUnderReview    = "UNDER_REVIEW"
+	DisputeStatusAutoResolved   = "AUTO_RESOLVED"
+	DisputeStatusManualResolved = "MANUAL_RESOLVED"
+	DisputeStatusClosed         = "CLOSED"
+)
+
+// Dispute resolutions (ported from Dispute.DisputeResolution).
+const (
+	DisputeResolutionFullRefund    = "FULL_REFUND"
+	DisputeResolutionPartialRefund = "PARTIAL_REFUND"
+	DisputeResolutionNoRefund      = "NO_REFUND"
+	DisputeResolutionCreditIssued  = "CREDIT_ISSUED"
+	DisputeResolutionEscalated     = "ESCALATED"
+)
+
+// Support ticket statuses (ported from SupportTicket.TicketStatus).
+const (
+	TicketStatusOpen       = "OPEN"
+	TicketStatusInProgress = "IN_PROGRESS"
+	TicketStatusResolved   = "RESOLVED"
+	TicketStatusClosed     = "CLOSED"
+)
+
+// Support ticket priorities (ported from SupportTicket.TicketPriority).
+const (
+	TicketPriorityLow    = "LOW"
+	TicketPriorityMedium = "MEDIUM"
+	TicketPriorityHigh   = "HIGH"
+)
+
+// AdminRole represents a named role with its default permission set.
+type AdminRole struct {
+	ID          uuid.UUID `json:"id" db:"id"`
+	Name        string    `json:"name" db:"name"`
+	Description string    `json:"description" db:"description"`
+	Permissions []string  `json:"permissions" db:"permissions"`
+	IsActive    bool      `json:"is_active" db:"is_active"`
+	CreatedAt   time.Time `json:"created_at" db:"created_at"`
+	UpdatedAt   time.Time `json:"updated_at" db:"updated_at"`
+}
+
+// Permission represents a granular access permission (resource:action).
+type Permission struct {
+	ID          uuid.UUID `json:"id" db:"id"`
+	Name        string    `json:"name" db:"name"`
+	Resource    string    `json:"resource" db:"resource"`
+	Action      string    `json:"action" db:"action"`
+	Description string    `json:"description" db:"description"`
+	CreatedAt   time.Time `json:"created_at" db:"created_at"`
+}
+
+// Dispute represents a customer dispute against an order.
+type Dispute struct {
+	ID                 uuid.UUID       `json:"id" db:"id"`
+	OrderID            string          `json:"order_id" db:"order_id"`
+	CustomerID         uuid.UUID       `json:"customer_id" db:"customer_id"`
+	Type               string          `json:"type" db:"type"`
+	Status             string          `json:"status" db:"status"`
+	CustomerEvidence   string          `json:"customer_evidence" db:"customer_evidence"`
+	RiderEvidence      string          `json:"rider_evidence,omitempty" db:"rider_evidence"`
+	RestaurantEvidence string          `json:"restaurant_evidence,omitempty" db:"restaurant_evidence"`
+	ResolutionNotes    string          `json:"resolution_notes,omitempty" db:"resolution_notes"`
+	Resolution         string          `json:"resolution,omitempty" db:"resolution"`
+	RefundAmount       decimal.Decimal `json:"refund_amount" db:"refund_amount"`
+	ResolvedByID       *uuid.UUID      `json:"resolved_by_id,omitempty" db:"resolved_by_id"`
+	ResolvedAt         *time.Time      `json:"resolved_at,omitempty" db:"resolved_at"`
+	CreatedAt          time.Time       `json:"created_at" db:"created_at"`
+	UpdatedAt          time.Time       `json:"updated_at" db:"updated_at"`
+}
+
+// DisputeEvidence is a piece of evidence attached to a dispute.
+type DisputeEvidence struct {
+	ID          uuid.UUID `json:"id" db:"id"`
+	DisputeID   uuid.UUID `json:"dispute_id" db:"dispute_id"`
+	SubmittedBy uuid.UUID `json:"submitted_by" db:"submitted_by"`
+	Party       string    `json:"party" db:"party"` // customer, rider, restaurant
+	Content     string    `json:"content" db:"content"`
+	CreatedAt   time.Time `json:"created_at" db:"created_at"`
+}
+
+// SupportTicket represents a customer support ticket.
+type SupportTicket struct {
+	ID              uuid.UUID `json:"id" db:"id"`
+	TicketNumber    string    `json:"ticket_number" db:"ticket_number"`
+	CustomerID      uuid.UUID `json:"customer_id" db:"customer_id"`
+	OrderID         *string   `json:"order_id,omitempty" db:"order_id"`
+	Category        string    `json:"category" db:"category"`
+	Subject         string    `json:"subject" db:"subject"`
+	Description     string    `json:"description,omitempty" db:"description"`
+	Status          string    `json:"status" db:"status"`
+	Priority        string    `json:"priority" db:"priority"`
+	ResolutionNotes string    `json:"resolution_notes,omitempty" db:"resolution_notes"`
+	CreatedAt       time.Time `json:"created_at" db:"created_at"`
+	UpdatedAt       time.Time `json:"updated_at" db:"updated_at"`
+}
+
+// OrderDetail is the subset of order data the admin service needs for dispute
+// auto-resolution and refund clamping.
+type OrderDetail struct {
+	OrderID             string          `json:"order_id"`
+	CustomerID          *uuid.UUID      `json:"customer_id,omitempty"`
+	Status              string          `json:"status"`
+	TotalAmount         decimal.Decimal `json:"total_amount"`
+	DeliveredAt         *time.Time      `json:"delivered_at,omitempty"`
+	EstimatedDeliveryAt *time.Time      `json:"estimated_delivery_at,omitempty"`
+}
+
+// SystemHealthSummary aggregates a set of system health samples.
+type SystemHealthSummary struct {
+	OverallStatus     string    `json:"overall_status"`
+	Healthy           int       `json:"healthy"`
+	Degraded          int       `json:"degraded"`
+	Down              int       `json:"down"`
+	Total             int       `json:"total"`
+	AvgResponseTimeMs int       `json:"avg_response_time_ms"`
+	AvgErrorRate      float64   `json:"avg_error_rate"`
+	GeneratedAt       time.Time `json:"generated_at"`
+}
+
+// RevenueAggregate is a roll-up of revenue metrics for a period.
+type RevenueAggregate struct {
+	TotalRevenue  decimal.Decimal `json:"total_revenue"`
+	TotalOrders   int             `json:"total_orders"`
+	NewUsers      int             `json:"new_users"`
+	ActiveUsers   int             `json:"active_users"`
+	AvgOrderValue decimal.Decimal `json:"avg_order_value"`
+	RetentionRate decimal.Decimal `json:"retention_rate"`
+}
+
+// FeatureFlagRules holds optional targeting rules stored as JSON on a flag.
+type FeatureFlagRules struct {
+	UserIDs      []string `json:"user_ids,omitempty"`
+	Roles        []string `json:"roles,omitempty"`
+	EmailDomains []string `json:"email_domains,omitempty"`
+}
+
+// DisputeRequest is the payload to file a new dispute.
+type DisputeRequest struct {
+	Type             string `json:"type" binding:"required"`
+	CustomerEvidence string `json:"customer_evidence" binding:"required"`
+}
+
+// DisputeResolveRequest is the payload to manually resolve a dispute.
+type DisputeResolveRequest struct {
+	Resolution   string           `json:"resolution" binding:"required"`
+	RefundAmount *decimal.Decimal `json:"refund_amount,omitempty"`
+	Notes        string           `json:"notes,omitempty"`
+}
+
+// SupportTicketRequest is the payload to create a support ticket.
+type SupportTicketRequest struct {
+	OrderID     *string `json:"order_id,omitempty"`
+	Category    string  `json:"category" binding:"required"`
+	Subject     string  `json:"subject" binding:"required"`
+	Description string  `json:"description,omitempty"`
+	Priority    string  `json:"priority,omitempty"`
+}
+
+// SupportTicketUpdateRequest is the payload to update a ticket's status.
+type SupportTicketUpdateRequest struct {
+	Status          string `json:"status" binding:"required"`
+	ResolutionNotes string `json:"resolution_notes,omitempty"`
+}
+
+// DisputeFilter narrows dispute listings.
+type DisputeFilter struct {
+	Status     *string
+	Type       *string
+	CustomerID *uuid.UUID
+	Page       int
+	PageSize   int
+}
+
+// SupportTicketFilter narrows support ticket listings.
+type SupportTicketFilter struct {
+	Status     *string
+	Priority   *string
+	CustomerID *uuid.UUID
+	Page       int
+	PageSize   int
+}
+
+// AdminUserFilter narrows admin user listings.
+type AdminUserFilter struct {
+	Role     *string
+	IsActive *bool
+	Query    string
+	Page     int
+	PageSize int
+}
+
+// RestaurantPerformanceFilter narrows restaurant performance listings.
+type RestaurantPerformanceFilter struct {
+	RestaurantID *uuid.UUID
+	Period       *string
+	Page         int
+	PageSize     int
+}
+
+// ============================================================================
+// Experiment Assignment Models
+// ============================================================================
+
+// ExperimentProperties represents experiment configuration
+type ExperimentProperties struct {
+	Enabled    bool                        `json:"enabled" db:"enabled"`
+	Experiments map[string]*ExperimentConfig `json:"experiments" db:"experiments"`
+}
+
+// ExperimentConfig represents a single experiment configuration
+type ExperimentConfig struct {
+	Enabled  bool                  `json:"enabled" db:"enabled"`
+	Variants []ExperimentVariant   `json:"variants" db:"variants"`
+}
+
+// ExperimentVariant represents a variant in an experiment
+type ExperimentVariant struct {
+	Name   string  `json:"name" db:"name"`
+	Weight int     `json:"weight" db:"weight"`
+}
+
+// ExperimentExposure represents an experiment exposure record
+type ExperimentExposure struct {
+	ID            uuid.UUID `json:"id" db:"id"`
+	ExperimentKey string    `json:"experiment_key" db:"experiment_key"`
+	UserID        uuid.UUID `json:"user_id" db:"user_id"`
+	Variant       string    `json:"variant" db:"variant"`
+	Bucket        int       `json:"bucket" db:"bucket"`
+	CreatedAt     time.Time `json:"created_at" db:"created_at"`
+}
+
+// Experiment represents an experiment configuration
+type Experiment struct {
+	ID          uuid.UUID `json:"id" db:"id"`
+	Key         string    `json:"key" db:"key"`
+	Name        string    `json:"name" db:"name"`
+	Description string    `json:"description,omitempty" db:"description"`
+	Status      string    `json:"status" db:"status"` // ACTIVE, INACTIVE, DRAFT
+	Variants    []ExperimentVariant `json:"variants" db:"variants"`
+	StartDate   *time.Time `json:"start_date,omitempty" db:"start_date"`
+	EndDate     *time.Time `json:"end_date,omitempty" db:"end_date"`
+	CreatedAt   time.Time  `json:"created_at" db:"created_at"`
+	UpdatedAt   time.Time  `json:"updated_at" db:"updated_at"`
+}
+
+func (e *Experiment) ToResponse() *ExperimentResponse {
+	return &ExperimentResponse{
+		ID:          e.ID,
+		Key:         e.Key,
+		Name:        e.Name,
+		Description: e.Description,
+		Status:      e.Status,
+		Variants:    e.Variants,
+		StartDate:   e.StartDate,
+		EndDate:     e.EndDate,
+		CreatedAt:   e.CreatedAt,
+		UpdatedAt:   e.UpdatedAt,
+	}
+}
+
+// ExperimentAssignmentRequest represents a request to assign a user to an experiment
+type ExperimentAssignmentRequest struct {
+	ExperimentKey string    `json:"experiment_key" binding:"required"`
+	UserID        uuid.UUID `json:"user_id" binding:"required"`
+}
+
+// ExperimentAssignmentResponse represents the response from an experiment assignment
+type ExperimentAssignmentResponse struct {
+	ExperimentKey string `json:"experiment_key"`
+	UserID        string `json:"user_id"`
+	Variant       string `json:"variant"`
+	Assigned      bool   `json:"assigned"`
+}
+
+// ExperimentExposureCountsResponse represents exposure counts for an experiment
+type ExperimentExposureCountsResponse struct {
+	ExperimentKey string         `json:"experiment_key"`
+	Counts        map[string]int64 `json:"counts"`
+}
+
+// ExperimentResponse represents an experiment
+type ExperimentResponse struct {
+	ID          uuid.UUID           `json:"id"`
+	Key         string              `json:"key"`
+	Name        string              `json:"name"`
+	Description string              `json:"description,omitempty"`
+	Status      string              `json:"status"`
+	Variants    []ExperimentVariant `json:"variants"`
+	StartDate   *time.Time          `json:"start_date,omitempty"`
+	EndDate     *time.Time          `json:"end_date,omitempty"`
+	CreatedAt   time.Time           `json:"created_at"`
+	UpdatedAt   time.Time           `json:"updated_at"`
+}
+
+// ExperimentFilter narrows experiment listings.
+type ExperimentFilter struct {
+	Status   *string
+	Page     int
+	PageSize int
+}
+
+// ExperimentCreateRequest represents a request to create an experiment
+type ExperimentCreateRequest struct {
+	Key         string             `json:"key" binding:"required"`
+	Name        string             `json:"name" binding:"required"`
+	Description string             `json:"description,omitempty"`
+	Variants    []ExperimentVariant `json:"variants" binding:"required"`
+	StartDate   *string            `json:"start_date,omitempty"` // RFC3339
+	EndDate     *string            `json:"end_date,omitempty"`   // RFC3339
+}
+
+// ExperimentUpdateRequest represents a request to update an experiment
+type ExperimentUpdateRequest struct {
+	ID        uuid.UUID           `json:"id" binding:"required"`
+	Name        *string             `json:"name,omitempty"`
+	Description *string             `json:"description,omitempty"`
+	Status      *string             `json:"status,omitempty"`
+	Variants    []ExperimentVariant `json:"variants,omitempty"`
+	StartDate   *string             `json:"start_date,omitempty"` // RFC3339
+	EndDate     *string             `json:"end_date,omitempty"`   // RFC3339
+}
+
+// ExperimentAssignmentFilter narrows experiment assignment listings.
+type ExperimentAssignmentFilter struct {
+	ExperimentKey *string
+	UserID        *uuid.UUID
+	Variant       *string
+	Page          int
+	PageSize      int
+}
+
+// ============================================================================
+// Tenant Metering Models
+// ============================================================================
+
+// MeteringMetric represents a metering metric type
+type MeteringMetric string
+
+const (
+	MeteringMetricAPICalls     MeteringMetric = "api_calls"
+	MeteringMetricOrders       MeteringMetric = "orders"
+	MeteringMetricRevenue      MeteringMetric = "revenue"
+	MeteringMetricAPICallsHourly MeteringMetric = "api_calls_hourly"
+)
+
+// TenantMeteringRecord represents a metering record
+type TenantMeteringRecord struct {
+	ID        uuid.UUID      `json:"id" db:"id"`
+	TenantID  uuid.UUID      `json:"tenant_id" db:"tenant_id"`
+	Metric    MeteringMetric `json:"metric" db:"metric"`
+	Count     int64          `json:"count" db:"count"`
+	Timestamp time.Time      `json:"timestamp" db:"timestamp"`
+	CreatedAt time.Time      `json:"created_at" db:"created_at"`
+}
+
+// TenantMeteringRecordRequest represents a request to record a metering event
+type TenantMeteringRecordRequest struct {
+	TenantID uuid.UUID      `json:"tenant_id" binding:"required"`
+	Metric   MeteringMetric `json:"metric" binding:"required"`
+	Count    int64          `json:"count" binding:"required,min=1"`
+}
+
+// TenantQuotaCheckRequest represents a request to check/consume quota
+type TenantQuotaCheckRequest struct {
+	TenantID    uuid.UUID      `json:"tenant_id" binding:"required"`
+	Metric      MeteringMetric `json:"metric" binding:"required"`
+	Limit       int64          `json:"limit" binding:"required,min=1"`
+	WindowMs    int64          `json:"window_ms" binding:"required,min=1000"`
+}
+
+// TenantQuotaCheckResponse represents the response from a quota check
+type TenantQuotaCheckResponse struct {
+	Allowed    bool   `json:"allowed"`
+	Current    int64  `json:"current"`
+	Limit      int64  `json:"limit"`
+	Remaining  int64  `json:"remaining"`
+	WindowMs   int64  `json:"window_ms"`
+	ResetAt    int64  `json:"reset_at"`
+}
+
+// TenantMeteringFilter narrows tenant metering listings.
+type TenantMeteringFilter struct {
+	TenantID *uuid.UUID
+	Metric   *MeteringMetric
+	Page     int
+	PageSize int
+}
+
+// ============================================================================
+// Migration Callbacks Models
+// ============================================================================
+
+// MigrationCallbackEvent represents a Flyway migration callback event
+type MigrationCallbackEvent string
+
+const (
+	MigrationCallbackEventBeforeMigrate      MigrationCallbackEvent = "BEFORE_MIGRATE"
+	MigrationCallbackEventAfterMigrate       MigrationCallbackEvent = "AFTER_MIGRATE"
+	MigrationCallbackEventBeforeEachMigrate  MigrationCallbackEvent = "BEFORE_EACH_MIGRATE"
+	MigrationCallbackEventAfterEachMigrate   MigrationCallbackEvent = "AFTER_EACH_MIGRATE"
+	MigrationCallbackEventBeforeUndo         MigrationCallbackEvent = "BEFORE_UNDO"
+	MigrationCallbackEventAfterUndo          MigrationCallbackEvent = "AFTER_UNDO"
+)
+
+// MigrationCallbackPayload represents the payload for a migration callback
+type MigrationCallbackPayload struct {
+	ID             uuid.UUID            `json:"id" db:"id"`
+	Event          MigrationCallbackEvent `json:"event"`
+	Target         string                 `json:"target"`
+	MigrationCount int                   `json:"migration_count,omitempty"`
+	Migration      string                `json:"migration,omitempty"`
+	Version        string                `json:"version,omitempty"`
+	Timestamp      time.Time             `json:"timestamp"`
+	CreatedAt      time.Time             `json:"created_at" db:"created_at"`
+}
+
+// MigrationCallbackConfig represents configuration for migration callbacks
+type MigrationCallbackConfig struct {
+	Enabled    bool     `json:"enabled" db:"enabled"`
+	WebhookURL string   `json:"webhook_url" db:"webhook_url"`
+	Events     []string `json:"events" db:"events"`
+	Secret     string   `json:"secret,omitempty" db:"secret"`
+}
+
+// MigrationCallbackFilter narrows migration callback listings.
+type MigrationCallbackFilter struct {
+	Event  *string
+	Page   int
+	PageSize int
+}
+
+// ============================================================================
+// DLQ Models (already defined above, keeping for reference)
+// ============================================================================
+
+// DLQStatus represents the status of a dead letter queue entry.
+type DLQStatus string
+
+const (
+	DLQStatusPending   DLQStatus = "PENDING"
+	DLQStatusRetrying  DLQStatus = "RETRYING"
+	DLQStatusFailed    DLQStatus = "FAILED"
+	DLQStatusResolved  DLQStatus = "RESOLVED"
+	DLQStatusDiscarded DLQStatus = "DISCARDED"
+)
+
+// DLQEntry represents a dead letter queue entry.
+type DLQEntry struct {
+	ID              uuid.UUID `json:"id" db:"id"`
+	QueueName       string    `json:"queue_name" db:"queue_name"`
+	MessageID       string    `json:"message_id" db:"message_id"`
+	Payload         string    `json:"payload" db:"payload"`
+	Headers         string    `json:"headers,omitempty" db:"headers"` // JSON encoded headers
+	ErrorMessage    string    `json:"error_message" db:"error_message"`
+	ErrorCode       string    `json:"error_code,omitempty" db:"error_code"`
+	RetryCount      int       `json:"retry_count" db:"retry_count"`
+	MaxRetries      int       `json:"max_retries" db:"max_retries"`
+	Status          DLQStatus `json:"status" db:"status"`
+	LastError       string    `json:"last_error,omitempty" db:"last_error"`
+	NextRetryAt     *time.Time `json:"next_retry_at,omitempty" db:"next_retry_at"`
+	OriginalQueue   string    `json:"original_queue,omitempty" db:"original_queue"`
+	OriginalMessage string    `json:"original_message,omitempty" db:"original_message"`
+	CreatedAt       time.Time  `json:"created_at" db:"created_at"`
+	UpdatedAt       time.Time  `json:"updated_at" db:"updated_at"`
+	ResolvedAt      *time.Time `json:"resolved_at,omitempty" db:"resolved_at"`
+	ResolvedBy      *uuid.UUID `json:"resolved_by,omitempty" db:"resolved_by"`
+	ResolutionNotes string     `json:"resolution_notes,omitempty" db:"resolution_notes"`
+}
+
+// DLQFilter narrows DLQ entry listings.
+type DLQFilter struct {
+	QueueName *string
+	Status    *DLQStatus
+	Page      int
+	PageSize  int
+}
+
+// DLQRetryRequest represents a request to retry a DLQ entry.
+type DLQRetryRequest struct {
+	MaxRetries *int `json:"max_retries,omitempty"`
+}
+
+// DLQResolveRequest represents a request to resolve a DLQ entry.
+type DLQResolveRequest struct {
+	Action       string `json:"action" binding:"required"` // retry, discard, resolve
+	Notes        string `json:"notes,omitempty"`
+	MaxRetries   *int   `json:"max_retries,omitempty"`
+}
+
+// ============================================================================
+// GDPR Data Export/Retention Models
+// ============================================================================
+
+// GDPRRequestType represents the type of GDPR request.
+type GDPRRequestType string
+
+const (
+	GDPRRequestTypeAccess        GDPRRequestType = "ACCESS"
+	GDPRRequestTypeRectification GDPRRequestType = "RECTIFICATION"
+	GDPRRequestTypeErasure       GDPRRequestType = "ERASURE"
+	GDPRRequestTypePortability   GDPRRequestType = "PORTABILITY"
+	GDPRRequestTypeRestriction   GDPRRequestType = "RESTRICTION"
+	GDPRRequestTypeObjection     GDPRRequestType = "OBJECTION"
+)
+
+// GDPRRequestStatus represents the status of a GDPR request.
+type GDPRRequestStatus string
+
+const (
+	GDPRRequestStatusPending   GDPRRequestStatus = "PENDING"
+	GDPRRequestStatusProcessing GDPRRequestStatus = "PROCESSING"
+	GDPRRequestStatusCompleted GDPRRequestStatus = "COMPLETED"
+	GDPRRequestStatusRejected  GDPRRequestStatus = "REJECTED"
+	GDPRRequestStatusExpired   GDPRRequestStatus = "EXPIRED"
+)
+
+// GDPRRequest represents a GDPR data subject request.
+type GDPRRequest struct {
+	ID              uuid.UUID        `json:"id" db:"id"`
+	RequestType     GDPRRequestType  `json:"request_type" db:"request_type"`
+	CustomerID      uuid.UUID        `json:"customer_id" db:"customer_id"`
+	Email           string           `json:"email" db:"email"`
+	Status          GDPRRequestStatus `json:"status" db:"status"`
+	RequestedAt     time.Time        `json:"requested_at" db:"requested_at"`
+	ProcessedAt     *time.Time       `json:"processed_at,omitempty" db:"processed_at"`
+	CompletedAt     *time.Time       `json:"completed_at,omitempty" db:"completed_at"`
+	DataProvided    string           `json:"data_provided,omitempty" db:"data_provided"` // JSON
+	Notes           string           `json:"notes,omitempty" db:"notes"`
+	RejectionReason string           `json:"rejection_reason,omitempty" db:"rejection_reason"`
+	CreatedAt       time.Time        `json:"created_at" db:"created_at"`
+	UpdatedAt       time.Time        `json:"updated_at" db:"updated_at"`
+}
+
+// GDPRRetentionPolicy represents a data retention policy.
+type GDPRRetentionPolicy struct {
+	ID             uuid.UUID  `json:"id" db:"id"`
+	EntityType     string     `json:"entity_type" db:"entity_type"` // user, order, review, etc.
+	RetentionDays  int        `json:"retention_days" db:"retention_days"`
+	Description    string     `json:"description,omitempty" db:"description"`
+	IsActive       bool       `json:"is_active" db:"is_active"`
+	CreatedBy      uuid.UUID  `json:"created_by" db:"created_by"`
+	CreatedAt      time.Time  `json:"created_at" db:"created_at"`
+	UpdatedAt      time.Time  `json:"updated_at" db:"updated_at"`
+}
+
+// DataExportJob represents a data export job.
+type DataExportJob struct {
+	ID             uuid.UUID  `json:"id" db:"id"`
+	GDPRRequestID  *uuid.UUID `json:"gdpr_request_id,omitempty" db:"gdpr_request_id"`
+	EntityType     string     `json:"entity_type" db:"entity_type"`
+	Format         string     `json:"format" db:"format"` // JSON, CSV, XML
+	Status         string     `json:"status" db:"status"` // pending, processing, completed, failed
+	FilePath       string     `json:"file_path,omitempty" db:"file_path"`
+	FileSize       int64      `json:"file_size" db:"file_size"`
+	RecordCount    int        `json:"record_count" db:"record_count"`
+	ErrorMessage   string     `json:"error_message,omitempty" db:"error_message"`
+	StartedAt      *time.Time `json:"started_at,omitempty" db:"started_at"`
+	CompletedAt    *time.Time `json:"completed_at,omitempty" db:"completed_at"`
+	CreatedAt      time.Time  `json:"created_at" db:"created_at"`
+	UpdatedAt      time.Time  `json:"updated_at" db:"updated_at"`
+}
+
+// GDPRRequestFilter narrows GDPR request listings.
+type GDPRRequestFilter struct {
+	RequestType *GDPRRequestType
+	Status      *GDPRRequestStatus
+	CustomerID  *uuid.UUID
+	Page        int
+	PageSize    int
+}
+
+// DataRetentionPolicyFilter narrows retention policy listings.
+type DataRetentionPolicyFilter struct {
+	EntityType *string
+	IsActive   *bool
+	Page       int
+	PageSize   int
+}
+
+// DataExportJobFilter narrows data export job listings.
+type DataExportJobFilter struct {
+	EntityType *string
+	Status     *string
+	Page       int
+	PageSize   int
+}
+
+// RestaurantPerformanceFilter narrows restaurant performance listings.
