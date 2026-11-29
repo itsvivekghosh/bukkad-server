@@ -3,7 +3,6 @@ package resilience
 import (
 	"errors"
 	"sync"
-	"time"
 )
 
 // GracefulDegradation wraps a primary function with fallback logic.
@@ -48,7 +47,7 @@ func (g *GracefulDegradation) ExecuteError(f func() error) error {
 	}
 
 	for _, f := range g.fallbacks {
-		if err := f(); err == nil {
+		if _, err := f(); err == nil {
 			return nil
 		}
 	}

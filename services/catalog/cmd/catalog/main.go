@@ -17,8 +17,8 @@ import (
 	"com.bhukkad/catalog/internal/service"
 	"com.bhukkad/platform-lib/middleware"
 	"com.bhukkad/platform-lib/outbox"
-t"com.bhukkad/platform-lib/resilience"
-"com.bhukkad/platform-lib/migrate"
+	"com.bhukkad/platform-lib/resilience"
+	"com.bhukkad/platform-lib/migrate"
 	"os/signal"
 	"syscall"
 )
@@ -154,7 +154,7 @@ func main() {
 		authzFilter.Middleware(),
 	)
 	app := router.App()
-t// Resilience middleware
+// Resilience middleware
 	authzMiddleware := resilience.NewResilienceMiddleware()
 	app.Use(authzMiddleware.Middleware())
 
