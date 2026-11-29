@@ -1,0 +1,172 @@
+version: '3.8'
+
+# Production deployment for all 6 Go services + gateway
+# Usage: docker-compose -f infrastructure/prod/docker-compose.yml up -d
+
+services:
+  gateway:
+    image: ghcr.io/bhukkad/gateway:latest
+    container_name: gateway
+    ports:
+      - "8000:8000"
+    environment:
+      - GATEWAY_ROUTES=${GATEWAY_ROUTES}
+      - REDIS_URL=redis://redis:6379
+      - AUTH_ENABLED=true
+      - RATE_LIMIT_ENABLED=true
+      - CACHE_ENABLED=true
+    depends_on:
+      - redis
+    restart: unless-stopped
+    networks:
+      - prod
+
+  identity:
+    image: ghcr.io/bhukkad/identity:latest
+    container_name: identity
+    ports:
+      - "8080:8080"
+    environment:
+      - DATABASE_URL=postgres://bhukkad:${DB_PASSWORD}@postgres:5432/identity?sslmode=disable
+      - JWT_PRIVATE_KEY=${JWT_PRIVATE_KEY}
+      - JWT_PUBLIC_KEY=${JWT_PUBLIC_KEY}
+      - PUSH_FCM_ENDPOINT=${PUSH_FCM_ENDPOINT}
+      - PUSH_APNS_ENDPOINT=${PUSH_APNS_ENDPOINT}
+      - PUSH_API_KEY=${PUSH_API_KEY}
+      - REDIS_URL=redis://redis:6379
+      - OUTBOX_ENABLED=true
+    depends_on:
+      - postgres
+      - redis
+    restart: unless-stopped
+    networks:
+      - prod
+
+  catalog:
+    image: ghcr.io/bhukkad/catalog:latest
+    container_name: catalog
+    ports:
+      - "8081:8081"
+    environment:
+      - DATABASE_URL=postgres://bhukkad:${DB_PASSWORD}@postgres:5432/catalog?sslmode=disable
+      - ELASTICSEARCH_URL=http://elasticsearch:9200
+      - REDIS_URL=redis://redis:6379
+      - OUTBOX_ENABLED=true
+    depends_on:
+      - postgres
+      - redis
+      - elasticsearch
+    restart: unless-stopped
+    networks:
+      - prod
+
+  commerce:
+    image: ghcr.io/bhukkad/commerce:latest
+    container_name: commerce
+    ports:
+      - "8082:8082"
+    environment:
+      - DATABASE_URL=postgres://bhukkad:${DB_PASSWORD}@postgres:5432/commerce?sslmode=disable
+      - KAFKA_BROKERS=kafka:9092
+      - REDIS_URL=redis://redis:6379
+      - OUTBOX_ENABLED=true
+    depends_on:
+      - postgres
+      - redis
+      - kafka
+    restart: unless-stopped
+    networks:
+      - prod
+
+  engagement:
+    image: ghcr.io/bhukkad/engagement:latest
+    container_name: engagement
+    ports:
+      - "8083:8083"
+    environment:
+      - DATABASE_URL=postgres://bhukkad:${DB_PASSWORD}@postgres:5432/engagement?sslmode=disable
+      - EMBEDDING_MODEL=text-embedding-3-small
+      - REDIS_URL=redis://redis:6379
+      - OUTBOX_ENABLED=true
+    depends_on:
+      - postgres
+      - redis
+    restart: unless-stopped
+    networks:
+      - prod
+
+  admin:
+    image: ghcr.io/bhukkad/admin:latest
+    container_name: admin
+    ports:
+      - "8084:8084"
+    environment:
+      - DATABASE_URL=postgres://bhukkad:${DB_PASSWORD}@postgres:5432/admin?sslmode=disable
+      - AWS_REGION=${AWS_REGION:-us-east-1}
+      - KAFKA_BROKERS=kafka:9092
+      - REDIS_URL=redis://redis:6379
+      - OUTBOX_ENABLED=true
+    depends_on:
+      - postgres
+      - redis
+      - kafka
+    restart: unless-stopped
+    networks:
+      - prod
+
+  # Infrastructure
+  postgres:
+    image: postgres:15-alpine
+    container_name: postgres
+    environment:
+      - POSTGRES_USER=bhukkad
+      - POSTGRES_PASSWORD=${DB_PASSWORD}
+      - POSTGRES_DB=identity
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    restart: unless-stopped
+    networks:
+      - prod
+
+  redis:
+    image: redis:7-alpine
+    container_name: redis
+    restart: unless-stopped
+    networks:
+      - prod
+
+  kafka:
+    image: bitnami/kafka:3.6
+    container_name: kafka
+    environment:
+      - KAFKA_CFG_NODE_ID=0
+      - KAFKA_CFG_PROCESS_ROLES=controller,broker
+      - KAFKA_CFG_LISTENERS=PLAINTEXT://:9092,CONTROLLER://:9093
+      - KAFKA_CFG_ADVERTISED_LISTENERS=PLAINTEXT://kafka:9092
+      - KAFKA_CFG_CONTROLLER_QUORUM_VOTERS=0@kafka:9093
+      - KAFKA_CFG_CONTROLLER_LISTENER_NAMES=CONTROLLER
+      - ALLOW_PLAINTEXT_LISTENER=yes
+    restart: unless-stopped
+    networks:
+      - prod
+
+  elasticsearch:
+    image: docker.elastic.co/elasticsearch/elasticsearch:8.11.0
+    container_name: elasticsearch
+    environment:
+      - discovery.type=single-node
+      - xpack.security.enabled=false
+      - "ES_JAVA_OPTS=-Xms512m -Xmx512m"
+    volumes:
+      - elasticsearch-data:/usr/share/elasticsearch/data
+    restart: unless-stopped
+    networks:
+      - prod
+
+volumes:
+  postgres-data:
+  elasticsearch-data:
+
+networks:
+  prod:
+    driver: bridge

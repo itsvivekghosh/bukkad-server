@@ -28,7 +28,6 @@ spring:
     multipart:
       max-file-size: 10MB
       max-request-size: 10MB
-  # Startup optimizations
   main:
     lazy-initialization: true
     banner-mode: "off"
@@ -48,15 +47,7 @@ spring:
     password: ${COMMERCE_DB_PASSWORD:app_pass}
     hikari:
       maximum-pool-size: ${COMMERCE_DB_POOL_SIZE:20}
-      minimum-idle: 10
-      connection-timeout: 5000
-      validation-timeout: 2000
-      connection-test-query: SELECT 1
-      keepalive-time: 300000
-      max-lifetime: 1800000
-      initialization-fail-timeout: 0
       auto-commit: false
-      leak-detection-threshold: 5000
   jpa:
     hibernate:
       ddl-auto: none
@@ -114,9 +105,6 @@ spring:
       lettuce:
         pool:
           enabled: true
-          # High-throughput service (docs/architecture-audit.md §4.2):
-          # max-active 64 / max-idle 24 / min-idle 8 / max-wait 2s to prevent
-          # pool exhaustion under concurrent cache + rate-limit traffic.
           max-active: 64
           min-idle: 8
           max-idle: 24
@@ -181,117 +169,11 @@ resilience4j:
           - org.springframework.data.redis.RedisConnectionFailureException
           - java.lang.RuntimeException
 
-app:
-  datasource:
-    read-replica:
-      enabled: ${DB_REPLICA_ENABLED:false}
-      url: ${DB_REPLICA_URL:}
-      username: ${DB_USERNAME:app}
-      password: ${DB_PASSWORD:app_pass}
-      hikari:
-        maximum-pool-size: ${DB_REPLICA_POOL_SIZE:10}
-        minimum-idle: 5
-        connection-timeout: 3000
-        validation-timeout: 3000
-        connection-test-query: SELECT 1
-        idle-timeout: 600000
-        max-lifetime: 1800000
-        read-only: true
-        auto-commit: false
-  environment: production
-  services:
-    catalog:
-      url: ${CATALOG_SERVICE_URL:http://localhost:8081}
-    engagement:
-      url: ${ENGAGEMENT_SERVICE_URL:http://localhost:8082}
-    admin:
-      url: ${ADMIN_SERVICE_URL:http://localhost:8083}
-    payment:
-      url: ${APP_SERVICES_PAYMENT_URL:http://localhost:8080}
-    restaurant:
-      url: ${APP_SERVICES_RESTAURANT_URL:http://localhost:8081}
-    supportticket:
-      url: ${APP_SERVICES_SUPPORTTICKET_URL:${ENGAGEMENT_SERVICE_URL:http://localhost:8082}}
-  order:
-    async-saga:
-      enabled: ${ORDER_ASYNC_SAGA_ENABLED:true}
-      stuck-order-minutes: ${ORDER_ASYNC_SAGA_STUCK_MINUTES:15}
-      sweep-interval-ms: ${ORDER_ASYNC_SAGA_SWEEP_INTERVAL_MS:60000}
-  payment:
-    gateway: ${PAYMENT_GATEWAY:simulated}
-    razorpay:
-      enabled: ${RAZORPAY_ENABLED:false}
-      key-id: ${RAZORPAY_KEY_ID:}
-      key-secret: ${RAZORPAY_KEY_SECRET:}
-      webhook-secret: ${RAZORPAY_WEBHOOK_SECRET:}
-      currency: ${RAZORPAY_CURRENCY:INR}
-      base-url: ${RAZORPAY_BASE_URL:https://api.razorpay.com/v1}
-  auth:
-    jwt:
-      secret: ${JWT_SECRET:}
-      jwks-url: ${JWKS_URL:}
-      issuer: ${JWT_ISSUER:}
-      audience: ${JWT_AUDIENCE:}
-    service:
-      jwt-secret: ${SERVICE_JWT_SECRET:}
-      allowed-services: ${SERVICE_ALLOWED_SERVICES:gateway,identity,catalog,commerce,engagement,admin}
-      enforce-internal-paths: ${SERVICE_AUTH_ENFORCE_INTERNAL:true}
-  events:
-    external:
-      enabled: ${PLATFORM_EVENTS_ENABLED:false}
-      type: ${PLATFORM_EVENTS_TYPE:log}
-      kafka:
-        bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:kafka:9092}
-        consumer-group: ${KAFKA_CONSUMER_GROUP:commerce-platform-consumer}
-        platform-topic: order.events.v1
-        dlq-topic: order.events.v1.dlt
-        producer:
-          acks: all
-          retries: 10
-          max-in-flight-requests-per-connection: 5
-          linger-ms: 20
-          batch-size: 16384
-          compression-type: lz4
-        max-poll-records: 200
-        session-timeout-ms: 30000
-        heartbeat-interval-ms: 10000
-        max-poll-interval-ms: 300000
-        listener-concurrency: 3
-        enable-auto-commit: false
-        dlq:
-          enabled: true
-          max-fetch-records: 100
-  rate-limit:
-    enabled: true
-    fail-open-on-redis-error: false  # CR-09: Fail-closed by default
-    buckets:
-      order-track:
-        limit: 20
-        window-seconds: 60
-      kitchen-queue:
-        limit: 30
-        window-seconds: 60
-      search:
-        limit: 60
-        window-seconds: 60
-      cart-mutation:
-        limit: 30
-        window-seconds: 60
-      referral:
-        limit: 20
-        window-seconds: 60
-      webhook:
-        limit: 120
-        window-seconds: 60
-    tier-multipliers:
-      premium: 2.0
-      gold: 3.0
-      platinum: 4.0
-      free: 1.0
 
-# -----------------------------------------------------------------------------
-# PROFILE: LOCAL (development)
-# -----------------------------------------------------------------------------
+# =============================================================================
+# PROFILE-SPECIFIC CONFIGURATIONS (using spring.config.activate.on-profile)
+# =============================================================================
+
 ---
 spring:
   config:
@@ -331,9 +213,7 @@ logging:
     com.bhukkad: DEBUG
     org.springframework.web: DEBUG
 
-# =============================================================================
-# PROFILE: PROD (production)
-# =============================================================================
+
 ---
 spring:
   config:
@@ -348,8 +228,6 @@ spring:
     out-of-order: false
     clean-disabled: true
   datasource:
-    # AWS Secrets Manager via the CSI driver (k8s/secrets/): the mounted file
-    # wins; the per-service env var is the fallback for clusters without CSI.
     password: ${file:/secrets/db-password:${COMMERCE_DB_PASSWORD:}}
     hikari:
       maximum-pool-size: 200
@@ -373,9 +251,9 @@ spring:
         minimum-idle: 20
         connection-timeout: 5000
         validation-timeout: 2000
-        connection-test-query: SELECT 1
         idle-timeout: 600000
         max-lifetime: 1800000
+        connection-test-query: SELECT 1
         read-only: true
         auto-commit: false
         pool-name: commerce-read-replica
@@ -445,25 +323,6 @@ logging:
     console: "%d{yyyy-MM-dd HH:mm:ss.SSS} [%thread] %-5level %logger{36} - %msg%n"
 
 
-app:
-  mtls:
-    enabled: true
-    keystore: /etc/tls/keystore.p12
-    keystore-password: ${MTLS_KEYSTORE_PASSWORD:}
-    truststore: /etc/tls/truststore.p12
-    truststore-password: ${MTLS_TRUSTSTORE_PASSWORD:}
-  datasource:
-    read-replica:
-      password: ${file:/secrets/db-password:${DB_PASSWORD:}}
-  auth:
-    jwt:
-      secret: ${file:/secrets/jwt-secret:${JWT_SECRET:}}
-    service:
-      jwt-secret: ${SERVICE_JWT_SECRET:}
-  secrets:
-    rotation:
-      enabled: true
-
 # =============================================================================
 # PROFILE: UAT (User Acceptance Testing)
 # =============================================================================
@@ -525,3 +384,137 @@ logging:
   level:
     root: INFO
     com.bhukkad: DEBUG
+
+
+# =============================================================================
+# APP CONFIGURATION (shared across all profiles)
+# =============================================================================
+
+---
+app:
+  datasource:
+    read-replica:
+      enabled: ${DB_REPLICA_ENABLED:false}
+      url: ${DB_REPLICA_URL:}
+      username: ${DB_USERNAME:app}
+      password: ${file:/secrets/db-password:${DB_PASSWORD:}}
+      hikari:
+        maximum-pool-size: ${DB_REPLICA_POOL_SIZE:10}
+        minimum-idle: 5
+        connection-timeout: 3000
+        validation-timeout: 3000
+        connection-test-query: SELECT 1
+        idle-timeout: 600000
+        max-lifetime: 1800000
+        read-only: true
+        auto-commit: false
+        pool-name: commerce-read-replica
+  environment: production
+  services:
+    catalog:
+      url: ${CATALOG_SERVICE_URL:http://localhost:8081}
+    engagement:
+      url: ${ENGAGEMENT_SERVICE_URL:http://localhost:8082}
+    admin:
+      url: ${ADMIN_SERVICE_URL:http://localhost:8083}
+    payment:
+      url: ${APP_SERVICES_PAYMENT_URL:http://localhost:8080}
+    restaurant:
+      url: ${APP_SERVICES_RESTAURANT_URL:http://localhost:8081}
+    supportticket:
+      url: ${APP_SERVICES_SUPPORTTICKET_URL:${ENGAGEMENT_SERVICE_URL:http://localhost:8082}}
+  order:
+    async-saga:
+      enabled: ${ORDER_ASYNC_SAGA_ENABLED:true}
+      stuck-order-minutes: ${ORDER_ASYNC_SAGA_STUCK_MINUTES:15}
+      sweep-interval-ms: ${ORDER_ASYNC_SAGA_SWEEP_INTERVAL_MS:60000}
+  payment:
+    gateway: ${PAYMENT_GATEWAY:simulated}
+    razorpay:
+      enabled: ${RAZORPAY_ENABLED:false}
+      key-id: ${RAZORPAY_KEY_ID:}
+      key-secret: ${RAZORPAY_KEY_SECRET:}
+      webhook-secret: ${RAZORPAY_WEBHOOK_SECRET:}
+      currency: ${RAZORPAY_CURRENCY:INR}
+      base-url: ${RAZORPAY_BASE_URL:https://api.razorpay.com/v1}
+  auth:
+    jwt:
+      secret: ${file:/secrets/jwt-secret:${JWT_SECRET:}}
+      jwks-url: ${JWKS_URL:}
+      issuer: ${JWT_ISSUER:}
+      audience: ${JWT_AUDIENCE:}
+    service:
+      jwt-secret: ${SERVICE_JWT_SECRET:}
+      allowed-services: ${SERVICE_ALLOWED_SERVICES:gateway,identity,catalog,commerce,engagement,admin}
+      enforce-internal-paths: ${SERVICE_AUTH_ENFORCE_INTERNAL:true}
+  events:
+    external:
+      enabled: true
+      type: kafka
+      kafka:
+        bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:kafka:9092}
+        consumer-group: ${KAFKA_CONSUMER_GROUP:commerce-platform-consumer}
+        platform-topic: order.events.v1
+        dlq-topic: order.events.v1.dlt
+        producer:
+          acks: all
+          retries: 10
+          max-in-flight-requests-per-connection: 5
+          linger-ms: 20
+          batch-size: 16384
+          compression-type: lz4
+        max-poll-records: 200
+        session-timeout-ms: 30000
+        heartbeat-interval-ms: 10000
+        max-poll-interval-ms: 300000
+        listener-concurrency: 3
+        enable-auto-commit: false
+        dlq:
+          enabled: true
+          max-fetch-records: 100
+  rate-limit:
+    enabled: true
+    fail-open-on-redis-error: false
+    buckets:
+      order-track:
+        limit: 20
+        window-seconds: 60
+      kitchen-queue:
+        limit: 30
+        window-seconds: 60
+      search:
+        limit: 60
+        window-seconds: 60
+      cart-mutation:
+        limit: 30
+        window-seconds: 60
+      referral:
+        limit: 20
+        window-seconds: 60
+      webhook:
+        limit: 120
+        window-seconds: 60
+    tier-multipliers:
+      premium: 2.0
+      gold: 3.0
+      platinum: 4.0
+      free: 1.0
+
+  outbox:
+    wake:
+      enabled: false
+    poll-interval: 1000
+    batch-size: 100
+    relay-threads: 2
+    processing-timeout-minutes: 15
+    backoff-multiplier: 2
+
+  mtls:
+    enabled: true
+    keystore: /etc/tls/keystore.p12
+    keystore-password: ${MTLS_KEYSTORE_PASSWORD:}
+    truststore: /etc/tls/truststore.p12
+    truststore-password: ${MTLS_TRUSTSTORE_PASSWORD:}
+  secrets:
+    rotation:
+      enabled: true

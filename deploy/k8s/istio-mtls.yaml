@@ -1,0 +1,102 @@
+apiVersion: networking.istio.io/v1beta1
+kind: PeerAuthentication
+metadata:
+  name: default
+  namespace: bhukkad
+spec:
+  mtls:
+    mode: STRICT
+---
+apiVersion: networking.istio.io/v1beta1
+kind: DestinationRule
+metadata:
+  name: identity-service
+  namespace: bhukkad
+spec:
+  host: identity-service.bhukkad.svc.cluster.local
+  trafficPolicy:
+    tls:
+      mode: ISTIO_MUTUAL
+---
+apiVersion: networking.istio.io/v1beta1
+kind: DestinationRule
+metadata:
+  name: catalog-service
+  namespace: bhukkad
+spec:
+  host: catalog-service.bhukkad.svc.cluster.local
+  trafficPolicy:
+    tls:
+      mode: ISTIO_MUTUAL
+---
+apiVersion: networking.istio.io/v1beta1
+kind: DestinationRule
+metadata:
+  name: commerce-service
+  namespace: bhukkad
+spec:
+  host: commerce-service.bhukkad.svc.cluster.local
+  trafficPolicy:
+    tls:
+      mode: ISTIO_MUTUAL
+---
+apiVersion: networking.istio.io/v1beta1
+kind: DestinationRule
+metadata:
+  name: gateway
+  namespace: bhukkad
+spec:
+  host: gateway.bhukkad.svc.cluster.local
+  trafficPolicy:
+    tls:
+      mode: ISTIO_MUTUAL
+---
+apiVersion: networking.istio.io/v1beta1
+kind: AuthorizationPolicy
+metadata:
+  name: identity-service-authz
+  namespace: bhukkad
+spec:
+  selector:
+    matchLabels:
+      app: identity-service
+  rules:
+    - from:
+        - source:
+            principals: ["cluster.local/ns/bhukkad/sa/gateway"]
+        - source:
+            principals: ["cluster.local/ns/bhukkad/sa/catalog-service"]
+        - source:
+            principals: ["cluster.local/ns/bhukkad/sa/commerce-service"]
+---
+apiVersion: networking.istio.io/v1beta1
+kind: AuthorizationPolicy
+metadata:
+  name: catalog-service-authz
+  namespace: bhukkad
+spec:
+  selector:
+    matchLabels:
+      app: catalog-service
+  rules:
+    - from:
+        - source:
+            principals: ["cluster.local/ns/bhukkad/sa/gateway"]
+            principals: ["cluster.local/ns/bhukkad/sa/identity-service"]
+            principals: ["cluster.local/ns/bhukkad/sa/commerce-service"]
+---
+apiVersion: networking.istio.io/v1beta1
+kind: AuthorizationPolicy
+metadata:
+  name: commerce-service-authz
+  namespace: bhukkad
+spec:
+  selector:
+    matchLabels:
+      app: commerce-service
+  rules:
+    - from:
+        - source:
+            principals: ["cluster.local/ns/bhukkad/sa/gateway"]
+            principals: ["cluster.local/ns/bhukkad/sa/identity-service"]
+            principals: ["cluster.local/ns/bhukkad/sa/catalog-service"]

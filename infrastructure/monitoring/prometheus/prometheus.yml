@@ -1,0 +1,67 @@
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+  external_labels:
+    cluster: 'bhukkad-production'
+    environment: 'production'
+
+alerting:
+  alertmanagers:
+    - static_configs:
+        - targets:
+          - alertmanager:9093
+
+rule_files:
+  - "alerts/*.yml"
+
+scrape_configs:
+  - job_name: 'prometheus'
+    static_configs:
+      - targets: ['localhost:9090']
+
+  # Gateway service
+  - job_name: 'gateway'
+    static_configs:
+      - targets: ['gateway:8000']
+    metrics_path: '/metrics'
+
+  # Identity service
+  - job_name: 'identity'
+    static_configs:
+      - targets: ['identity:8080']
+    metrics_path: '/metrics'
+
+  # Catalog service
+  - job_name: 'catalog'
+    static_configs:
+      - targets: ['catalog:8081']
+
+  # Commerce service
+  - job_name: 'commerce'
+    static_configs:
+      - targets: ['commerce:8082']
+
+  # Engagement service
+  - job_name: 'engagement'
+    static_configs:
+      - targets: ['engagement:8083']
+
+  # Admin service
+  - job_name: 'admin'
+    static_configs:
+      - targets: ['admin:8084']
+
+  # Kafka
+  - job_name: 'kafka'
+    static_configs:
+      - targets: ['kafka:9092']
+
+  # Node exporter
+  - job_name: 'node-exporter'
+    static_configs:
+      - targets: ['node-exporter:9100']
+
+  # cAdvisor
+  - job_name: 'cadvisor'
+    static_configs:
+      - targets: ['cadvisor:8080']

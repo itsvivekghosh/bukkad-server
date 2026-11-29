@@ -3,3 +3,21 @@ spring:
     properties:
       hibernate:
         generate_statistics: true
+  kafka:
+    bootstrap-servers: localhost:9092
+  flyway:
+    enabled: true
+    locations: classpath:db/migration-pg
+    baseline-on-migrate: true
+
+app:
+  events:
+    external:
+      enabled: false
+  services:
+    payment:
+      url: http://localhost:8080
+    engagement:
+      url: http://localhost:8082
+    commerce:
+      url: http://localhost:8080

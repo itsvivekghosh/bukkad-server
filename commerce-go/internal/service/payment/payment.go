@@ -1,0 +1,403 @@
+package payment
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"time"
+
+	payment_domain "github.com/bhukkad/commerce-go/internal/domain/payment"
+	payment_repo "github.com/bhukkad/commerce-go/internal/repository/payment"
+	"github.com/bhukkad/commerce-go/pkg/kafka"
+	"github.com/bhukkad/commerce-go/pkg/redis"
+	"github.com/shopspring/decimal"
+)
+
+type Service struct {
+	repo            *payment_repo.Repository
+	kafka           *kafka.Producer
+	redis           *redis.Client
+	disputeService  *DisputeService
+	dunningService  *DunningService
+	settlementService *SettlementService
+	commissionService *CommissionTierService
+	webhookService  *WebhookService
+	walletService   *WalletService
+}
+
+func NewService(repo *payment_repo.Repository, kafkaProducer *kafka.Producer, redisClient *redis.Client) *Service {
+	svc := &Service{repo: repo, kafka: kafkaProducer, redis: redisClient}
+	svc.disputeService = NewDisputeService(repo, kafkaProducer, redisClient)
+	svc.dunningService = NewDunningService(repo, kafkaProducer, redisClient)
+	svc.settlementService = NewSettlementService(repo, kafkaProducer, redisClient)
+	svc.commissionService = NewCommissionTierService(repo, kafkaProducer, redisClient)
+	svc.webhookService = NewWebhookService(repo, kafkaProducer, redisClient, "webhook-secret")
+	svc.walletService = NewWalletService(repo, kafkaProducer, redisClient)
+	return svc
+}
+
+func (s *Service) CreatePayment(ctx context.Context, req *payment_domain.PaymentCreateRequest) (*payment_domain.PaymentResponse, error) {
+	// Check idempotency
+	existing, err := s.repo.GetIdempotencyRecord(ctx, string(req.PaymentMethod), req.IdempotencyKey)
+	if err != nil {
+		return nil, err
+	}
+	if existing != nil {
+		var payload struct {
+			PaymentID int64 `json:"payment_id"`
+		}
+		if err := json.Unmarshal([]byte(existing.ResponsePayload), &payload); err == nil && payload.PaymentID > 0 {
+			existingPayment, err := s.repo.GetPaymentByID(ctx, payload.PaymentID)
+			if err == nil && existingPayment != nil {
+				return &payment_domain.PaymentResponse{Payment: existingPayment}, nil
+			}
+		}
+	}
+
+	p := &payment_domain.Payment{
+		OrderID:         req.OrderID,
+		CustomerID:      req.CustomerID,
+		Amount:          req.Amount,
+		Currency:        req.Currency,
+		Status:          payment_domain.PaymentStatusPending,
+		Purpose:         req.Purpose,
+		PaymentMethod:   req.PaymentMethod,
+		WalletAmount:    req.WalletAmount,
+		GatewayAmount:   req.GatewayAmount,
+		IdempotencyKey:  req.IdempotencyKey,
+	}
+
+	created, err := s.repo.CreatePayment(ctx, p)
+	if err != nil {
+		return nil, fmt.Errorf("create payment: %w", err)
+	}
+
+	idempotencyRec := &payment_domain.IdempotencyRecord{
+		IdempotencyKey:  req.IdempotencyKey,
+		Scope:           string(req.PaymentMethod),
+		OwnerID:         &req.CustomerID,
+		Status:          "COMPLETED",
+		ResponsePayload: fmt.Sprintf(`{"payment_id":%d}`, created.ID),
+		ExpiresAt:       time.Now().Add(24 * time.Hour),
+	}
+	s.repo.CreateIdempotencyRecord(ctx, idempotencyRec)
+
+	if req.WalletAmount.GreaterThan(decimal.Zero) {
+		if err := s.processWalletPayment(ctx, req.CustomerID, req.WalletAmount); err != nil {
+			return nil, fmt.Errorf("wallet payment: %w", err)
+		}
+	}
+
+	if req.PaymentMethod == payment_domain.PaymentMethodWallet {
+		return s.CompletePayment(ctx, created.ID, "WALLET", "wallet_payment", "")
+	}
+
+	return &payment_domain.PaymentResponse{Payment: created}, nil
+}
+
+func (s *Service) CompletePayment(ctx context.Context, paymentID int64, provider, providerRef, transactionID string) (*payment_domain.PaymentResponse, error) {
+	p, err := s.repo.GetPaymentByID(ctx, paymentID)
+	if err != nil {
+		return nil, err
+	}
+	if p == nil {
+		return nil, fmt.Errorf("payment not found")
+	}
+
+	p.Status = payment_domain.PaymentStatusCompleted
+	p.Provider = provider
+	p.ProviderRef = providerRef
+	p.TransactionID = transactionID
+	p.CompletedAt = &time.Time{}
+	*p.CompletedAt = time.Now()
+
+	if err := s.repo.UpdatePayment(ctx, p); err != nil {
+		return nil, err
+	}
+
+	if p.WalletAmount.GreaterThan(decimal.Zero) {
+		s.repo.UpdateWalletBalance(ctx, p.CustomerID, p.WalletAmount.Neg())
+		s.repo.CreateWalletTransaction(ctx, &payment_domain.WalletTransaction{
+			CustomerID:  p.CustomerID,
+			Type:        "DEBIT",
+			Amount:      p.WalletAmount,
+			BalanceAfter: decimal.Zero,
+			Reference:   fmt.Sprintf("PAYMENT:%d", p.ID),
+		})
+	}
+
+	event := PaymentCompletedEvent{
+		PaymentID:     p.ID,
+		OrderID:       p.OrderID,
+		CustomerID:    p.CustomerID,
+		Amount:        p.Amount,
+		Provider:      provider,
+		TransactionID: transactionID,
+	}
+	s.publishEvent(ctx, "payment.completed", event)
+
+	return &payment_domain.PaymentResponse{Payment: p}, nil
+}
+
+func (s *Service) FailPayment(ctx context.Context, paymentID int64, reason string) error {
+	p, err := s.repo.GetPaymentByID(ctx, paymentID)
+	if err != nil {
+		return err
+	}
+	if p == nil {
+		return fmt.Errorf("payment not found")
+	}
+
+	p.Status = payment_domain.PaymentStatusFailed
+	p.PaymentGatewayResponse = reason
+	return s.repo.UpdatePayment(ctx, p)
+}
+
+func (s *Service) GetPayment(ctx context.Context, id int64) (*payment_domain.PaymentResponse, error) {
+	p, err := s.repo.GetPaymentByID(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if p == nil {
+		return nil, fmt.Errorf("payment not found")
+	}
+
+	balance, _ := s.repo.GetWalletBalance(ctx, p.CustomerID)
+	return &payment_domain.PaymentResponse{Payment: p, WalletBalance: &payment_domain.WalletBalance{Balance: *balance}}, nil
+}
+
+func (s *Service) ListPayments(ctx context.Context, filter payment_repo.PaymentFilter) ([]*payment_domain.PaymentResponse, error) {
+	payments, err := s.repo.ListPayments(ctx, filter)
+	if err != nil {
+		return nil, err
+	}
+
+	var responses []*payment_domain.PaymentResponse
+	for _, p := range payments {
+		balance, _ := s.repo.GetWalletBalance(ctx, p.CustomerID)
+		responses = append(responses, &payment_domain.PaymentResponse{Payment: p, WalletBalance: &payment_domain.WalletBalance{Balance: *balance}})
+	}
+
+	return responses, nil
+}
+
+func (s *Service) RefundPayment(ctx context.Context, paymentID int64, amount decimal.Decimal, reason string) (*payment_domain.PaymentResponse, error) {
+	p, err := s.repo.GetPaymentByID(ctx, paymentID)
+	if err != nil {
+		return nil, err
+	}
+	if p == nil {
+		return nil, fmt.Errorf("payment not found")
+	}
+
+	if p.Status != payment_domain.PaymentStatusCompleted {
+		return nil, fmt.Errorf("only completed payments can be refunded")
+	}
+
+	if amount.GreaterThan(p.Amount) {
+		return nil, fmt.Errorf("refund amount cannot exceed payment amount")
+	}
+
+	// Create refund payment
+	refund := &payment_domain.Payment{
+		OrderID:        p.OrderID,
+		CustomerID:     p.CustomerID,
+		Amount:         amount,
+		Currency:       p.Currency,
+		Status:         payment_domain.PaymentStatusCompleted,
+		Purpose:        payment_domain.PaymentPurposeRefund,
+		PaymentMethod:  p.PaymentMethod,
+		WalletAmount:   amount,
+		GatewayAmount:  decimal.Zero,
+		IdempotencyKey: fmt.Sprintf("REFUND:%d:%d", p.ID, time.Now().UnixNano()),
+	}
+
+	createdRefund, err := s.repo.CreatePayment(ctx, refund)
+	if err != nil {
+		return nil, fmt.Errorf("create refund: %w", err)
+	}
+
+	// Update original payment status if fully refunded
+	if amount.Equal(p.Amount) {
+		p.Status = payment_domain.PaymentStatusRefunded
+	} else {
+		p.Status = payment_domain.PaymentStatusRefunded // Could add PARTIALLY_REFUNDED
+	}
+	p.PaymentGatewayResponse = reason
+	s.repo.UpdatePayment(ctx, p)
+
+	// Credit wallet if wallet was used
+	if p.WalletAmount.GreaterThan(decimal.Zero) {
+		s.repo.UpdateWalletBalance(ctx, p.CustomerID, amount)
+		s.repo.CreateWalletTransaction(ctx, &payment_domain.WalletTransaction{
+			CustomerID:  p.CustomerID,
+			Type:        "CREDIT",
+			Amount:      amount,
+			BalanceAfter: decimal.Zero,
+			Reference:   fmt.Sprintf("REFUND:%d", p.ID),
+		})
+	}
+
+	event := PaymentCompletedEvent{
+		PaymentID:     createdRefund.ID,
+		OrderID:       p.OrderID,
+		CustomerID:    p.CustomerID,
+		Amount:        amount.Neg(),
+		Provider:      "REFUND",
+		TransactionID: createdRefund.IdempotencyKey,
+	}
+	s.publishEvent(ctx, "payment.refunded", event)
+
+	return &payment_domain.PaymentResponse{Payment: createdRefund}, nil
+}
+
+func (s *Service) GetWalletBalance(ctx context.Context, customerID int64) (*decimal.Decimal, error) {
+	s.repo.CreateWalletBalance(ctx, customerID)
+	return s.repo.GetWalletBalance(ctx, customerID)
+}
+
+func (s *Service) TopUpWallet(ctx context.Context, customerID int64, amount decimal.Decimal, paymentMethod string) error {
+	tx := &payment_domain.WalletTransaction{
+		CustomerID:  customerID,
+		Type:        "CREDIT",
+		Amount:      amount,
+		BalanceAfter: decimal.Zero,
+		Reference:   fmt.Sprintf("TOPUP:%s", paymentMethod),
+	}
+	if err := s.repo.CreateWalletTransaction(ctx, tx); err != nil {
+		return err
+	}
+	return s.repo.UpdateWalletBalance(ctx, customerID, amount)
+}
+
+func (s *Service) GetWalletTransactions(ctx context.Context, customerID int64, limit, offset int) ([]*payment_domain.WalletTransaction, error) {
+	return s.repo.GetWalletTransactions(ctx, customerID, limit, offset)
+}
+
+func (s *Service) processWalletPayment(ctx context.Context, customerID int64, amount decimal.Decimal) error {
+	balance, err := s.repo.GetWalletBalance(ctx, customerID)
+	if err != nil {
+		return err
+	}
+	if balance.LessThan(amount) {
+		return fmt.Errorf("insufficient wallet balance")
+	}
+
+	if err := s.repo.UpdateWalletBalance(ctx, customerID, amount.Neg()); err != nil {
+		return err
+	}
+
+	return s.repo.CreateWalletTransaction(ctx, &payment_domain.WalletTransaction{
+		CustomerID:  customerID,
+		Type:        "DEBIT",
+		Amount:      amount,
+		BalanceAfter: balance.Sub(amount),
+		Reference:   "WALLET_PAYMENT",
+	})
+}
+
+func (s *Service) publishEvent(ctx context.Context, eventType string, payload interface{}) error {
+	data, _ := json.Marshal(payload)
+	return s.kafka.Write(ctx, []byte(eventType), data)
+}
+
+type PaymentCompletedEvent struct {
+	PaymentID     int64           `json:"payment_id"`
+	OrderID       int64           `json:"order_id"`
+	CustomerID    int64           `json:"customer_id"`
+	Amount        decimal.Decimal `json:"amount"`
+	Provider      string          `json:"provider"`
+	TransactionID string          `json:"transaction_id"`
+}
+
+// Delegate methods for sub-services
+
+// Dispute methods
+func (s *Service) CreateDispute(ctx context.Context, d *payment_domain.Dispute) (*payment_domain.Dispute, error) {
+	return s.disputeService.CreateDispute(ctx, d)
+}
+
+func (s *Service) GetDispute(ctx context.Context, id int64) (*payment_domain.Dispute, error) {
+	return s.disputeService.GetDispute(ctx, id)
+}
+
+func (s *Service) ListDisputes(ctx context.Context, customerID int64, limit, offset int) ([]*payment_domain.Dispute, error) {
+	return s.disputeService.ListDisputes(ctx, customerID, limit, offset)
+}
+
+func (s *Service) ResolveDispute(ctx context.Context, disputeID int64, resolution string, adminID int64) error {
+	return s.disputeService.ResolveDispute(ctx, disputeID, resolution, adminID)
+}
+
+func (s *Service) RejectDispute(ctx context.Context, disputeID int64, reason string, adminID int64) error {
+	return s.disputeService.RejectDispute(ctx, disputeID, reason, adminID)
+}
+
+// Dunning methods
+func (s *Service) CreateDunningRun(ctx context.Context, paymentID int64) (*payment_domain.DunningRun, error) {
+	return s.dunningService.CreateRun(ctx, paymentID)
+}
+
+func (s *Service) ListDunningRuns(ctx context.Context, paymentID int64) ([]*payment_domain.DunningRun, error) {
+	return s.dunningService.ListDunningRuns(ctx, paymentID)
+}
+
+func (s *Service) GetDunningRun(ctx context.Context, id int64) (*payment_domain.DunningRun, error) {
+	return s.dunningService.GetDunningRun(ctx, id)
+}
+
+func (s *Service) RetryDunningRun(ctx context.Context, runID int64) error {
+	return s.dunningService.RetryDunningRun(ctx, runID)
+}
+
+// Settlement methods
+func (s *Service) CreateSettlementRun(ctx context.Context, runDate time.Time) (*payment_domain.SettlementRun, error) {
+	return s.settlementService.CreateRun(ctx, runDate)
+}
+
+func (s *Service) ListSettlementRuns(ctx context.Context, limit, offset int) ([]*payment_domain.SettlementRun, error) {
+	return s.settlementService.ListSettlementRuns(ctx, limit, offset)
+}
+
+func (s *Service) GetSettlementRun(ctx context.Context, id int64) (*payment_domain.SettlementRun, error) {
+	return s.settlementService.GetSettlementRun(ctx, id)
+}
+
+func (s *Service) ProcessSettlementRun(ctx context.Context, runID int64) error {
+	return s.settlementService.ProcessSettlementRun(ctx, runID)
+}
+
+func (s *Service) CreateRestaurantSettlement(ctx context.Context, settlement *payment_domain.RestaurantSettlement) (*payment_domain.RestaurantSettlement, error) {
+	return s.settlementService.CreateRestaurantSettlement(ctx, settlement)
+}
+
+func (s *Service) GetRestaurantSettlements(ctx context.Context, runID int64) ([]*payment_domain.RestaurantSettlement, error) {
+	return s.settlementService.GetRestaurantSettlements(ctx, runID)
+}
+
+// Commission methods
+func (s *Service) CreateCommissionTier(ctx context.Context, c *payment_domain.CommissionTier) (*payment_domain.CommissionTier, error) {
+	return s.commissionService.CreateTier(ctx, c)
+}
+
+func (s *Service) ListCommissionTiers(ctx context.Context) ([]*payment_domain.CommissionTier, error) {
+	return s.commissionService.GetTiers(ctx)
+}
+
+func (s *Service) GetApplicableCommissionTier(ctx context.Context, orderCount int) (*payment_domain.CommissionTier, error) {
+	return s.commissionService.GetApplicableCommissionTier(ctx, orderCount)
+}
+
+// Webhook methods
+func (s *Service) VerifyAndProcessWebhook(ctx context.Context, payload []byte, signature string, eventType string) error {
+	return s.webhookService.VerifyAndProcessWebhook(ctx, payload, signature, eventType)
+}
+
+// Wallet methods
+func (s *Service) DeductFromWallet(ctx context.Context, customerID int64, amount decimal.Decimal, reference string) error {
+	return s.walletService.Deduct(ctx, customerID, amount, reference)
+}
+
+func (s *Service) CreditWallet(ctx context.Context, customerID int64, amount decimal.Decimal, reference string) error {
+	return s.walletService.Credit(ctx, customerID, amount, reference)
+}

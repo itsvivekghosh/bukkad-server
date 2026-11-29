@@ -1,0 +1,12 @@
+CREATE TABLE IF NOT EXISTS orders (id BIGSERIAL PRIMARY KEY, customer_id BIGINT, restaurant_id BIGINT, status TEXT, total NUMERIC, currency TEXT, idempotency_key TEXT UNIQUE, created_at TIMESTAMPTZ DEFAULT now(), updated_at TIMESTAMPTZ DEFAULT now());
+CREATE TABLE IF NOT EXISTS order_items (id BIGSERIAL PRIMARY KEY, order_id BIGINT, menu_item_id BIGINT, quantity INT, unit_price NUMERIC);
+CREATE TABLE IF NOT EXISTS carts (id BIGSERIAL PRIMARY KEY, customer_id BIGINT, created_at TIMESTAMPTZ DEFAULT now());
+CREATE TABLE IF NOT EXISTS cart_items (id BIGSERIAL PRIMARY KEY, cart_id BIGINT, menu_item_id BIGINT, quantity INT);
+CREATE TABLE IF NOT EXISTS payments (id BIGSERIAL PRIMARY KEY, order_id BIGINT, customer_id BIGINT, amount NUMERIC, status TEXT, created_at TIMESTAMPTZ DEFAULT now());
+CREATE TABLE IF NOT EXISTS gift_cards (id BIGSERIAL PRIMARY KEY, code TEXT UNIQUE, balance NUMERIC, amount NUMERIC, status TEXT, created_at TIMESTAMPTZ DEFAULT now(), updated_at TIMESTAMPTZ DEFAULT now());
+CREATE TABLE IF NOT EXISTS group_orders (id BIGSERIAL PRIMARY KEY, host_user_id BIGINT, restaurant_id BIGINT, status TEXT, created_at TIMESTAMPTZ DEFAULT now());
+CREATE TABLE IF NOT EXISTS subscription_plans (id BIGSERIAL PRIMARY KEY, user_id BIGINT, restaurant_id BIGINT, title TEXT, status TEXT, start_date TIMESTAMPTZ, created_at TIMESTAMPTZ DEFAULT now());
+CREATE TABLE IF NOT EXISTS coupons (id BIGSERIAL PRIMARY KEY, code TEXT UNIQUE, discount_value NUMERIC, is_active BOOLEAN DEFAULT true, created_at TIMESTAMPTZ DEFAULT now());
+CREATE TABLE IF NOT EXISTS order_timeline_events (id BIGSERIAL PRIMARY KEY, order_id BIGINT, event_type TEXT, status TEXT, message TEXT, created_at TIMESTAMPTZ DEFAULT now());
+CREATE TABLE IF NOT EXISTS delivery_zones (id BIGSERIAL PRIMARY KEY, name TEXT, center_lat DOUBLE PRECISION DEFAULT 0, center_lng DOUBLE PRECISION DEFAULT 0, radius_km DOUBLE PRECISION DEFAULT 10, is_active BOOLEAN DEFAULT true, created_at TIMESTAMPTZ DEFAULT now());
+CREATE TABLE IF NOT EXISTS outbox_events (id UUID PRIMARY KEY DEFAULT gen_random_uuid(), aggregate_id TEXT, aggregate_type TEXT, event_type TEXT, payload TEXT, created_at TIMESTAMPTZ DEFAULT now(), processed_at TIMESTAMPTZ, retry_count INT DEFAULT 0);
