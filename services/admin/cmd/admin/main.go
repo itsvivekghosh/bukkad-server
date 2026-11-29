@@ -18,8 +18,8 @@ import (
 	"com.bhukkad/admin/internal/repository"
 	"com.bhukkad/admin/internal/service"
 	"com.bhukkad/platform-lib/outbox"
-t"com.bhukkad/platform-lib/resilience"
-"com.bhukkad/platform-lib/migrate"
+	"com.bhukkad/platform-lib/resilience"
+	"com.bhukkad/platform-lib/migrate"
 )
 
 func main() {
@@ -105,7 +105,7 @@ func main() {
 	authzFilter := middleware.NewAuthorizationFilter(authzValidator, authzEnabled, "admin-default", "http")
 	router := handler.NewRouter(analyticsHandler, auditHandler, fraudHandler, experimentHandler, supportHandler, healthHandler, adminController, adminOpsHandler, featureFlagHandler, analyticsExportHandler, churnAdminHandler, dlqManagementHandler, disputeHandler, adminGrowthHandler, authzFilter.Middleware())
 	app := router.App()
-t// Resilience middleware
+// Resilience middleware
 	authzMiddleware := resilience.NewResilienceMiddleware()
 	app.Use(authzMiddleware.Middleware())
 
