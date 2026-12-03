@@ -1,0 +1,215 @@
+syntax = "proto3";
+
+package bhukkad.commerce.v1;
+
+option go_package = "github.com/bhukkad/api/gen/go/commerce/v1;commercev1";
+
+import "google/protobuf/timestamp.proto";
+import "google/protobuf/empty.proto";
+import "common/v1/common.proto";
+import "common/v1/pagination.proto";
+
+service DeliveryService {
+  // Delivery management
+  rpc CreateDelivery(CreateDeliveryRequest) returns (Delivery);
+  rpc GetDelivery(GetDeliveryRequest) returns (Delivery);
+  rpc UpdateDelivery(UpdateDeliveryRequest) returns (Delivery);
+  rpc AssignAgent(AssignAgentRequest) returns (Delivery);
+  rpc UpdateDeliveryStatus(UpdateDeliveryStatusRequest) returns (Delivery);
+  rpc ListDeliveries(ListDeliveriesRequest) returns (ListDeliveriesResponse);
+
+  // Delivery agents
+  rpc CreateDeliveryAgent(CreateDeliveryAgentRequest) returns (DeliveryAgent);
+  rpc GetDeliveryAgent(GetDeliveryAgentRequest) returns (DeliveryAgent);
+  rpc UpdateDeliveryAgent(UpdateDeliveryAgentRequest) returns (DeliveryAgent);
+  rpc ListDeliveryAgents(ListDeliveryAgentsRequest) returns (ListDeliveryAgentsResponse);
+  rpc UpdateAgentLocation(UpdateAgentLocationRequest) returns (DeliveryAgent);
+  rpc UpdateAgentStatus(UpdateAgentStatusRequest) returns (DeliveryAgent);
+
+  // Delivery zones
+  rpc CreateDeliveryZone(CreateDeliveryZoneRequest) returns (DeliveryZone);
+  rpc GetDeliveryZone(GetDeliveryZoneRequest) returns (DeliveryZone);
+  rpc UpdateDeliveryZone(UpdateDeliveryZoneRequest) returns (DeliveryZone);
+  rpc ListDeliveryZones(ListDeliveryZonesRequest) returns (ListDeliveryZonesResponse);
+
+  // ETA
+  rpc GetOrderETA(GetOrderETARequest) returns (OrderETA);
+  rpc CalculateETA(CalculateETARequest) returns (OrderETA);
+}
+
+// Delivery
+message Delivery {
+  string id = 1;
+  string tenant_id = 2;
+  string order_id = 3;
+  string agent_id = 4;
+  string status = 5;
+  bhukkad.common.v1.Address pickup_address = 6;
+  bhukkad.common.v1.Address delivery_address = 7;
+  google.protobuf.Timestamp assigned_at = 8;
+  google.protobuf.Timestamp picked_up_at = 9;
+  google.protobuf.Timestamp delivered_at = 10;
+  google.protobuf.Timestamp created_at = 11;
+  google.protobuf.Timestamp updated_at = 12;
+}
+
+message CreateDeliveryRequest {
+  string order_id = 1;
+  bhukkad.common.v1.Address pickup_address = 2;
+  bhukkad.common.v1.Address delivery_address = 3;
+}
+
+message GetDeliveryRequest {
+  string id = 1;
+}
+
+message UpdateDeliveryRequest {
+  string id = 1;
+  string agent_id = 2;
+  string status = 3;
+}
+
+message AssignAgentRequest {
+  string delivery_id = 1;
+  string agent_id = 2;
+}
+
+message UpdateDeliveryStatusRequest {
+  string delivery_id = 1;
+  string status = 2;
+  bhukkad.common.v1.Coordinates location = 3;
+}
+
+message ListDeliveriesRequest {
+  bhukkad.common.v1.OffsetPaginationRequest pagination = 1;
+  string tenant_id = 2;
+  string agent_id = 3;
+  string status = 4;
+  google.protobuf.Timestamp from = 5;
+  google.protobuf.Timestamp to = 6;
+}
+
+message ListDeliveriesResponse {
+  repeated Delivery deliveries = 1;
+  bhukkad.common.v1.OffsetPaginationResponse pagination = 2;
+}
+
+// DeliveryAgent
+message DeliveryAgent {
+  string id = 1;
+  string tenant_id = 2;
+  string user_id = 3;
+  string phone_number = 4;
+  string vehicle_type = 5;
+  bool is_active = 6;
+  bool is_online = 7;
+  bhukkad.common.v1.Coordinates current_location = 8;
+  google.protobuf.Timestamp created_at = 9;
+  google.protobuf.Timestamp updated_at = 10;
+}
+
+message CreateDeliveryAgentRequest {
+  string user_id = 1;
+  string phone_number = 2;
+  string vehicle_type = 3;
+}
+
+message GetDeliveryAgentRequest {
+  string id = 1;
+}
+
+message UpdateDeliveryAgentRequest {
+  string id = 1;
+  string phone_number = 2;
+  string vehicle_type = 3;
+  bool is_active = 4;
+}
+
+message ListDeliveryAgentsRequest {
+  bhukkad.common.v1.OffsetPaginationRequest pagination = 1;
+  string tenant_id = 2;
+  bool is_active = 3;
+  bool is_online = 4;
+}
+
+message ListDeliveryAgentsResponse {
+  repeated DeliveryAgent agents = 1;
+  bhukkad.common.v1.OffsetPaginationResponse pagination = 2;
+}
+
+message UpdateAgentLocationRequest {
+  string agent_id = 1;
+  bhukkad.common.v1.Coordinates location = 2;
+}
+
+message UpdateAgentStatusRequest {
+  string agent_id = 1;
+  bool is_online = 2;
+}
+
+// DeliveryZone
+message DeliveryZone {
+  string id = 1;
+  string tenant_id = 2;
+  string name = 3;
+  string boundary = 4; // GeoJSON polygon
+  int32 min_order_value = 5;
+  int32 delivery_fee = 6;
+  int32 max_delivery_time = 7;
+  bool is_active = 8;
+  google.protobuf.Timestamp created_at = 9;
+  google.protobuf.Timestamp updated_at = 10;
+}
+
+message CreateDeliveryZoneRequest {
+  string name = 1;
+  string boundary = 2;
+  int32 min_order_value = 3;
+  int32 delivery_fee = 4;
+  int32 max_delivery_time = 5;
+}
+
+message GetDeliveryZoneRequest {
+  string id = 1;
+}
+
+message UpdateDeliveryZoneRequest {
+  string id = 1;
+  string name = 2;
+  string boundary = 3;
+  int32 min_order_value = 4;
+  int32 delivery_fee = 5;
+  int32 max_delivery_time = 6;
+  bool is_active = 7;
+}
+
+message ListDeliveryZonesRequest {
+  bhukkad.common.v1.OffsetPaginationRequest pagination = 1;
+  string tenant_id = 2;
+  bool is_active = 3;
+}
+
+message ListDeliveryZonesResponse {
+  repeated DeliveryZone zones = 1;
+  bhukkad.common.v1.OffsetPaginationResponse pagination = 2;
+}
+
+// ETA
+message OrderETA {
+  string order_id = 1;
+  int32 eta_minutes = 2;
+  int32 confidence_low = 3;
+  int32 confidence_high = 4;
+  google.protobuf.Timestamp calculated_at = 5;
+  map<string, string> factors = 6;
+}
+
+message GetOrderETARequest {
+  string order_id = 1;
+}
+
+message CalculateETARequest {
+  bhukkad.common.v1.Coordinates pickup = 1;
+  bhukkad.common.v1.Coordinates delivery = 2;
+  google.protobuf.Timestamp scheduled_at = 3;
+}

@@ -1,0 +1,31 @@
+syntax = "proto3";
+
+package bhukkad.common.v1;
+
+option go_package = "github.com/bhukkad/api/gen/go/common/v1;commonv1";
+
+// TenantContext represents tenant context for gRPC metadata
+message TenantContext {
+  string tenant_id = 1;
+  bool is_platform_admin = 2;
+  string user_id = 3;
+  repeated string roles = 4;
+  repeated string permissions = 5;
+}
+
+// RequestMetadata represents common request metadata
+message RequestMetadata {
+  string request_id = 1;
+  string trace_id = 2;
+  string span_id = 3;
+  TenantContext tenant_context = 4;
+  string client_version = 5;
+  string platform = 6;
+}
+
+// ResponseMetadata represents common response metadata
+message ResponseMetadata {
+  string request_id = 1;
+  int64 timestamp = 2;
+  string version = 3;
+}

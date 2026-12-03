@@ -1,0 +1,326 @@
+syntax = "proto3";
+
+package bhukkad.admin.v1;
+
+option go_package = "github.com/bhukkad/api/gen/go/admin/v1;adminv1";
+
+import "google/protobuf/timestamp.proto";
+import "google/protobuf/empty.proto";
+import "common/v1/common.proto";
+import "common/v1/pagination.proto";
+
+service AdminService {
+  // Analytics
+  rpc GetRevenueAggregate(GetRevenueAggregateRequest) returns (RevenueAggregate);
+  rpc GetRestaurantPerformance(GetRestaurantPerformanceRequest) returns (RestaurantPerformanceResponse);
+  rpc GetUserMetrics(GetUserMetricsRequest) returns (UserMetricsResponse);
+  rpc ExportReport(ExportReportRequest) returns (ExportReportResponse);
+
+  // Tenant management (admin view)
+  rpc GetTenant(GetTenantRequest) returns (Tenant);
+  rpc ListTenants(ListTenantsRequest) returns (ListTenantsResponse);
+  rpc UpdateTenantStatus(UpdateTenantStatusRequest) returns (Tenant);
+  rpc GetTenantUsage(GetTenantUsageRequest) returns (TenantUsageResponse);
+
+  // Billing
+  rpc GetInvoice(GetInvoiceRequest) returns (Invoice);
+  rpc ListInvoices(ListInvoicesRequest) returns (ListInvoicesResponse);
+  rpc GenerateInvoice(GenerateInvoiceRequest) returns (Invoice);
+  rpc HandleBillingWebhook(HandleBillingWebhookRequest) returns (google.protobuf.Empty);
+
+  // Feature flags (platform level)
+  rpc GetPlatformFeatureFlags(GetPlatformFeatureFlagsRequest) returns (FeatureFlags);
+  rpc SetPlatformFeatureFlag(SetPlatformFeatureFlagRequest) returns (FeatureFlag);
+
+  // System health
+  rpc GetSystemHealth(GetSystemHealthRequest) returns (SystemHealth);
+  rpc GetServiceMetrics(GetServiceMetricsRequest) returns (ServiceMetricsResponse);
+}
+
+// Analytics
+message RevenueAggregate {
+  bhukkad.common.v1.Money total_revenue = 1;
+  int64 total_orders = 2;
+  int64 new_users = 3;
+  int64 active_users = 4;
+  repeated RevenueByPeriod periods = 5;
+}
+
+message RevenueByPeriod {
+  string period = 1; // daily, weekly, monthly
+  google.protobuf.Timestamp start = 2;
+  google.protobuf.Timestamp end = 3;
+  bhukkad.common.v1.Money revenue = 4;
+  int64 orders = 5;
+  int64 new_users = 6;
+  int64 active_users = 7;
+}
+
+message GetRevenueAggregateRequest {
+  google.protobuf.Timestamp from = 1;
+  google.protobuf.Timestamp to = 2;
+  string interval = 3; // daily, weekly, monthly
+}
+
+message RestaurantPerformance {
+  string restaurant_id = 1;
+  string restaurant_name = 2;
+  int64 total_orders = 3;
+  bhukkad.common.v1.Money total_revenue = 4;
+  bhukkad.common.v1.Money avg_order_value = 5;
+  double avg_rating = 6;
+  int64 review_count = 7;
+  int32 avg_prep_time = 8;
+  int32 avg_delivery_time = 9;
+  double cancellation_rate = 10;
+  repeated PerformanceByPeriod periods = 11;
+}
+
+message PerformanceByPeriod {
+  string period = 1;
+  google.protobuf.Timestamp start = 2;
+  google.protobuf.Timestamp end = 3;
+  int64 orders = 4;
+  bhukkad.common.v1.Money revenue = 5;
+  double avg_rating = 6;
+  int32 avg_prep_time = 7;
+  int32 avg_delivery_time = 8;
+}
+
+message GetRestaurantPerformanceRequest {
+  bhukkad.common.v1.OffsetPaginationRequest pagination = 1;
+  string restaurant_id = 2;
+  string period = 3; // daily, weekly, monthly
+  google.protobuf.Timestamp from = 4;
+  google.protobuf.Timestamp to = 5;
+}
+
+message RestaurantPerformanceResponse {
+  repeated RestaurantPerformance performances = 1;
+  bhukkad.common.v1.OffsetPaginationResponse pagination = 2;
+}
+
+message UserMetricsResponse {
+  UserCohortMetrics cohorts = 1;
+  UserRetentionMetrics retention = 2;
+  UserLTVMetrics ltv = 3;
+}
+
+message UserCohortMetrics {
+  repeated CohortMetric cohorts = 1;
+}
+
+message CohortMetric {
+  string cohort_month = 1;
+  int64 initial_users = 2;
+  repeated RetentionPoint retention = 3;
+}
+
+message RetentionPoint {
+  int32 period = 1; // month number
+  int64 retained_users = 2;
+  double retention_rate = 3;
+}
+
+message UserRetentionMetrics {
+  double day_1_retention = 1;
+  double day_7_retention = 2;
+  double day_30_retention = 3;
+  double day_90_retention = 4;
+}
+
+message UserLTVMetrics {
+  bhukkad.common.v1.Money avg_ltv = 1;
+  bhukkad.common.v1.Money avg_ltv_by_cohort = 2;
+}
+
+message GetUserMetricsRequest {
+  string tenant_id = 1;
+  google.protobuf.Timestamp from = 2;
+  google.protobuf.Timestamp to = 3;
+}
+
+message ExportReportRequest {
+  string report_type = 1; // revenue, restaurant_performance, users, orders
+  string format = 2; // csv, json, pdf
+  google.protobuf.Timestamp from = 3;
+  google.protobuf.Timestamp to = 4;
+  repeated string tenant_ids = 5;
+}
+
+message ExportReportResponse {
+  string download_url = 1;
+  google.protobuf.Timestamp expires_at = 2;
+}
+
+// Tenant management (admin view)
+message Tenant {
+  string id = 1;
+  string name = 2;
+  string slug = 3;
+  string domain = 4;
+  string logo_url = 5;
+  string status = 6;
+  map<string, string> settings = 7;
+  map<string, string> feature_flags = 8;
+  google.protobuf.Timestamp trial_ends_at = 9;
+  string subscription_id = 10;
+  string owner_id = 11;
+  google.protobuf.Timestamp created_at = 12;
+  google.protobuf.Timestamp updated_at = 13;
+}
+
+message GetTenantRequest {
+  string id = 1;
+}
+
+message ListTenantsRequest {
+  bhukkad.common.v1.OffsetPaginationRequest pagination = 1;
+  string status = 2;
+  string query = 3;
+}
+
+message ListTenantsResponse {
+  repeated Tenant tenants = 1;
+  bhukkad.common.v1.OffsetPaginationResponse pagination = 2;
+}
+
+message UpdateTenantStatusRequest {
+  string id = 1;
+  string status = 2; // ACTIVE, SUSPENDED, DELETED
+}
+
+message TenantUsageResponse {
+  map<string, UsageMetric> metrics = 1;
+}
+
+message UsageMetric {
+  string metric = 1;
+  int64 current = 2;
+  int64 limit = 3;
+  double utilization = 4;
+  repeated BucketUsage series = 5;
+}
+
+message BucketUsage {
+  int64 timestamp = 1;
+  int64 count = 2;
+}
+
+message GetTenantUsageRequest {
+  string tenant_id = 1;
+  repeated string metrics = 2;
+  google.protobuf.Timestamp window_start = 3;
+  google.protobuf.Timestamp window_end = 4;
+  int32 buckets = 5;
+}
+
+// Billing
+message Invoice {
+  string id = 1;
+  string tenant_id = 2;
+  string invoice_number = 3;
+  bhukkad.common.v1.Money total = 4;
+  bhukkad.common.v1.Money subtotal = 5;
+  bhukkad.common.v1.Money tax = 6;
+  bhukkad.common.v1.Money discount = 7;
+  string currency = 8;
+  string status = 9; // DRAFT, SENT, PAID, OVERDUE, CANCELLED
+  google.protobuf.Timestamp issued_at = 10;
+  google.protobuf.Timestamp due_at = 11;
+  google.protobuf.Timestamp paid_at = 12;
+  string pdf_url = 13;
+  repeated InvoiceLineItem line_items = 14;
+}
+
+message InvoiceLineItem {
+  string description = 1;
+  int64 quantity = 2;
+  bhukkad.common.v1.Money unit_price = 3;
+  bhukkad.common.v1.Money total = 4;
+  string tax_rate = 5;
+}
+
+message GetInvoiceRequest {
+  string id = 1;
+}
+
+message ListInvoicesRequest {
+  bhukkad.common.v1.OffsetPaginationRequest pagination = 1;
+  string tenant_id = 2;
+  string status = 3;
+  google.protobuf.Timestamp from = 4;
+  google.protobuf.Timestamp to = 5;
+}
+
+message ListInvoicesResponse {
+  repeated Invoice invoices = 1;
+  bhukkad.common.v1.OffsetPaginationResponse pagination = 2;
+}
+
+message GenerateInvoiceRequest {
+  string tenant_id = 1;
+  google.protobuf.Timestamp period_start = 2;
+  google.protobuf.Timestamp period_end = 3;
+}
+
+message HandleBillingWebhookRequest {
+  string provider = 1; // stripe, razorpay
+  bytes payload = 2;
+  string signature = 3;
+}
+
+// Feature flags
+message FeatureFlags {
+  map<string, FeatureFlag> flags = 1;
+}
+
+message FeatureFlag {
+  string key = 1;
+  string name = 2;
+  string description = 3;
+  bool default_value = 4;
+  bool overridden = 5;
+  bool value = 6;
+  string value_type = 7; // BOOL, STRING, JSON
+  map<string, string> targeting_rules = 8;
+}
+
+message GetPlatformFeatureFlagsRequest {}
+
+message SetPlatformFeatureFlagRequest {
+  string key = 1;
+  FeatureFlag flag = 2;
+}
+
+// System health
+message SystemHealth {
+  string status = 1; // HEALTHY, DEGRADED, UNHEALTHY
+  map<string, ComponentHealth> components = 2;
+  google.protobuf.Timestamp checked_at = 3;
+}
+
+message ComponentHealth {
+  string name = 1;
+  string status = 2; // HEALTHY, DEGRADED, UNHEALTHY
+  string message = 3;
+  map<string, string> metrics = 4;
+}
+
+message GetSystemHealthRequest {}
+
+message ServiceMetricsResponse {
+  map<string, ServiceMetric> services = 1;
+}
+
+message ServiceMetric {
+  string name = 1;
+  double requests_per_second = 2;
+  double error_rate = 3;
+  double latency_p50 = 4;
+  double latency_p95 = 5;
+  double latency_p99 = 6;
+  int64 active_connections = 7;
+}
+
+message GetServiceMetricsRequest {}

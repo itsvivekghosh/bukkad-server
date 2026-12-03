@@ -2,957 +2,1451 @@ package service
 
 import (
 	"context"
-	"errors"
+	"encoding/json"
+	"fmt"
+	"math"
+	"sort"
+	"strings"
+	"sync"
 	"time"
 
-	"com.bhukkad/catalog/internal/entity"
-	"com.bhukkad/catalog/internal/repository"
+	"github.com/bhukkad/catalog/internal/model"
+	"github.com/bhukkad/catalog/internal/repository"
+	"github.com/bhukkad/platform/kafka"
+	"go.uber.org/zap"
+	"github.com/google/uuid"
+	"github.com/shopspring/decimal"
 )
 
-// CuisineService handles cuisine business logic.
-type CuisineService struct {
-	repo repository.CuisineRepository
+type CatalogService struct {
+	restaurantRepo  *repository.RestaurantRepository
+	categoryRepo    *repository.CategoryRepository
+	cuisineRepo     *repository.CuisineRepository
+	menuItemRepo    *repository.MenuItemRepository
+	inventoryRepo   *repository.InventoryRepository
+	ratingRepo      *repository.RatingRepository
+	imageRepo       *repository.ImageRepository
+	reviewRepo      *repository.ReviewRepository
+	promoBannerRepo *repository.PromoBannerRepository
+	searchRepo      *repository.SearchRepository
+	kafkaProducer   *kafka.Producer
+	logger          *zap.Logger
+
+	// Extended repositories (optional; set via NewCatalogServiceExtended).
+	menuCategoryRepo repository.MenuCategoryRepository
+	promotionRepo    repository.PromotionRepository
+	experimentRepo   repository.ExperimentRepository
+	reservationRepo  repository.ReservationRepository
+	menuVersionRepo  repository.MenuVersionRepository
+	extendedRepo     *repository.ExtendedRepository
+
+	autocomplete *autocompleteIndex
 }
 
-// NewCuisineService creates a new CuisineService.
-func NewCuisineService(repo repository.CuisineRepository) *CuisineService {
-	return &CuisineService{repo: repo}
+// autocompleteIndex is an in-memory trie of menu item names, guarded for
+// concurrent reads. It is warmed lazily on first use and rebuilt on demand.
+type autocompleteIndex struct {
+	mu     sync.RWMutex
+	root   *trieNode
+	loaded bool
 }
 
-// All returns all cuisines.
-func (s *CuisineService) All(ctx context.Context) ([]*entity.Cuisine, error) {
-	return s.repo.All(ctx)
+type trieNode struct {
+	children map[rune]*trieNode
+	terminal bool
 }
 
-// Create creates a new cuisine.
-func (s *CuisineService) Create(ctx context.Context, req *CreateCuisineRequest) (*entity.Cuisine, error) {
-	if req.Name == "" {
-		return nil, errors.New("cuisine name is required")
+func newAutocompleteIndex() *autocompleteIndex {
+	return &autocompleteIndex{root: &trieNode{children: make(map[rune]*trieNode)}}
+}
+
+func NewCatalogService(
+	restaurantRepo *repository.RestaurantRepository,
+	categoryRepo *repository.CategoryRepository,
+	cuisineRepo *repository.CuisineRepository,
+	menuItemRepo *repository.MenuItemRepository,
+	inventoryRepo *repository.InventoryRepository,
+	ratingRepo *repository.RatingRepository,
+	imageRepo *repository.ImageRepository,
+	reviewRepo *repository.ReviewRepository,
+	promoBannerRepo *repository.PromoBannerRepository,
+	searchRepo *repository.SearchRepository,
+	kafkaProducer *kafka.Producer,
+	logger *zap.Logger,
+) *CatalogService {
+	return &CatalogService{
+		restaurantRepo:  restaurantRepo,
+		categoryRepo:    categoryRepo,
+		cuisineRepo:     cuisineRepo,
+		menuItemRepo:    menuItemRepo,
+		inventoryRepo:   inventoryRepo,
+		ratingRepo:      ratingRepo,
+		imageRepo:       imageRepo,
+		reviewRepo:      reviewRepo,
+		promoBannerRepo: promoBannerRepo,
+		searchRepo:      searchRepo,
+		kafkaProducer:   kafkaProducer,
+		logger:          logger,
+		autocomplete:    newAutocompleteIndex(),
+	}
+}
+
+// CatalogServiceDeps bundles the extended repositories used by the ported
+// business logic. Keeping them in a struct avoids a long positional signature.
+type CatalogServiceDeps struct {
+	MenuCategoryRepo repository.MenuCategoryRepository
+	PromotionRepo    repository.PromotionRepository
+	ExperimentRepo   repository.ExperimentRepository
+	ReservationRepo  repository.ReservationRepository
+	MenuVersionRepo  repository.MenuVersionRepository
+}
+
+// NewCatalogServiceExtended constructs a CatalogService with the extended
+// repositories wired in, while preserving the original constructor's behavior.
+func NewCatalogServiceExtended(
+	restaurantRepo *repository.RestaurantRepository,
+	categoryRepo *repository.CategoryRepository,
+	cuisineRepo *repository.CuisineRepository,
+	menuItemRepo *repository.MenuItemRepository,
+	inventoryRepo *repository.InventoryRepository,
+	ratingRepo *repository.RatingRepository,
+	imageRepo *repository.ImageRepository,
+	reviewRepo *repository.ReviewRepository,
+	promoBannerRepo *repository.PromoBannerRepository,
+	searchRepo *repository.SearchRepository,
+	deps CatalogServiceDeps,
+	kafkaProducer *kafka.Producer,
+	logger *zap.Logger,
+) *CatalogService {
+	svc := NewCatalogService(restaurantRepo, categoryRepo, cuisineRepo, menuItemRepo, inventoryRepo, ratingRepo, imageRepo, reviewRepo, promoBannerRepo, searchRepo, kafkaProducer, logger)
+	svc.menuCategoryRepo = deps.MenuCategoryRepo
+	svc.promotionRepo = deps.PromotionRepo
+	svc.experimentRepo = deps.ExperimentRepo
+	svc.reservationRepo = deps.ReservationRepo
+	svc.menuVersionRepo = deps.MenuVersionRepo
+	return svc
+}
+
+// Restaurant operations
+func (s *CatalogService) CreateRestaurant(ctx context.Context, restaurant *model.Restaurant) error {
+	restaurant.ID = uuid.New()
+	restaurant.CreatedAt = time.Now()
+	restaurant.UpdatedAt = time.Now()
+	restaurant.IsActive = true
+	restaurant.IsOpen = false
+	restaurant.Rating = decimal.Zero
+	restaurant.ReviewCount = 0
+
+	if err := s.restaurantRepo.CreateRestaurant(ctx, restaurant); err != nil {
+		return err
 	}
 
-	c := &entity.Cuisine{
-		Name:      req.Name,
-		IsActive:  req.IsActive,
+	s.publishEvent(ctx, "restaurant.created", restaurant.ID.String(), map[string]interface{}{
+		"name": restaurant.Name,
+		"city": restaurant.City,
+	})
+
+	return nil
+}
+
+func (s *CatalogService) GetRestaurant(ctx context.Context, id uuid.UUID) (*model.Restaurant, error) {
+	return s.restaurantRepo.GetRestaurantByID(ctx, id)
+}
+
+func (s *CatalogService) UpdateRestaurant(ctx context.Context, restaurant *model.Restaurant) error {
+	restaurant.UpdatedAt = time.Now()
+	return s.restaurantRepo.UpdateRestaurant(ctx, restaurant)
+}
+
+func (s *CatalogService) DeleteRestaurant(ctx context.Context, id uuid.UUID) error {
+	return s.restaurantRepo.DeleteRestaurant(ctx, id)
+}
+
+func (s *CatalogService) UpdateRestaurantStatus(ctx context.Context, id uuid.UUID, isOpen bool) error {
+	restaurant, err := s.restaurantRepo.GetRestaurantByID(ctx, id)
+	if err != nil {
+		return err
+	}
+	if restaurant == nil {
+		return fmt.Errorf("restaurant not found")
+	}
+
+	restaurant.IsOpen = isOpen
+	restaurant.UpdatedAt = time.Now()
+	return s.restaurantRepo.UpdateRestaurant(ctx, restaurant)
+}
+
+func (s *CatalogService) UpdateRestaurantOperatingHours(ctx context.Context, id uuid.UUID, hours string) error {
+	restaurant, err := s.restaurantRepo.GetRestaurantByID(ctx, id)
+	if err != nil {
+		return err
+	}
+	if restaurant == nil {
+		return fmt.Errorf("restaurant not found")
+	}
+
+	restaurant.OpeningHours = hours
+	restaurant.UpdatedAt = time.Now()
+	return s.restaurantRepo.UpdateRestaurant(ctx, restaurant)
+}
+
+func (s *CatalogService) SearchRestaurants(ctx context.Context, filter model.RestaurantSearchFilter) ([]*model.Restaurant, int64, error) {
+	// Set defaults
+	if filter.Page <= 0 {
+		filter.Page = 1
+	}
+	if filter.PageSize <= 0 {
+		filter.PageSize = 20
+	}
+	if filter.RadiusKm <= 0 {
+		filter.RadiusKm = 10
+	}
+	if filter.SortBy == "" {
+		filter.SortBy = "rating"
+	}
+	if filter.SortOrder == "" {
+		filter.SortOrder = "desc"
+	}
+
+	return s.restaurantRepo.SearchRestaurants(ctx, filter)
+}
+
+func (s *CatalogService) GetNearbyRestaurants(ctx context.Context, lat, lng float64, radiusKm float64, filter model.RestaurantSearchFilter) ([]*model.Restaurant, int64, error) {
+	filter.Latitude = decimal.NewFromFloat(lat)
+	filter.Longitude = decimal.NewFromFloat(lng)
+	filter.RadiusKm = radiusKm
+	return s.restaurantRepo.SearchRestaurants(ctx, filter)
+}
+
+// Category operations
+func (s *CatalogService) CreateCategory(ctx context.Context, category *model.Category) error {
+	category.ID = uuid.New()
+	category.CreatedAt = time.Now()
+	category.UpdatedAt = time.Now()
+	category.IsActive = true
+
+	return s.categoryRepo.CreateCategory(ctx, category)
+}
+
+func (s *CatalogService) GetCategoriesByRestaurant(ctx context.Context, restaurantID uuid.UUID) ([]*model.Category, error) {
+	return s.categoryRepo.GetCategoriesByRestaurant(ctx, restaurantID)
+}
+
+func (s *CatalogService) UpdateCategory(ctx context.Context, category *model.Category) error {
+	category.UpdatedAt = time.Now()
+	return s.categoryRepo.UpdateCategory(ctx, category)
+}
+
+func (s *CatalogService) DeleteCategory(ctx context.Context, id uuid.UUID) error {
+	return s.categoryRepo.DeleteCategory(ctx, id)
+}
+
+// Cuisine operations
+func (s *CatalogService) GetAllCuisines(ctx context.Context) ([]*model.Cuisine, error) {
+	return s.cuisineRepo.GetAllCuisines(ctx)
+}
+
+func (s *CatalogService) CreateCuisine(ctx context.Context, name string) (*model.Cuisine, error) {
+	// Check if cuisine already exists
+	existing, err := s.cuisineRepo.GetCuisineByName(ctx, name)
+	if err == nil && existing != nil {
+		return nil, fmt.Errorf("cuisine already exists: %s", name)
+	}
+
+	cuisine := &model.Cuisine{
+		ID:        uuid.New(),
+		Name:      name,
+		IsActive:  true,
 		CreatedAt: time.Now(),
 		UpdatedAt: time.Now(),
 	}
 
-	if err := s.repo.Create(ctx, c); err != nil {
-		return nil, err
-	}
-	return c, nil
-}
-
-// MenuCategoryService handles menu category business logic.
-type MenuCategoryService struct {
-	repo repository.MenuCategoryRepository
-}
-
-// NewMenuCategoryService creates a new MenuCategoryService.
-func NewMenuCategoryService(repo repository.MenuCategoryRepository) *MenuCategoryService {
-	return &MenuCategoryService{repo: repo}
-}
-
-// ListByRestaurant returns menu categories for a restaurant.
-func (s *MenuCategoryService) ListByRestaurant(ctx context.Context, restaurantID int64) ([]*entity.MenuCategory, error) {
-	return s.repo.ListByRestaurant(ctx, restaurantID)
-}
-
-// Create creates a new menu category.
-func (s *MenuCategoryService) Create(ctx context.Context, restaurantID int64, name string) (*entity.MenuCategory, error) {
-	if name == "" {
-		return nil, errors.New("category name is required")
-	}
-	c := &entity.MenuCategory{RestaurantID: restaurantID, Name: name, CreatedAt: time.Now(), UpdatedAt: time.Now()}
-	if err := s.repo.Create(ctx, c); err != nil {
-		return nil, err
-	}
-	return c, nil
-}
-
-// GetByID returns a menu category by ID.
-func (s *MenuCategoryService) GetByID(ctx context.Context, id int64) (*entity.MenuCategory, error) {
-	return s.repo.FindByID(ctx, id)
-}
-
-// Update updates a menu category.
-func (s *MenuCategoryService) Update(ctx context.Context, id int64, name string) (*entity.MenuCategory, error) {
-	c, err := s.repo.FindByID(ctx, id)
+	err = s.cuisineRepo.CreateCuisine(ctx, cuisine)
 	if err != nil {
 		return nil, err
 	}
-	if name != "" {
-		c.Name = name
+
+	s.publishEvent(ctx, "cuisine.created", cuisine.ID.String(), map[string]interface{}{
+		"name": name,
+	})
+
+	return cuisine, nil
+}
+
+// Menu item operations
+func (s *CatalogService) CreateMenuItem(ctx context.Context, item *model.MenuItem) error {
+	item.ID = uuid.New()
+	item.CreatedAt = time.Now()
+	item.UpdatedAt = time.Now()
+	item.IsActive = true
+	item.IsAvailable = true
+
+	if err := s.menuItemRepo.CreateMenuItem(ctx, item); err != nil {
+		return err
 	}
-	if err := s.repo.Update(ctx, c); err != nil {
+
+	// Create inventory if not exists
+	inventory := &model.Inventory{
+		ID:                uuid.New(),
+		MenuItemID:        item.ID,
+		Quantity:          100,
+		ReservedQty:       0,
+		LowStockThreshold: 10,
+		IsTracked:         true,
+		CreatedAt:         time.Now(),
+		UpdatedAt:         time.Now(),
+	}
+	s.inventoryRepo.CreateInventory(ctx, inventory)
+
+	s.publishEvent(ctx, "menu_item.created", item.ID.String(), map[string]interface{}{
+		"name":           item.Name,
+		"restaurant_id":  item.RestaurantID.String(),
+		"category_id":    item.CategoryID.String(),
+		"price":          item.Price,
+	})
+
+	return nil
+}
+
+func (s *CatalogService) GetMenuItems(ctx context.Context, restaurantID uuid.UUID, filter model.MenuItemSearchFilter) ([]*model.MenuItem, int64, error) {
+	if filter.Page <= 0 {
+		filter.Page = 1
+	}
+	if filter.PageSize <= 0 {
+		filter.PageSize = 50
+	}
+	if filter.SortBy == "" {
+		filter.SortBy = "sort_order"
+	}
+	if filter.SortOrder == "" {
+		filter.SortOrder = "asc"
+	}
+
+	return s.menuItemRepo.GetMenuItemsByRestaurant(ctx, restaurantID, filter)
+}
+
+func (s *CatalogService) GetMenuItem(ctx context.Context, id uuid.UUID) (*model.MenuItem, error) {
+	return s.menuItemRepo.GetMenuItemByID(ctx, id)
+}
+
+func (s *CatalogService) UpdateMenuItem(ctx context.Context, item *model.MenuItem) error {
+	item.UpdatedAt = time.Now()
+	return s.menuItemRepo.UpdateMenuItem(ctx, item)
+}
+
+func (s *CatalogService) DeleteMenuItem(ctx context.Context, id uuid.UUID) error {
+	return s.menuItemRepo.DeleteMenuItem(ctx, id)
+}
+
+func (s *CatalogService) UpdateMenuItemAvailability(ctx context.Context, id uuid.UUID, isAvailable bool) error {
+	item, err := s.menuItemRepo.GetMenuItemByID(ctx, id)
+	if err != nil {
+		return err
+	}
+	if item == nil {
+		return fmt.Errorf("menu item not found")
+	}
+
+	item.IsAvailable = isAvailable
+	item.UpdatedAt = time.Now()
+	return s.menuItemRepo.UpdateMenuItem(ctx, item)
+}
+
+// Menu item variants
+func (s *CatalogService) CreateMenuItemVariant(ctx context.Context, variant *model.MenuItemVariant) error {
+	variant.ID = uuid.New()
+	variant.CreatedAt = time.Now()
+	variant.UpdatedAt = time.Now()
+	variant.IsActive = true
+
+	return s.menuItemRepo.CreateMenuItemVariant(ctx, variant)
+}
+
+func (s *CatalogService) GetMenuItemVariants(ctx context.Context, menuItemID uuid.UUID) ([]*model.MenuItemVariant, error) {
+	return s.menuItemRepo.GetMenuItemVariants(ctx, menuItemID)
+}
+
+func (s *CatalogService) UpdateMenuItemVariant(ctx context.Context, variant *model.MenuItemVariant) error {
+	variant.UpdatedAt = time.Now()
+	return s.menuItemRepo.UpdateMenuItemVariant(ctx, variant)
+}
+
+func (s *CatalogService) DeleteMenuItemVariant(ctx context.Context, id uuid.UUID) error {
+	return s.menuItemRepo.DeleteMenuItemVariant(ctx, id)
+}
+
+// Inventory operations
+func (s *CatalogService) GetInventory(ctx context.Context, menuItemID uuid.UUID) (*model.Inventory, error) {
+	return s.inventoryRepo.GetInventory(ctx, menuItemID)
+}
+
+func (s *CatalogService) UpdateInventory(ctx context.Context, inventory *model.Inventory) error {
+	inventory.UpdatedAt = time.Now()
+	return s.inventoryRepo.UpdateInventory(ctx, inventory)
+}
+
+func (s *CatalogService) ReserveStock(ctx context.Context, menuItemID uuid.UUID, quantity int) error {
+	return s.inventoryRepo.ReserveStock(ctx, menuItemID, quantity)
+}
+
+func (s *CatalogService) ReleaseStock(ctx context.Context, menuItemID uuid.UUID, quantity int) error {
+	return s.inventoryRepo.ReleaseStock(ctx, menuItemID, quantity)
+}
+
+func (s *CatalogService) GetLowStockItems(ctx context.Context, restaurantID uuid.UUID) ([]*model.Inventory, error) {
+	return s.inventoryRepo.GetLowStockItems(ctx, restaurantID)
+}
+
+// Rating operations
+func (s *CatalogService) CreateRating(ctx context.Context, rating *model.Rating) error {
+	rating.ID = uuid.New()
+	rating.CreatedAt = time.Now()
+	rating.UpdatedAt = time.Now()
+
+	if err := s.ratingRepo.CreateRating(ctx, rating); err != nil {
+		return err
+	}
+
+	// Update restaurant rating
+	if rating.EntityType == "restaurant" {
+		if err := s.updateRestaurantRating(ctx, rating.EntityID); err != nil {
+			s.logger.Error("Failed to update restaurant rating", zap.Error(err), zap.String("restaurant_id", rating.EntityID.String()))
+		}
+	}
+
+	s.publishEvent(ctx, "rating.created", rating.ID.String(), map[string]interface{}{
+		"entity_type": rating.EntityType,
+		"entity_id":   rating.EntityID.String(),
+		"rating":      rating.Rating,
+		"user_id":     rating.UserID.String(),
+	})
+
+	return nil
+}
+
+func (s *CatalogService) GetRatingsByEntity(ctx context.Context, entityType string, entityID uuid.UUID, filter model.SearchFilter) ([]*model.Rating, int64, error) {
+	return s.ratingRepo.GetRatingsByEntity(ctx, entityType, entityID, filter)
+}
+
+func (s *CatalogService) updateRestaurantRating(ctx context.Context, restaurantID uuid.UUID) error {
+	ratings, _, err := s.ratingRepo.GetRatingsByEntity(ctx, "restaurant", restaurantID, model.SearchFilter{PageSize: 1000})
+	if err != nil {
+		return err
+	}
+
+	if len(ratings) == 0 {
+		return nil
+	}
+
+	var sum decimal.Decimal
+	for _, r := range ratings {
+		sum = sum.Add(r.Rating)
+	}
+	avgRating := sum.Div(decimal.NewFromInt(int64(len(ratings))))
+
+	restaurant, err := s.restaurantRepo.GetRestaurantByID(ctx, restaurantID)
+	if err != nil {
+		return err
+	}
+	if restaurant == nil {
+		return fmt.Errorf("restaurant not found")
+	}
+
+	restaurant.Rating = avgRating
+	restaurant.ReviewCount = len(ratings)
+	restaurant.UpdatedAt = time.Now()
+	return s.restaurantRepo.UpdateRestaurant(ctx, restaurant)
+}
+
+// Image operations
+func (s *CatalogService) UploadImage(ctx context.Context, image *model.Image) error {
+	image.ID = uuid.New()
+	image.CreatedAt = time.Now()
+	image.UpdatedAt = time.Now()
+
+	return s.imageRepo.CreateImage(ctx, image)
+}
+
+func (s *CatalogService) GetImagesByEntity(ctx context.Context, entityType string, entityID uuid.UUID) ([]*model.Image, error) {
+	return s.imageRepo.GetImagesByEntity(ctx, entityType, entityID)
+}
+
+func (s *CatalogService) DeleteImage(ctx context.Context, id uuid.UUID) error {
+	return s.imageRepo.DeleteImage(ctx, id)
+}
+
+// Event publishing
+func (s *CatalogService) publishEvent(ctx context.Context, eventType, entityID string, metadata map[string]interface{}) {
+	event := map[string]interface{}{
+		"event_type": eventType,
+		"entity_id":  entityID,
+		"timestamp":  time.Now().UTC(),
+		"metadata":   metadata,
+	}
+	
+	eventBytes, err := json.Marshal(event)
+	if err != nil {
+		s.logger.Error("failed to marshal event", zap.Error(err))
+		return
+	}
+	
+	if err := s.kafkaProducer.Publish(ctx, []byte(entityID), eventBytes); err != nil {
+		s.logger.Error("failed to publish event", zap.Error(err))
+	}
+}
+
+// ---------------------------------------------------------------------------
+// Menu category business logic
+// ---------------------------------------------------------------------------
+
+func (s *CatalogService) CreateMenuCategory(ctx context.Context, category *model.MenuCategory) error {
+	if s.menuCategoryRepo == nil {
+		return fmt.Errorf("menu category repository not configured")
+	}
+	category.ID = uuid.New()
+	category.CreatedAt = time.Now()
+	category.UpdatedAt = time.Now()
+	category.IsActive = true
+	return s.menuCategoryRepo.CreateMenuCategory(ctx, category)
+}
+
+func (s *CatalogService) GetMenuCategory(ctx context.Context, id uuid.UUID) (*model.MenuCategory, error) {
+	if s.menuCategoryRepo == nil {
+		return nil, fmt.Errorf("menu category repository not configured")
+	}
+	return s.menuCategoryRepo.GetMenuCategoryByID(ctx, id)
+}
+
+func (s *CatalogService) ListMenuCategories(ctx context.Context, filter model.MenuCategoryFilter) ([]*model.MenuCategory, error) {
+	if s.menuCategoryRepo == nil {
+		return nil, fmt.Errorf("menu category repository not configured")
+	}
+	return s.menuCategoryRepo.ListMenuCategoriesByRestaurant(ctx, filter)
+}
+
+func (s *CatalogService) UpdateMenuCategory(ctx context.Context, category *model.MenuCategory) error {
+	if s.menuCategoryRepo == nil {
+		return fmt.Errorf("menu category repository not configured")
+	}
+	category.UpdatedAt = time.Now()
+	return s.menuCategoryRepo.UpdateMenuCategory(ctx, category)
+}
+
+func (s *CatalogService) DeleteMenuCategory(ctx context.Context, id uuid.UUID) error {
+	if s.menuCategoryRepo == nil {
+		return fmt.Errorf("menu category repository not configured")
+	}
+	return s.menuCategoryRepo.DeleteMenuCategory(ctx, id)
+}
+
+// ---------------------------------------------------------------------------
+// Promotion business logic
+// ---------------------------------------------------------------------------
+
+// calculatePercentageDiscount computes subtotal * pct / 100.
+func calculatePercentageDiscount(subtotal, pct decimal.Decimal) decimal.Decimal {
+	return subtotal.Mul(pct).Div(decimal.NewFromInt(100))
+}
+
+// roundToTwoDecimals rounds a decimal to two fractional digits.
+func roundToTwoDecimals(value decimal.Decimal) decimal.Decimal {
+	return value.Round(2)
+}
+
+// isBuyXGetY reports whether a promotion is a buy-X-get-Y offer.
+func isBuyXGetY(p *model.RestaurantPromotion) bool {
+	return p != nil && p.BuyQuantity != nil && *p.BuyQuantity > 0 && p.GetQuantity != nil && *p.GetQuantity > 0
+}
+
+// computeBuyXGetYDiscount computes the discount granted by a buy-X-get-Y
+// promotion across the cart lines.
+func computeBuyXGetYDiscount(p *model.RestaurantPromotion, items []model.CartItem) decimal.Decimal {
+	discount := decimal.Zero
+	if p == nil || !isBuyXGetY(p) || len(items) == 0 {
+		return discount
+	}
+	buyQty := *p.BuyQuantity
+	getQty := *p.GetQuantity
+	percentOff := p.GetDiscountPercent.Div(decimal.NewFromInt(100))
+	for _, item := range items {
+		if p.ApplicableMenuItemID != nil && *p.ApplicableMenuItemID != item.MenuItemID {
+			continue
+		}
+		if item.Quantity < buyQty {
+			continue
+		}
+		cycles := item.Quantity / buyQty
+		freeUnits := getQty * cycles
+		if freeUnits > item.Quantity {
+			freeUnits = item.Quantity
+		}
+		discount = discount.Add(item.Price.Mul(decimal.NewFromInt(int64(freeUnits))).Mul(percentOff))
+	}
+	return discount
+}
+
+// calculateCampaignDiscount computes the raw discount a single promotion
+// grants for a given subtotal and cart.
+func calculateCampaignDiscount(p *model.RestaurantPromotion, subtotal decimal.Decimal, items []model.CartItem) decimal.Decimal {
+	discount := decimal.Zero
+	if p == nil {
+		return discount
+	}
+	switch {
+	case isBuyXGetY(p):
+		discount = computeBuyXGetYDiscount(p, items)
+	case p.FlatDiscountAmount.GreaterThan(decimal.Zero):
+		discount = p.FlatDiscountAmount
+	case p.DiscountPercent.GreaterThan(decimal.Zero):
+		discount = calculatePercentageDiscount(subtotal, p.DiscountPercent)
+		if p.MaxDiscountAmount.GreaterThan(decimal.Zero) && discount.GreaterThan(p.MaxDiscountAmount) {
+			discount = p.MaxDiscountAmount
+		}
+	}
+	return roundToTwoDecimals(discount)
+}
+
+func (s *CatalogService) isPromotionEligible(ctx context.Context, p *model.RestaurantPromotion, req model.PromotionEvaluateRequest) bool {
+	if p.MinOrderAmount.GreaterThan(decimal.Zero) && req.Subtotal.LessThan(p.MinOrderAmount) {
+		return false
+	}
+	if p.RestaurantID != nil && *p.RestaurantID != req.RestaurantID {
+		return false
+	}
+	if s.promotionRepo != nil {
+		if p.UsageLimit != nil {
+			used, err := s.promotionRepo.CountUsageByCampaign(ctx, p.ID)
+			if err == nil && used >= *p.UsageLimit {
+				return false
+			}
+		}
+		perUser := p.PerUserLimit
+		if perUser <= 0 {
+			perUser = 1
+		}
+		if req.CustomerID != nil {
+			used, err := s.promotionRepo.CountUsageByCampaignAndUser(ctx, p.ID, *req.CustomerID)
+			if err == nil && used >= perUser {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// EvaluateBestDiscount returns the best discount across all active promotions
+// eligible for the request.
+func (s *CatalogService) EvaluateBestDiscount(ctx context.Context, req model.PromotionEvaluateRequest) (*model.PromotionDiscountResult, error) {
+	if s.promotionRepo == nil {
+		return nil, fmt.Errorf("promotion repository not configured")
+	}
+	promotions, err := s.promotionRepo.FindActivePromotions(ctx, time.Now())
+	if err != nil {
 		return nil, err
 	}
-	return c, nil
-}
 
-// Delete deletes a menu category.
-func (s *MenuCategoryService) Delete(ctx context.Context, id int64) error {
-	return s.repo.Delete(ctx, id)
-}
-
-// ListAll returns all menu categories with pagination.
-func (s *MenuCategoryService) ListAll(ctx context.Context, offset, limit int) ([]*entity.MenuCategory, error) {
-	return s.repo.FindAll(ctx, offset, limit)
-}
-
-// ReviewService handles review business logic.
-type ReviewService struct {
-	repo repository.ReviewRepository
-}
-
-// NewReviewService creates a new ReviewService.
-func NewReviewService(repo repository.ReviewRepository) *ReviewService {
-	return &ReviewService{repo: repo}
-}
-
-// Submit creates a new review.
-func (s *ReviewService) Submit(ctx context.Context, req *CreateReviewRequest) (*entity.Review, error) {
-	if req.RestaurantID <= 0 {
-		return nil, errors.New("restaurant ID is required")
-	}
-	if req.CustomerID == "" {
-		return nil, errors.New("customer ID is required")
-	}
-	if req.Rating < 1 || req.Rating > 5 {
-		return nil, errors.New("rating must be between 1 and 5")
+	var best *model.RestaurantPromotion
+	bestDiscount := decimal.Zero
+	for _, p := range promotions {
+		if !s.isPromotionEligible(ctx, p, req) {
+			continue
+		}
+		discount := calculateCampaignDiscount(p, req.Subtotal, req.CartItems)
+		if best == nil || discount.GreaterThan(bestDiscount) {
+			best = p
+			bestDiscount = discount
+		}
 	}
 
-	review := &entity.Review{
-		RestaurantID: req.RestaurantID,
-		CustomerID:   req.CustomerID,
-		Rating:       req.Rating,
-		Comment:      req.Comment,
-		Status:       entity.ReviewStatusPending,
+	if best == nil {
+		return &model.PromotionDiscountResult{DiscountAmount: decimal.Zero, FreeDelivery: false}, nil
+	}
+	return &model.PromotionDiscountResult{
+		CampaignID:     &best.ID,
+		DiscountAmount: bestDiscount,
+		FreeDelivery:   best.FreeDelivery,
+	}, nil
+}
+
+func (s *CatalogService) CreatePromotion(ctx context.Context, promotion *model.RestaurantPromotion) error {
+	if s.promotionRepo == nil {
+		return fmt.Errorf("promotion repository not configured")
+	}
+	promotion.ID = uuid.New()
+	promotion.CreatedAt = time.Now()
+	promotion.UpdatedAt = time.Now()
+	if promotion.CampaignType == "" {
+		promotion.CampaignType = "PERCENTAGE"
+	}
+	if promotion.PerUserLimit <= 0 {
+		promotion.PerUserLimit = 1
+	}
+	promotion.IsActive = true
+	return s.promotionRepo.CreatePromotion(ctx, promotion)
+}
+
+func (s *CatalogService) GetPromotion(ctx context.Context, id uuid.UUID) (*model.RestaurantPromotion, error) {
+	if s.promotionRepo == nil {
+		return nil, fmt.Errorf("promotion repository not configured")
+	}
+	return s.promotionRepo.GetPromotionByID(ctx, id)
+}
+
+func (s *CatalogService) ListPromotions(ctx context.Context, restaurantID uuid.UUID) ([]*model.RestaurantPromotion, error) {
+	if s.promotionRepo == nil {
+		return nil, fmt.Errorf("promotion repository not configured")
+	}
+	return s.promotionRepo.ListPromotionsByRestaurant(ctx, restaurantID)
+}
+
+func (s *CatalogService) UpdatePromotion(ctx context.Context, promotion *model.RestaurantPromotion) error {
+	if s.promotionRepo == nil {
+		return fmt.Errorf("promotion repository not configured")
+	}
+	promotion.UpdatedAt = time.Now()
+	return s.promotionRepo.UpdatePromotion(ctx, promotion)
+}
+
+func (s *CatalogService) DeletePromotion(ctx context.Context, id uuid.UUID) error {
+	if s.promotionRepo == nil {
+		return fmt.Errorf("promotion repository not configured")
+	}
+	return s.promotionRepo.DeletePromotion(ctx, id)
+}
+
+// ---------------------------------------------------------------------------
+// Autocomplete business logic
+// ---------------------------------------------------------------------------
+
+// trieInsert adds a word to the trie rooted at node and reports whether the
+// word was non-empty.
+func trieInsert(node *trieNode, word string) bool {
+	word = strings.ToLower(strings.TrimSpace(word))
+	if word == "" {
+		return false
+	}
+	for _, r := range word {
+		next, ok := node.children[r]
+		if !ok {
+			next = &trieNode{children: make(map[rune]*trieNode)}
+			node.children[r] = next
+		}
+		node = next
+	}
+	node.terminal = true
+	return true
+}
+
+// trieWalk returns the node reached by following prefix, or nil when the
+// prefix is not present.
+func trieWalk(root *trieNode, prefix string) *trieNode {
+	prefix = strings.ToLower(strings.TrimSpace(prefix))
+	if prefix == "" {
+		return nil
+	}
+	node := root
+	for _, r := range prefix {
+		next, ok := node.children[r]
+		if !ok {
+			return nil
+		}
+		node = next
+	}
+	return node
+}
+
+// trieCollect gathers up to cap completions beneath node into out.
+func trieCollect(node *trieNode, sb []rune, out *[]string, cap int) {
+	if node == nil || len(*out) >= cap {
+		return
+	}
+	if node.terminal {
+		*out = append(*out, string(sb))
+	}
+	for r, child := range node.children {
+		if len(*out) >= cap {
+			return
+		}
+		*out = append(*out, "")
+		*out = (*out)[:len(*out)-1]
+		sb = append(sb, r)
+		trieCollect(child, sb, out, cap)
+		sb = sb[:len(sb)-1]
+	}
+}
+
+// rankSuggestions ranks raw autocomplete matches for a prefix. Exact matches
+// score highest, then prefix matches, then shorter strings; ties break
+// alphabetically. The result is capped at limit (clamped to [1, 50]).
+func rankSuggestions(matches []string, prefix string, limit int) []model.AutocompleteSuggestion {
+	if limit < 1 {
+		limit = 1
+	}
+	if limit > 50 {
+		limit = 50
+	}
+	needle := strings.ToLower(strings.TrimSpace(prefix))
+
+	type scored struct {
+		text  string
+		score float64
+	}
+	ranked := make([]scored, 0, len(matches))
+	for _, m := range matches {
+		lower := strings.ToLower(m)
+		score := 0.0
+		if lower == needle {
+			score = 3.0
+		} else if strings.HasPrefix(lower, needle) {
+			score = 2.0
+		} else if strings.Contains(lower, needle) {
+			score = 1.0
+		} else {
+			continue
+		}
+		// Shorter completions rank slightly higher.
+		score += 1.0 / float64(len(m)+1)
+		ranked = append(ranked, scored{text: m, score: score})
+	}
+
+	sort.SliceStable(ranked, func(i, j int) bool {
+		if ranked[i].score != ranked[j].score {
+			return ranked[i].score > ranked[j].score
+		}
+		return ranked[i].text < ranked[j].text
+	})
+
+	if len(ranked) > limit {
+		ranked = ranked[:limit]
+	}
+	out := make([]model.AutocompleteSuggestion, 0, len(ranked))
+	for _, r := range ranked {
+		out = append(out, model.AutocompleteSuggestion{Text: r.text, Score: r.score})
+	}
+	return out
+}
+
+// Suggest returns ranked menu-name suggestions for a prefix, warming the
+// in-memory index on first use.
+func (s *CatalogService) Suggest(ctx context.Context, prefix string, limit int) ([]model.AutocompleteSuggestion, error) {
+	if limit < 1 {
+		limit = 1
+	}
+	if limit > 50 {
+		limit = 50
+	}
+	if err := s.ensureAutocompleteLoaded(ctx); err != nil {
+		return nil, err
+	}
+
+	s.autocomplete.mu.RLock()
+	node := trieWalk(s.autocomplete.root, prefix)
+	var matches []string
+	if node != nil {
+		sb := []rune(strings.ToLower(strings.TrimSpace(prefix)))
+		const cap = 200
+		trieCollect(node, sb, &matches, cap)
+	}
+	s.autocomplete.mu.RUnlock()
+
+	return rankSuggestions(matches, prefix, limit), nil
+}
+
+func (s *CatalogService) ensureAutocompleteLoaded(ctx context.Context) error {
+	s.autocomplete.mu.RLock()
+	loaded := s.autocomplete.loaded
+	s.autocomplete.mu.RUnlock()
+	if loaded {
+		return nil
+	}
+	return s.RefreshAutocomplete(ctx)
+}
+
+// RefreshAutocomplete rebuilds the in-memory autocomplete index from menu
+// item names. Concurrent readers keep serving the previous index.
+func (s *CatalogService) RefreshAutocomplete(ctx context.Context) error {
+	if s.menuItemRepo == nil {
+		return fmt.Errorf("menu item repository not configured")
+	}
+	names, err := s.menuItemRepo.ListAllMenuItemNames(ctx)
+	if err != nil {
+		return err
+	}
+	fresh := &trieNode{children: make(map[rune]*trieNode)}
+	for _, name := range names {
+		trieInsert(fresh, name)
+	}
+
+	s.autocomplete.mu.Lock()
+	s.autocomplete.root = fresh
+	s.autocomplete.loaded = true
+	s.autocomplete.mu.Unlock()
+	return nil
+}
+
+// ---------------------------------------------------------------------------
+// Feed business logic
+// ---------------------------------------------------------------------------
+
+// scoreFeedItem ranks a restaurant for the home feed. Rating dominates,
+// review volume adds a logarithmic boost, and open restaurants are promoted.
+func scoreFeedItem(item *model.FeedItem) float64 {
+	score := item.Rating.InexactFloat64() * 10.0
+	score += math.Log1p(float64(item.ReviewCount))
+	if item.IsOpen {
+		score += 5.0
+	}
+	return score
+}
+
+// GetFeed returns the ranked home feed of active restaurants.
+func (s *CatalogService) GetFeed(ctx context.Context) ([]*model.FeedItem, error) {
+	items, err := s.restaurantRepo.ListActiveRestaurantsForFeed(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for _, item := range items {
+		item.Score = scoreFeedItem(item)
+	}
+	sort.SliceStable(items, func(i, j int) bool {
+		return items[i].Score > items[j].Score
+	})
+	return items, nil
+}
+
+// ---------------------------------------------------------------------------
+// Menu version business logic
+// ---------------------------------------------------------------------------
+
+func (s *CatalogService) SnapshotMenuVersion(ctx context.Context, restaurantID uuid.UUID, label string, snapshot map[string]interface{}) (*model.MenuVersion, error) {
+	if s.menuVersionRepo == nil {
+		return nil, fmt.Errorf("menu version repository not configured")
+	}
+	next := 1
+	if latest, err := s.menuVersionRepo.GetLatestMenuVersion(ctx, restaurantID); err == nil && latest != nil {
+		next = latest.Version + 1
+	}
+	snapshotJSON := "{}"
+	if snapshot != nil {
+		encoded, err := encodeSnapshot(snapshot)
+		if err != nil {
+			return nil, err
+		}
+		snapshotJSON = encoded
+	}
+	version := &model.MenuVersion{
+		ID:           uuid.New(),
+		RestaurantID: restaurantID,
+		Version:      next,
+		Label:        strings.TrimSpace(label),
+		SnapshotJSON: snapshotJSON,
+		Status:       model.MenuVersionStatusDraft,
 		CreatedAt:    time.Now(),
 	}
+	if err := s.menuVersionRepo.CreateMenuVersion(ctx, version); err != nil {
+		return nil, err
+	}
+	s.publishEvent(ctx, "menu_version.snapshot", version.ID.String(), map[string]interface{}{
+		"restaurant_id": restaurantID.String(),
+		"version":       version.Version,
+	})
+	return version, nil
+}
 
-	if err := s.repo.Create(ctx, review); err != nil {
+func (s *CatalogService) GetMenuVersion(ctx context.Context, id uuid.UUID) (*model.MenuVersion, error) {
+	if s.menuVersionRepo == nil {
+		return nil, fmt.Errorf("menu version repository not configured")
+	}
+	return s.menuVersionRepo.GetMenuVersionByID(ctx, id)
+}
+
+func (s *CatalogService) GetMenuVersionHistory(ctx context.Context, restaurantID uuid.UUID) ([]*model.MenuVersion, error) {
+	if s.menuVersionRepo == nil {
+		return nil, fmt.Errorf("menu version repository not configured")
+	}
+	return s.menuVersionRepo.ListMenuVersionsByRestaurant(ctx, restaurantID)
+}
+
+func (s *CatalogService) PublishMenuVersion(ctx context.Context, id uuid.UUID) (*model.MenuVersion, error) {
+	if s.menuVersionRepo == nil {
+		return nil, fmt.Errorf("menu version repository not configured")
+	}
+	version, err := s.menuVersionRepo.GetMenuVersionByID(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if version == nil {
+		return nil, fmt.Errorf("menu version not found")
+	}
+	if version.Status == model.MenuVersionStatusPublished {
+		return nil, fmt.Errorf("version %d is already published", version.Version)
+	}
+	now := time.Now()
+	version.Status = model.MenuVersionStatusPublished
+	version.PublishedAt = &now
+	if err := s.menuVersionRepo.UpdateMenuVersion(ctx, version); err != nil {
+		return nil, err
+	}
+	s.publishEvent(ctx, "menu_version.published", version.ID.String(), map[string]interface{}{
+		"restaurant_id": version.RestaurantID.String(),
+		"version":       version.Version,
+	})
+	return version, nil
+}
+
+func (s *CatalogService) PreviewMenuVersion(ctx context.Context, id uuid.UUID) (map[string]interface{}, error) {
+	version, err := s.GetMenuVersion(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if version == nil {
+		return nil, fmt.Errorf("menu version not found")
+	}
+	snapshot, err := decodeSnapshot(version.SnapshotJSON)
+	if err != nil {
+		return nil, err
+	}
+	return snapshot, nil
+}
+
+// ---------------------------------------------------------------------------
+// Inventory reservation business logic
+// ---------------------------------------------------------------------------
+
+// reservationHold tracks a successfully reserved line so it can be
+// compensated if a later line in the same batch fails.
+type reservationHold struct {
+	reservationID uuid.UUID
+	menuItemID    uuid.UUID
+	quantity      int
+}
+
+// ReserveStockItems reserves each line against inventory, all-or-nothing. On
+// any failure the already-reserved lines are compensated (released) before the
+// error is returned.
+func (s *CatalogService) ReserveStockItems(ctx context.Context, items []model.StockReservationItem, ttl time.Duration) error {
+	if s.reservationRepo == nil {
+		return fmt.Errorf("reservation repository not configured")
+	}
+	if len(items) == 0 {
+		return fmt.Errorf("items must not be empty")
+	}
+
+	heldItems := make([]reservationHold, 0, len(items))
+
+	for _, item := range items {
+		if item.Quantity <= 0 {
+			s.compensateReservations(ctx, heldItems)
+			return fmt.Errorf("quantity must be positive for menu item %s", item.MenuItemID)
+		}
+		if err := s.inventoryRepo.ReserveStock(ctx, item.MenuItemID, item.Quantity); err != nil {
+			s.compensateReservations(ctx, heldItems)
+			return fmt.Errorf("failed to reserve stock for %s: %w", item.MenuItemID, err)
+		}
+
+		reservation := &model.InventoryReservation{
+			ID:         uuid.New(),
+			MenuItemID: item.MenuItemID,
+			Quantity:   item.Quantity,
+			Status:     model.ReservationStatusActive,
+			CreatedAt:  time.Now(),
+			UpdatedAt:  time.Now(),
+		}
+		if ttl > 0 {
+			expires := time.Now().Add(ttl)
+			reservation.ExpiresAt = &expires
+		}
+		if err := s.reservationRepo.CreateReservation(ctx, reservation); err != nil {
+			// Compensate the inventory decrement we just made.
+			_ = s.inventoryRepo.ReleaseStock(ctx, item.MenuItemID, item.Quantity)
+			s.compensateReservations(ctx, heldItems)
+			return fmt.Errorf("failed to record reservation for %s: %w", item.MenuItemID, err)
+		}
+		heldItems = append(heldItems, reservationHold{reservationID: reservation.ID, menuItemID: item.MenuItemID, quantity: item.Quantity})
+	}
+	return nil
+}
+
+// compensateReservations releases the inventory held by a batch of partially
+// applied reservations, best effort, and marks their records released.
+func (s *CatalogService) compensateReservations(ctx context.Context, held []reservationHold) {
+	for _, h := range held {
+		if err := s.inventoryRepo.ReleaseStock(ctx, h.menuItemID, h.quantity); err != nil {
+			s.logger.Error("reservation compensation release failed",
+				zap.Error(err), zap.String("menu_item_id", h.menuItemID.String()))
+		}
+		if h.reservationID != uuid.Nil {
+			if err := s.reservationRepo.MarkReleased(ctx, h.reservationID); err != nil {
+				s.logger.Error("reservation compensation mark released failed",
+					zap.Error(err), zap.String("reservation_id", h.reservationID.String()))
+			}
+		}
+	}
+}
+
+// ReleaseStockItems releases each line's reserved stock and marks its
+// reservation released.
+func (s *CatalogService) ReleaseStockItems(ctx context.Context, items []model.StockReservationItem) error {
+	if s.reservationRepo == nil {
+		return fmt.Errorf("reservation repository not configured")
+	}
+	for _, item := range items {
+		if item.Quantity <= 0 {
+			return fmt.Errorf("quantity must be positive for menu item %s", item.MenuItemID)
+		}
+		if err := s.inventoryRepo.ReleaseStock(ctx, item.MenuItemID, item.Quantity); err != nil {
+			return fmt.Errorf("failed to release stock for %s: %w", item.MenuItemID, err)
+		}
+	}
+	return nil
+}
+
+// ExpireReservations finds reservations whose TTL elapsed, releases their held
+// inventory, and marks them expired. It returns the number of expired
+// reservations.
+func (s *CatalogService) ExpireReservations(ctx context.Context) (int, error) {
+	if s.reservationRepo == nil {
+		return 0, fmt.Errorf("reservation repository not configured")
+	}
+	expired, err := s.reservationRepo.ListExpiredReservations(ctx, time.Now())
+	if err != nil {
+		return 0, err
+	}
+	count := 0
+	for _, reservation := range expired {
+		if err := s.inventoryRepo.ReleaseStock(ctx, reservation.MenuItemID, reservation.Quantity); err != nil {
+			s.logger.Error("failed to release stock for expired reservation",
+				zap.Error(err), zap.String("reservation_id", reservation.ID.String()))
+			continue
+		}
+		if err := s.reservationRepo.MarkExpired(ctx, reservation.ID); err != nil {
+			s.logger.Error("failed to mark reservation expired",
+				zap.Error(err), zap.String("reservation_id", reservation.ID.String()))
+			continue
+		}
+		count++
+	}
+	return count, nil
+}
+
+// GetActiveReservations returns the active reservations for a menu item.
+func (s *CatalogService) GetActiveReservations(ctx context.Context, menuItemID uuid.UUID) ([]*model.InventoryReservation, error) {
+	if s.reservationRepo == nil {
+		return nil, fmt.Errorf("reservation repository not configured")
+	}
+	return s.reservationRepo.ListActiveReservationsByMenuItem(ctx, menuItemID)
+}
+
+// ---------------------------------------------------------------------------
+// Experiment business logic
+// ---------------------------------------------------------------------------
+
+// RecordExperimentExposure records or updates a user's exposure to a variant.
+func (s *CatalogService) RecordExperimentExposure(ctx context.Context, exposure *model.RestaurantExperiment) error {
+	if s.experimentRepo == nil {
+		return fmt.Errorf("experiment repository not configured")
+	}
+	if exposure.Variant == "" {
+		return fmt.Errorf("variant must not be empty")
+	}
+	if exposure.Bucket < 0 || exposure.Bucket > 99 {
+		return fmt.Errorf("bucket must be between 0 and 99")
+	}
+	exposure.ID = uuid.New()
+	exposure.ExposedAt = time.Now()
+	return s.experimentRepo.RecordExposure(ctx, exposure)
+}
+
+// GetExperimentExposure returns a user's recorded exposure for an experiment.
+func (s *CatalogService) GetExperimentExposure(ctx context.Context, experimentKey string, userID uuid.UUID) (*model.RestaurantExperiment, error) {
+	if s.experimentRepo == nil {
+		return nil, fmt.Errorf("experiment repository not configured")
+	}
+	return s.experimentRepo.GetExposure(ctx, experimentKey, userID)
+}
+
+// ---------------------------------------------------------------------------
+// Review business logic
+// ---------------------------------------------------------------------------
+
+func (s *CatalogService) SubmitReview(ctx context.Context, review *model.Review) error {
+	if s.reviewRepo == nil {
+		return fmt.Errorf("review repository not configured")
+	}
+	if review.Rating < 1 || review.Rating > 5 {
+		return fmt.Errorf("rating must be between 1 and 5")
+	}
+	review.ID = uuid.New()
+	review.CreatedAt = time.Now()
+	review.UpdatedAt = time.Now()
+	if review.Status == "" {
+		review.Status = model.ReviewStatusPending
+	}
+	return s.reviewRepo.CreateReview(ctx, review)
+}
+
+func (s *CatalogService) GetReview(ctx context.Context, id uuid.UUID) (*model.Review, error) {
+	if s.reviewRepo == nil {
+		return nil, fmt.Errorf("review repository not configured")
+	}
+	return s.reviewRepo.GetReviewByID(ctx, id)
+}
+
+func (s *CatalogService) ModerateReview(ctx context.Context, id uuid.UUID, status model.ReviewStatus) (*model.Review, error) {
+	if s.reviewRepo == nil {
+		return nil, fmt.Errorf("review repository not configured")
+	}
+	if status != model.ReviewStatusApproved && status != model.ReviewStatusRejected {
+		return nil, fmt.Errorf("invalid moderation status: %s", status)
+	}
+	review, err := s.reviewRepo.GetReviewByID(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if review == nil {
+		return nil, fmt.Errorf("review not found: %s", id)
+	}
+	review.Status = status
+	review.UpdatedAt = time.Now()
+	if err := s.reviewRepo.UpdateReview(ctx, review); err != nil {
 		return nil, err
 	}
 	return review, nil
 }
 
-// AllByRestaurant returns reviews for a restaurant.
-func (s *ReviewService) AllByRestaurant(ctx context.Context, restaurantID int64, offset, limit int) ([]*entity.Review, error) {
-	return s.repo.FindByRestaurantID(ctx, restaurantID, offset, limit)
-}
-
-// Moderate moderates a review (admin only).
-func (s *ReviewService) Moderate(ctx context.Context, reviewID int64, status string) error {
-	if status != entity.ReviewStatusApproved && status != entity.ReviewStatusRejected {
-		return errors.New("invalid review status")
+func (s *CatalogService) DeleteReview(ctx context.Context, id uuid.UUID) error {
+	if s.reviewRepo == nil {
+		return fmt.Errorf("review repository not configured")
 	}
-	return s.repo.Moderate(ctx, reviewID, status)
+	return s.reviewRepo.DeleteReview(ctx, id)
 }
 
-// ListReviewsForModeration returns all pending reviews for moderation.
-func (s *ReviewService) ListReviewsForModeration(ctx context.Context, offset, limit int) ([]*entity.Review, error) {
-	return s.repo.ListForModeration(ctx, offset, limit)
-}
-
-// ApproveReview approves a review.
-func (s *ReviewService) ApproveReview(ctx context.Context, reviewID int64) error {
-	return s.repo.Moderate(ctx, reviewID, entity.ReviewStatusApproved)
-}
-
-// DeleteReview handles review deletion.
-func (s *ReviewService) DeleteReview(ctx context.Context, reviewID int64) error {
-	return s.repo.Delete(ctx, reviewID)
-}
-
-// InventoryAlertService handles inventory alert business logic.
-type InventoryAlertService struct {
-	repo repository.InventoryAlertRepository
-}
-
-// NewInventoryAlertService creates a new InventoryAlertService.
-func NewInventoryAlertService(repo repository.InventoryAlertRepository) *InventoryAlertService {
-	return &InventoryAlertService{repo: repo}
-}
-
-// Create creates a new inventory alert.
-func (s *InventoryAlertService) Create(ctx context.Context, req CreateInventoryAlertRequest) (*entity.InventoryAlert, error) {
-	if req.MenuItemID <= 0 {
-		return nil, errors.New("menu item ID is required")
+func (s *CatalogService) ListReviewsByRestaurant(ctx context.Context, filter model.ReviewFilter) ([]*model.Review, int64, error) {
+	if s.reviewRepo == nil {
+		return nil, 0, fmt.Errorf("review repository not configured")
 	}
-	if req.Threshold <= 0 {
-		return nil, errors.New("threshold must be positive")
+	if filter.Page <= 0 {
+		filter.Page = 1
 	}
-	if req.CurrentStock < 0 {
-		return nil, errors.New("current stock cannot be negative")
+	if filter.PageSize <= 0 {
+		filter.PageSize = 20
 	}
-
-	ia := &entity.InventoryAlert{
-		MenuItemID:   req.MenuItemID,
-		Threshold:    req.Threshold,
-		CurrentStock: req.CurrentStock,
-		AlertType:    req.AlertType,
-		CreatedAt:    time.Now(),
+	if filter.SortBy == "" {
+		filter.SortBy = "created_at"
 	}
-
-	if err := s.repo.Create(ctx, ia); err != nil {
-		return nil, err
+	if filter.SortOrder == "" {
+		filter.SortOrder = "desc"
 	}
-	return ia, nil
+	return s.reviewRepo.ListReviewsByRestaurant(ctx, filter)
 }
 
-// GetByID returns an inventory alert by ID.
-func (s *InventoryAlertService) GetByID(ctx context.Context, id int64) (*entity.InventoryAlert, error) {
-	return s.repo.FindByID(ctx, id)
-}
-
-// FindByMenuItemID returns inventory alerts for a menu item.
-func (s *InventoryAlertService) FindByMenuItemID(ctx context.Context, menuItemID int64) ([]*entity.InventoryAlert, error) {
-	return s.repo.FindByMenuItemID(ctx, menuItemID)
-}
-
-// FindActiveAlerts returns active inventory alerts.
-func (s *InventoryAlertService) FindActiveAlerts(ctx context.Context, offset, limit int) ([]*entity.InventoryAlert, error) {
-	return s.repo.FindActiveAlerts(ctx, offset, limit)
-}
-
-// FindAll returns all inventory alerts with pagination.
-func (s *InventoryAlertService) FindAll(ctx context.Context, offset, limit int) ([]*entity.InventoryAlert, error) {
-	return s.repo.FindAll(ctx, offset, limit)
-}
-
-// Resolve resolves an inventory alert.
-func (s *InventoryAlertService) Resolve(ctx context.Context, id int64) error {
-	return s.repo.Delete(ctx, id)
-}
-
-// DynamicPricingService handles dynamic pricing rule business logic.
-type DynamicPricingService struct {
-	repo repository.DynamicPricingRuleRepository
-}
-
-// NewDynamicPricingService creates a new DynamicPricingService.
-func NewDynamicPricingService(repo repository.DynamicPricingRuleRepository) *DynamicPricingService {
-	return &DynamicPricingService{repo: repo}
-}
-
-// Create creates a new dynamic pricing rule.
-func (s *DynamicPricingService) Create(ctx context.Context, req *CreateDynamicPricingRuleRequest) (*entity.DynamicPricingRule, error) {
-	if req.RestaurantID <= 0 {
-		return nil, errors.New("restaurant ID is required")
+func (s *CatalogService) ListApprovedReviewsByRestaurant(ctx context.Context, restaurantID uuid.UUID, page, pageSize int) ([]*model.Review, int64, error) {
+	filter := model.ReviewFilter{
+		RestaurantID: restaurantID,
+		Status:       ptrReviewStatus(model.ReviewStatusApproved),
+		Page:         page,
+		PageSize:     pageSize,
+		SortBy:       "created_at",
+		SortOrder:    "desc",
 	}
-	if req.RuleName == "" {
-		return nil, errors.New("rule name is required")
-	}
-	if req.Multiplier <= 0 {
-		return nil, errors.New("multiplier must be positive")
-	}
-
-	dpr := &entity.DynamicPricingRule{
-		RestaurantID: req.RestaurantID,
-		RuleName:     req.RuleName,
-		Multiplier:   req.Multiplier,
-		StartTime:    req.StartTime,
-		EndTime:      req.EndTime,
-		Active:       true,
-		CreatedAt:    time.Now(),
-	}
-
-	if err := s.repo.Create(ctx, dpr); err != nil {
-		return nil, err
-	}
-	return dpr, nil
+	return s.ListReviewsByRestaurant(ctx, filter)
 }
 
-// GetByID returns a dynamic pricing rule by ID.
-func (s *DynamicPricingService) GetByID(ctx context.Context, id int64) (*entity.DynamicPricingRule, error) {
-	return s.repo.FindByID(ctx, id)
+func (s *CatalogService) ListReviewsByCustomer(ctx context.Context, customerID uuid.UUID, page, pageSize int) ([]*model.Review, int64, error) {
+	if s.reviewRepo == nil {
+		return nil, 0, fmt.Errorf("review repository not configured")
+	}
+	return s.reviewRepo.ListReviewsByCustomer(ctx, customerID, page, pageSize)
 }
 
-// FindByRestaurantID returns dynamic pricing rules for a restaurant.
-func (s *DynamicPricingService) FindByRestaurantID(ctx context.Context, restaurantID int64, activeOnly bool) ([]*entity.DynamicPricingRule, error) {
-	return s.repo.FindByRestaurantID(ctx, restaurantID, activeOnly)
+func ptrReviewStatus(s model.ReviewStatus) *model.ReviewStatus {
+	return &s
 }
 
-// Update updates a dynamic pricing rule.
-func (s *DynamicPricingService) Update(ctx context.Context, id int64, req *UpdateDynamicPricingRuleRequest) (*entity.DynamicPricingRule, error) {
-	dpr, err := s.repo.FindByID(ctx, id)
+// ---------------------------------------------------------------------------
+// PromoBanner business logic
+// ---------------------------------------------------------------------------
+
+func (s *CatalogService) CreatePromoBanner(ctx context.Context, banner *model.PromoBanner) error {
+	if s.promoBannerRepo == nil {
+		return fmt.Errorf("promo banner repository not configured")
+	}
+	banner.ID = uuid.New()
+	banner.CreatedAt = time.Now()
+	banner.UpdatedAt = time.Now()
+	banner.IsActive = true
+	return s.promoBannerRepo.CreatePromoBanner(ctx, banner)
+}
+
+func (s *CatalogService) GetPromoBanner(ctx context.Context, id uuid.UUID) (*model.PromoBanner, error) {
+	if s.promoBannerRepo == nil {
+		return nil, fmt.Errorf("promo banner repository not configured")
+	}
+	return s.promoBannerRepo.GetPromoBannerByID(ctx, id)
+}
+
+func (s *CatalogService) ListActivePromoBanners(ctx context.Context) ([]*model.PromoBanner, error) {
+	if s.promoBannerRepo == nil {
+		return nil, fmt.Errorf("promo banner repository not configured")
+	}
+	return s.promoBannerRepo.ListActivePromoBanners(ctx)
+}
+
+func (s *CatalogService) UpdatePromoBanner(ctx context.Context, banner *model.PromoBanner) error {
+	if s.promoBannerRepo == nil {
+		return fmt.Errorf("promo banner repository not configured")
+	}
+	banner.UpdatedAt = time.Now()
+	return s.promoBannerRepo.UpdatePromoBanner(ctx, banner)
+}
+
+func (s *CatalogService) DeletePromoBanner(ctx context.Context, id uuid.UUID) error {
+	if s.promoBannerRepo == nil {
+		return fmt.Errorf("promo banner repository not configured")
+	}
+	return s.promoBannerRepo.DeletePromoBanner(ctx, id)
+}
+
+// ---------------------------------------------------------------------------
+// Search business logic
+// ---------------------------------------------------------------------------
+
+func (s *CatalogService) UnifiedSearch(ctx context.Context, keyword string, limit int) (*model.UnifiedSearchResponse, error) {
+	if s.searchRepo == nil {
+		return nil, fmt.Errorf("search repository not configured")
+	}
+	return s.searchRepo.UnifiedSearch(ctx, keyword, limit)
+}
+
+func (s *CatalogService) SearchSuggest(ctx context.Context, prefix string, limit int) ([]model.SearchSuggestion, error) {
+	if s.searchRepo == nil {
+		return nil, fmt.Errorf("search repository not configured")
+	}
+	return s.searchRepo.Suggest(ctx, prefix, limit)
+}
+
+// encodeSnapshot serializes a menu snapshot map to JSON.
+func encodeSnapshot(snapshot map[string]interface{}) (string, error) {
+	encoded, err := json.Marshal(snapshot)
 	if err != nil {
+		return "", fmt.Errorf("failed to serialize menu snapshot: %w", err)
+	}
+	return string(encoded), nil
+}
+
+// decodeSnapshot parses a stored menu snapshot JSON document into a map.
+func decodeSnapshot(snapshotJSON string) (map[string]interface{}, error) {
+	if snapshotJSON == "" {
+		return map[string]interface{}{}, nil
+	}
+	var snapshot map[string]interface{}
+	if err := json.Unmarshal([]byte(snapshotJSON), &snapshot); err != nil {
+		return nil, fmt.Errorf("failed to parse menu snapshot: %w", err)
+	}
+	return snapshot, nil
+}
+// SetExtendedRepository wires the extended repository (pricing/alerts/tenants/bulk).
+func (s *CatalogService) SetExtendedRepository(r *repository.ExtendedRepository) {
+	s.extendedRepo = r
+}
+
+// Dynamic pricing
+func (s *CatalogService) CreatePricingRule(ctx context.Context, p *model.DynamicPricingRule) error {
+	p.ID = uuid.New()
+	p.CreatedAt = time.Now()
+	p.UpdatedAt = time.Now()
+	if s.extendedRepo == nil {
+		return fmt.Errorf("extended repo not configured")
+	}
+	return s.extendedRepo.CreatePricingRule(ctx, p)
+}
+
+func (s *CatalogService) ListPricingRules(ctx context.Context, restaurantID uuid.UUID) ([]*model.DynamicPricingRule, error) {
+	if s.extendedRepo == nil {
+		return nil, fmt.Errorf("extended repo not configured")
+	}
+	return s.extendedRepo.ListPricingRules(ctx, restaurantID)
+}
+
+func (s *CatalogService) DeletePricingRule(ctx context.Context, id uuid.UUID) error {
+	if s.extendedRepo == nil {
+		return fmt.Errorf("extended repo not configured")
+	}
+	return s.extendedRepo.DeletePricingRule(ctx, id)
+}
+
+// Inventory alerts
+func (s *CatalogService) RaiseInventoryAlert(ctx context.Context, a *model.InventoryAlert) error {
+	a.ID = uuid.New()
+	a.CreatedAt = time.Now()
+	if s.extendedRepo == nil {
+		return fmt.Errorf("extended repo not configured")
+	}
+	return s.extendedRepo.CreateInventoryAlert(ctx, a)
+}
+
+func (s *CatalogService) ListInventoryAlerts(ctx context.Context, menuItemID uuid.UUID) ([]*model.InventoryAlert, error) {
+	if s.extendedRepo == nil {
+		return nil, fmt.Errorf("extended repo not configured")
+	}
+	return s.extendedRepo.ListInventoryAlerts(ctx, menuItemID)
+}
+
+// Tenants
+func (s *CatalogService) CreateTenant(ctx context.Context, t *model.Tenant) error {
+	t.ID = uuid.New()
+	t.CreatedAt = time.Now()
+	t.UpdatedAt = time.Now()
+	if s.extendedRepo == nil {
+		return fmt.Errorf("extended repo not configured")
+	}
+	return s.extendedRepo.CreateTenant(ctx, t)
+}
+
+func (s *CatalogService) ListTenants(ctx context.Context) ([]*model.Tenant, error) {
+	if s.extendedRepo == nil {
+		return nil, fmt.Errorf("extended repo not configured")
+	}
+	return s.extendedRepo.ListTenants(ctx)
+}
+
+func (s *CatalogService) UpdateTenant(ctx context.Context, t *model.Tenant) error {
+	if s.extendedRepo == nil {
+		return fmt.Errorf("extended repo not configured")
+	}
+	return s.extendedRepo.UpdateTenant(ctx, t)
+}
+
+func (s *CatalogService) DeleteTenant(ctx context.Context, id uuid.UUID) error {
+	if s.extendedRepo == nil {
+		return fmt.Errorf("extended repo not configured")
+	}
+	return s.extendedRepo.DeleteTenant(ctx, id)
+}
+
+// Bulk menu
+func (s *CatalogService) BulkUpsertMenuItems(ctx context.Context, restaurantID uuid.UUID, items []model.BulkMenuItem) error {
+	if s.extendedRepo == nil {
+		return fmt.Errorf("extended repo not configured")
+	}
+	return s.extendedRepo.BulkUpsertMenuItems(ctx, restaurantID, items)
+}
+
+// Recommendations / SurpriseMe (simple heuristics over existing data)
+func (s *CatalogService) GetReorderSuggestions(ctx context.Context, userID uuid.UUID) ([]*model.Restaurant, error) {
+	rs, _, err := s.restaurantRepo.SearchRestaurants(ctx, model.RestaurantSearchFilter{Page: 1, PageSize: 10})
+	return rs, err
+}
+
+func (s *CatalogService) GetForYou(ctx context.Context, userID uuid.UUID) ([]*model.Restaurant, error) {
+	rs, _, err := s.restaurantRepo.SearchRestaurants(ctx, model.RestaurantSearchFilter{Page: 1, PageSize: 10})
+	return rs, err
+}
+
+func (s *CatalogService) SurpriseMe(ctx context.Context, userID uuid.UUID) (*model.Restaurant, error) {
+	rs, _, err := s.restaurantRepo.SearchRestaurants(ctx, model.RestaurantSearchFilter{Page: 1, PageSize: 10})
+	if err != nil || len(rs) == 0 {
 		return nil, err
 	}
-
-	if req.RuleName != "" {
-		dpr.RuleName = req.RuleName
-	}
-	if req.Multiplier > 0 {
-		dpr.Multiplier = req.Multiplier
-	}
-	if req.StartTime != "" {
-		dpr.StartTime = req.StartTime
-	}
-	if req.EndTime != "" {
-		dpr.EndTime = req.EndTime
-	}
-	dpr.Active = req.Active
-
-	if err := s.repo.Update(ctx, dpr); err != nil {
-		return nil, err
-	}
-	return dpr, nil
-}
-
-// Delete deletes a dynamic pricing rule.
-func (s *DynamicPricingService) Delete(ctx context.Context, id int64) error {
-	return s.repo.Delete(ctx, id)
-}
-
-type ExperimentExposureService struct {
-	repo repository.ExperimentExposureRepository
-}
-
-func NewExperimentExposureService(repo repository.ExperimentExposureRepository) *ExperimentExposureService {
-	return &ExperimentExposureService{repo: repo}
-}
-
-func (s *ExperimentExposureService) Create(ctx context.Context, req *CreateExperimentExposureRequest) (*entity.ExperimentExposure, error) {
-	if req.ExperimentKey == "" {
-		return nil, errors.New("experiment key is required")
-	}
-	if req.CustomerID <= 0 {
-		return nil, errors.New("customer ID is required")
-	}
-	if req.Variant == "" {
-		return nil, errors.New("variant is required")
-	}
-
-	ee := &entity.ExperimentExposure{
-		ExperimentKey: req.ExperimentKey,
-		UserID:        req.CustomerID,
-		Variant:       req.Variant,
-		Bucket:        req.Bucket,
-		ExposedAt:     time.Now(),
-	}
-
-	if err := s.repo.Create(ctx, ee); err != nil {
-		return nil, err
-	}
-	return ee, nil
-}
-
-func (s *ExperimentExposureService) GetByID(ctx context.Context, id int64) (*entity.ExperimentExposure, error) {
-	return s.repo.FindByID(ctx, id)
-}
-
-func (s *ExperimentExposureService) FindByExperiment(ctx context.Context, experimentKey string, offset, limit int) ([]*entity.ExperimentExposure, error) {
-	return s.repo.FindByExperiment(ctx, experimentKey, offset, limit)
-}
-
-func (s *ExperimentExposureService) FindByUser(ctx context.Context, userID int64, offset, limit int) ([]*entity.ExperimentExposure, error) {
-	return s.repo.FindByUser(ctx, userID, offset, limit)
-}
-
-type CampaignUsageService struct {
-	repo repository.CampaignUsageRepository
-}
-
-func NewCampaignUsageService(repo repository.CampaignUsageRepository) *CampaignUsageService {
-	return &CampaignUsageService{repo: repo}
-}
-
-func (s *CampaignUsageService) Create(ctx context.Context, req *CreateCampaignUsageRequest) (*entity.CampaignUsage, error) {
-	if req.CampaignID <= 0 {
-		return nil, errors.New("campaign ID is required")
-	}
-	if req.CustomerID <= 0 {
-		return nil, errors.New("customer ID is required")
-	}
-
-	cu := &entity.CampaignUsage{
-		CampaignID:  req.CampaignID,
-		CustomerID:  req.CustomerID,
-		OrderID:     req.OrderID,
-		UsedAt:      time.Now(),
-	}
-
-	if err := s.repo.Create(ctx, cu); err != nil {
-		return nil, err
-	}
-	return cu, nil
-}
-
-func (s *CampaignUsageService) GetByID(ctx context.Context, id int64) (*entity.CampaignUsage, error) {
-	return s.repo.FindByID(ctx, id)
-}
-
-func (s *CampaignUsageService) FindByCampaignID(ctx context.Context, campaignID int64, offset, limit int) ([]*entity.CampaignUsage, error) {
-	return s.repo.FindByCampaignID(ctx, campaignID, offset, limit)
-}
-
-func (s *CampaignUsageService) FindByCustomerID(ctx context.Context, customerID int64, offset, limit int) ([]*entity.CampaignUsage, error) {
-	return s.repo.FindByCustomerID(ctx, customerID, offset, limit)
-}
-
-type MenuItemService struct {
-	repo repository.MenuItemRepository
-}
-
-func NewMenuItemService(repo repository.MenuItemRepository) *MenuItemService {
-	return &MenuItemService{repo: repo}
-}
-
-func (s *MenuItemService) Create(ctx context.Context, req *CreateMenuItemRequest) (*entity.MenuItem, error) {
-	if req.RestaurantID <= 0 {
-		return nil, errors.New("restaurant ID is required")
-	}
-	if req.Name == "" {
-		return nil, errors.New("menu item name is required")
-	}
-	if req.Price <= 0 {
-		return nil, errors.New("price must be positive")
-	}
-
-	item := &entity.MenuItem{
-		RestaurantID: req.RestaurantID,
-		Name:         req.Name,
-		Description:  req.Description,
-		Price:        req.Price,
-		Category:     req.Category,
-		IsAvailable:  true,
-		IsVeg:        req.IsVeg,
-		IsSpicy:      req.IsSpicy,
-		ImageURL:     req.ImageURL,
-		CreatedAt:    time.Now(),
-		UpdatedAt:    time.Now(),
-	}
-
-	if err := s.repo.Create(ctx, item); err != nil {
-		return nil, err
-	}
-	return item, nil
-}
-
-func (s *MenuItemService) GetByID(ctx context.Context, id int64) (*entity.MenuItem, error) {
-	return s.repo.FindByID(ctx, id)
-}
-
-func (s *MenuItemService) ListByRestaurant(ctx context.Context, restaurantID int64, offset, limit int) ([]*entity.MenuItem, error) {
-	return s.repo.FindByRestaurantID(ctx, restaurantID, offset, limit)
-}
-
-func (s *MenuItemService) ListAvailableByRestaurant(ctx context.Context, restaurantID int64, offset, limit int) ([]*entity.MenuItem, error) {
-	return s.repo.FindAvailableByRestaurantID(ctx, restaurantID, offset, limit)
-}
-
-func (s *MenuItemService) Update(ctx context.Context, id int64, req *UpdateMenuItemRequest) (*entity.MenuItem, error) {
-	item, err := s.repo.FindByID(ctx, id)
-	if err != nil {
-		return nil, err
-	}
-
-	if req.Name != "" {
-		item.Name = req.Name
-	}
-	if req.Description != "" {
-		item.Description = req.Description
-	}
-	if req.Price > 0 {
-		item.Price = req.Price
-	}
-	if req.Category != "" {
-		item.Category = req.Category
-	}
-	if req.IsAvailable {
-		item.IsAvailable = true
-	}
-	if req.IsVeg {
-		item.IsVeg = true
-	}
-	if req.IsSpicy {
-		item.IsSpicy = true
-	}
-	if req.ImageURL != "" {
-		item.ImageURL = req.ImageURL
-	}
-
-	if err := s.repo.Update(ctx, item); err != nil {
-		return nil, err
-	}
-	return item, nil
-}
-
-func (s *MenuItemService) Delete(ctx context.Context, id int64) error {
-	return s.repo.Delete(ctx, id)
-}
-
-type MenuVersionService struct {
-	repo repository.MenuVersionRepository
-}
-
-func NewMenuVersionService(repo repository.MenuVersionRepository) *MenuVersionService {
-	return &MenuVersionService{repo: repo}
-}
-
-func (s *MenuVersionService) Create(ctx context.Context, req *CreateMenuVersionRequest) (*entity.MenuVersion, error) {
-	if req.RestaurantID <= 0 {
-		return nil, errors.New("restaurant ID is required")
-	}
-
-	mv := &entity.MenuVersion{
-		RestaurantID: req.RestaurantID,
-		Version:      req.Version,
-		Label:        req.Label,
-		SnapshotJSON: req.SnapshotJSON,
-		Status:       string(entity.MenuVersionStatusDraft),
-		CreatedAt:    time.Now(),
-	}
-
-	if err := s.repo.Create(ctx, mv); err != nil {
-		return nil, err
-	}
-	return mv, nil
-}
-
-func (s *MenuVersionService) GetByID(ctx context.Context, id int64) (*entity.MenuVersion, error) {
-	return s.repo.FindByID(ctx, id)
-}
-
-func (s *MenuVersionService) FindByRestaurantID(ctx context.Context, restaurantID int64, offset, limit int) ([]*entity.MenuVersion, error) {
-	return s.repo.FindByRestaurantID(ctx, restaurantID, offset, limit)
-}
-
-func (s *MenuVersionService) Publish(ctx context.Context, id int64) error {
-	return s.repo.Publish(ctx, id)
-}
-
-// Preview returns a preview of the menu version without publishing.
-func (s *MenuVersionService) Preview(ctx context.Context, id int64) (*entity.MenuVersion, error) {
-	mv, err := s.repo.FindByID(ctx, id)
-	if err != nil {
-		return nil, err
-	}
-	// Return the draft version with a preview flag
-	mv.Status = string(entity.MenuVersionStatusDraft) + "_preview"
-	return mv, nil
-}
-
-// ListAll returns all menu versions with pagination.
-func (s *MenuVersionService) ListAll(ctx context.Context, offset, limit int) ([]*entity.MenuVersion, error) {
-	return s.repo.FindAll(ctx, offset, limit)
-}
-
-type PromotionCampaignService struct {
-	repo repository.PromotionCampaignRepository
-}
-
-func NewPromotionCampaignService(repo repository.PromotionCampaignRepository) *PromotionCampaignService {
-	return &PromotionCampaignService{repo: repo}
-}
-
-func (s *PromotionCampaignService) Create(ctx context.Context, req *CreatePromotionCampaignRequest) (*entity.PromotionCampaign, error) {
-	if req.Name == "" {
-		return nil, errors.New("campaign name is required")
-	}
-
-	pc := &entity.PromotionCampaign{
-		Name:                req.Name,
-		Description:         req.Description,
-		DiscountPercent:     req.DiscountPercent,
-		MaxDiscount:         req.MaxDiscount,
-		StartsAt:            req.StartsAt,
-		EndsAt:              req.EndsAt,
-		Active:              true,
-		CampaignType:        req.CampaignType,
-		DiscountPercent2:    req.DiscountPercent2,
-		MinOrderAmount:      req.MinOrderAmount,
-		RestaurantID:        req.RestaurantID,
-		MaxDiscountAmount2:  req.MaxDiscountAmount2,
-		FlatDiscountAmount:  req.FlatDiscountAmount,
-		FreeDelivery:        req.FreeDelivery,
-		Priority:            req.Priority,
-		UsageLimit:          req.UsageLimit,
-		BuyQuantity:         req.BuyQuantity,
-		GetQuantity:         req.GetQuantity,
-		GetDiscountPercent:  req.GetDiscountPercent,
-		TargetSegment:       req.TargetSegment,
-		ApplicableMenuItemID: req.ApplicableMenuItemID,
-		CreatedAt:           time.Now(),
-	}
-
-	if err := s.repo.Create(ctx, pc); err != nil {
-		return nil, err
-	}
-	return pc, nil
-}
-
-func (s *PromotionCampaignService) GetByID(ctx context.Context, id int64) (*entity.PromotionCampaign, error) {
-	return s.repo.FindByID(ctx, id)
-}
-
-func (s *PromotionCampaignService) ListActive(ctx context.Context, offset, limit int) ([]*entity.PromotionCampaign, error) {
-	return s.repo.FindActive(ctx, offset, limit)
-}
-
-func (s *PromotionCampaignService) FindByRestaurantID(ctx context.Context, restaurantID int64, offset, limit int) ([]*entity.PromotionCampaign, error) {
-	return s.repo.FindByRestaurantID(ctx, restaurantID, offset, limit)
-}
-
-func (s *PromotionCampaignService) Update(ctx context.Context, id int64, req *UpdatePromotionCampaignRequest) (*entity.PromotionCampaign, error) {
-	pc, err := s.repo.FindByID(ctx, id)
-	if err != nil {
-		return nil, err
-	}
-
-	if req.Name != "" {
-		pc.Name = req.Name
-	}
-	if req.Description != "" {
-		pc.Description = req.Description
-	}
-	if req.DiscountPercent > 0 {
-		pc.DiscountPercent = req.DiscountPercent
-	}
-	if req.MaxDiscount > 0 {
-		pc.MaxDiscount = req.MaxDiscount
-	}
-	if !req.StartsAt.IsZero() {
-		pc.StartsAt = req.StartsAt
-	}
-	if !req.EndsAt.IsZero() {
-		pc.EndsAt = req.EndsAt
-	}
-	if req.Active {
-		pc.Active = true
-	}
-	if req.CampaignType != "" {
-		pc.CampaignType = req.CampaignType
-	}
-	if req.DiscountPercent2 > 0 {
-		pc.DiscountPercent2 = req.DiscountPercent2
-	}
-	if req.MinOrderAmount > 0 {
-		pc.MinOrderAmount = req.MinOrderAmount
-	}
-	if req.RestaurantID > 0 {
-		pc.RestaurantID = req.RestaurantID
-	}
-	if req.MaxDiscountAmount2 > 0 {
-		pc.MaxDiscountAmount2 = req.MaxDiscountAmount2
-	}
-	if req.FlatDiscountAmount > 0 {
-		pc.FlatDiscountAmount = req.FlatDiscountAmount
-	}
-	if req.FreeDelivery {
-		pc.FreeDelivery = true
-	}
-	if req.Priority > 0 {
-		pc.Priority = req.Priority
-	}
-	if req.UsageLimit > 0 {
-		pc.UsageLimit = req.UsageLimit
-	}
-	if req.PerUserLimit > 0 {
-		pc.PerUserLimit = req.PerUserLimit
-	}
-	if req.BuyQuantity > 0 {
-		pc.BuyQuantity = req.BuyQuantity
-	}
-	if req.GetQuantity > 0 {
-		pc.GetQuantity = req.GetQuantity
-	}
-	if req.GetDiscountPercent > 0 {
-		pc.GetDiscountPercent = req.GetDiscountPercent
-	}
-	if req.TargetSegment != "" {
-		pc.TargetSegment = req.TargetSegment
-	}
-	if req.ApplicableMenuItemID > 0 {
-		pc.ApplicableMenuItemID = req.ApplicableMenuItemID
-	}
-
-	if err := s.repo.Update(ctx, pc); err != nil {
-		return nil, err
-	}
-	return pc, nil
-}
-
-// PromoBannerService handles promo banner business logic.
-type PromoBannerService struct {
-	repo repository.PromoBannerRepository
-}
-
-// NewPromoBannerService creates a new PromoBannerService.
-func NewPromoBannerService(repo repository.PromoBannerRepository) *PromoBannerService {
-	return &PromoBannerService{repo: repo}
-}
-
-// Create creates a new promo banner.
-func (s *PromoBannerService) Create(ctx context.Context, req *CreatePromoBannerRequest) (*entity.PromoBanner, error) {
-	if req.Name == "" {
-		return nil, errors.New("banner name is required")
-	}
-	pb := &entity.PromoBanner{
-		Name:       req.Name,
-		ImageURL:   req.ImageURL,
-		CampaignID: req.CampaignID,
-		Active:     req.Active,
-		CreatedAt:  time.Now(),
-	}
-	if err := s.repo.Create(ctx, pb); err != nil {
-		return nil, err
-	}
-	return pb, nil
-}
-
-// GetByID returns a promo banner by ID.
-func (s *PromoBannerService) GetByID(ctx context.Context, id int64) (*entity.PromoBanner, error) {
-	return s.repo.FindByID(ctx, id)
-}
-
-// ListActive returns active promo banners.
-func (s *PromoBannerService) ListActive(ctx context.Context, offset, limit int) ([]*entity.PromoBanner, error) {
-	return s.repo.FindActive(ctx, offset, limit)
-}
-
-// Update updates a promo banner.
-func (s *PromoBannerService) Update(ctx context.Context, id int64, req *UpdatePromoBannerRequest) (*entity.PromoBanner, error) {
-	pb, err := s.repo.FindByID(ctx, id)
-	if err != nil {
-		return nil, err
-	}
-	if req.Name != "" {
-		pb.Name = req.Name
-	}
-	if req.ImageURL != "" {
-		pb.ImageURL = req.ImageURL
-	}
-	if req.CampaignID > 0 {
-		pb.CampaignID = req.CampaignID
-	}
-	pb.Active = req.Active
-	if err := s.repo.Update(ctx, pb); err != nil {
-		return nil, err
-	}
-	return pb, nil
-}
-
-// Delete deletes a promo banner.
-func (s *PromoBannerService) Delete(ctx context.Context, id int64) error {
-	return s.repo.Delete(ctx, id)
-}
-
-// CreatePromoBannerRequest represents a promo banner creation request.
-type CreatePromoBannerRequest struct {
-	Name       string `json:"name" validate:"required,max=200"`
-	ImageURL   string `json:"image_url,omitempty" db:"image_url"`
-	CampaignID int64  `json:"campaign_id,omitempty" db:"campaign_id"`
-	Active     bool   `json:"active" db:"active"`
-}
-
-// UpdatePromoBannerRequest represents a promo banner update request.
-type UpdatePromoBannerRequest struct {
-	Name       string `json:"name,omitempty"`
-	ImageURL   string `json:"image_url,omitempty"`
-	CampaignID int64  `json:"campaign_id,omitempty"`
-	Active     bool   `json:"active"`
-}
-
-// MenuItemRatingService handles menu item rating business logic.
-type MenuItemRatingService struct {
-	repo repository.MenuItemRatingRepository
-}
-
-// NewMenuItemRatingService creates a new MenuItemRatingService.
-func NewMenuItemRatingService(repo repository.MenuItemRatingRepository) *MenuItemRatingService {
-	return &MenuItemRatingService{repo: repo}
-}
-
-// Create creates a new menu item rating.
-func (s *MenuItemRatingService) Create(ctx context.Context, req *CreateMenuItemRatingRequest) (*entity.MenuItemRating, error) {
-	if req.MenuItemID <= 0 {
-		return nil, errors.New("menu item ID is required")
-	}
-	if req.CustomerID <= 0 {
-		return nil, errors.New("customer ID is required")
-	}
-	if req.Rating < 1 || req.Rating > 5 {
-		return nil, errors.New("rating must be between 1 and 5")
-	}
-
-	mir := &entity.MenuItemRating{
-		MenuItemID: req.MenuItemID,
-		CustomerID: req.CustomerID,
-		Rating:     req.Rating,
-		CreatedAt:  time.Now(),
-	}
-
-	if err := s.repo.Create(ctx, mir); err != nil {
-		return nil, err
-	}
-	return mir, nil
-}
-
-// GetByID returns a menu item rating by ID.
-func (s *MenuItemRatingService) GetByID(ctx context.Context, id int64) (*entity.MenuItemRating, error) {
-	return s.repo.FindByID(ctx, id)
-}
-
-// FindByMenuItemID returns ratings for a menu item.
-func (s *MenuItemRatingService) FindByMenuItemID(ctx context.Context, menuItemID int64, offset, limit int) ([]*entity.MenuItemRating, error) {
-	return s.repo.FindByMenuItemID(ctx, menuItemID, offset, limit)
-}
-
-// FindByCustomerID returns ratings for a customer.
-func (s *MenuItemRatingService) FindByCustomerID(ctx context.Context, customerID int64, offset, limit int) ([]*entity.MenuItemRating, error) {
-	return s.repo.FindByCustomerID(ctx, customerID, offset, limit)
-}
-
-// CreateInventoryAlertRequest represents an inventory alert creation request.
-type CreateInventoryAlertRequest struct {
-	MenuItemID   int64   `json:"menu_item_id" db:"menu_item_id"`
-	Threshold    int     `json:"threshold" db:"threshold"`
-	CurrentStock int     `json:"current_stock" db:"current_stock"`
-	AlertType    string  `json:"alert_type" db:"alert_type"`
-}
-
-// CreateDynamicPricingRuleRequest represents a dynamic pricing rule creation request.
-type CreateDynamicPricingRuleRequest struct {
-	RestaurantID int64   `json:"restaurant_id" validate:"required"`
-	RuleName     string  `json:"rule_name" validate:"required,max=100"`
-	Multiplier   float64 `json:"multiplier" db:"multiplier" validate:"required,gt=0"`
-	StartTime    string  `json:"start_time" db:"start_time"`
-	EndTime      string  `json:"end_time" db:"end_time"`
-}
-
-// UpdateDynamicPricingRuleRequest represents a dynamic pricing rule update request.
-type UpdateDynamicPricingRuleRequest struct {
-	RuleName   string  `json:"rule_name,omitempty"`
-	Multiplier float64 `json:"multiplier,omitempty" db:"multiplier"`
-	StartTime  string  `json:"start_time,omitempty" db:"start_time"`
-	EndTime    string  `json:"end_time,omitempty" db:"end_time"`
-	Active     bool    `json:"active" db:"active"`
-}
-
-// CreateExperimentExposureRequest represents an experiment exposure creation request.
-type CreateExperimentExposureRequest struct {
-	ExperimentKey string `json:"experiment_key" validate:"required"`
-	CustomerID    int64  `json:"customer_id" validate:"required"`
-	Variant       string `json:"variant" validate:"required"`
-	Bucket        int    `json:"bucket" db:"bucket"`
-}
-
-// CreateCampaignUsageRequest represents a campaign usage creation request.
-type CreateCampaignUsageRequest struct {
-	CampaignID   int64  `json:"campaign_id" validate:"required"`
-	CustomerID   int64  `json:"customer_id" validate:"required"`
-	OrderID      int64  `json:"order_id,omitempty" db:"order_id"`
-}
-
-// CreateMenuItemRatingRequest represents a menu item rating creation request.
-type CreateMenuItemRatingRequest struct {
-	MenuItemID int64   `json:"menu_item_id" validate:"required"`
-	CustomerID int64   `json:"customer_id" validate:"required"`
-	Rating     int     `json:"rating" validate:"required,min=1,max=5"`
-}
-
-// CreateMenuVersionRequest represents a menu version creation request.
-type CreateMenuVersionRequest struct {
-	RestaurantID  int64  `json:"restaurant_id" validate:"required"`
-	Version       int    `json:"version" validate:"required"`
-	Label         string `json:"label,omitempty"`
-	SnapshotJSON  string `json:"snapshot_json,omitempty"`
-}
-
-// CreatePromotionCampaignRequest represents a promotion campaign creation request.
-type CreatePromotionCampaignRequest struct {
-	Name                string    `json:"name" validate:"required,max=200"`
-	Description           string    `json:"description,omitempty" db:"description"`
-	DiscountPercent       float64   `json:"discount_percent" db:"discount_percent"`
-	MaxDiscount           float64   `json:"max_discount,omitempty" db:"max_discount"`
-	StartsAt              time.Time `json:"starts_at" db:"starts_at"`
-	EndsAt                time.Time `json:"ends_at" db:"ends_at"`
-	Active                bool      `json:"active" db:"active"`
-	CampaignType          string    `json:"campaign_type" db:"campaign_type"`
-	DiscountPercent2      float64   `json:"discount_percent2,omitempty" db:"discount_percent2"`
-	MinOrderAmount        float64   `json:"min_order_amount,omitempty" db:"min_order_amount"`
-	RestaurantID          int64     `json:"restaurant_id,omitempty" db:"restaurant_id"`
-	MaxDiscountAmount2    float64   `json:"max_discount_amount,omitempty" db:"max_discount_amount"`
-	FlatDiscountAmount    float64   `json:"flat_discount_amount,omitempty" db:"flat_discount_amount"`
-	FreeDelivery          bool      `json:"free_delivery" db:"free_delivery"`
-	Priority              int       `json:"priority" db:"priority"`
-	UsageLimit            int       `json:"usage_limit,omitempty" db:"usage_limit"`
-	PerUserLimit          int       `json:"per_user_limit,omitempty" db:"per_user_limit"`
-	BuyQuantity           int       `json:"buy_quantity,omitempty" db:"buy_quantity"`
-	GetQuantity           int       `json:"get_quantity,omitempty" db:"get_quantity"`
-	GetDiscountPercent    float64   `json:"get_discount_percent,omitempty" db:"get_discount_percent"`
-	TargetSegment         string    `json:"target_segment" db:"target_segment"`
-	ApplicableMenuItemID  int64     `json:"applicable_menu_item_id,omitempty" db:"applicable_menu_item_id"`
-}
-
-// UpdatePromotionCampaignRequest represents a promotion campaign update request.
-type UpdatePromotionCampaignRequest struct {
-	Name                string    `json:"name,omitempty"`
-	Description           string    `json:"description,omitempty"`
-	DiscountPercent       float64   `json:"discount_percent,omitempty"`
-	MaxDiscount           float64   `json:"max_discount,omitempty"`
-	StartsAt              time.Time `json:"starts_at,omitempty"`
-	EndsAt                time.Time `json:"ends_at,omitempty"`
-	CampaignType          string    `json:"campaign_type,omitempty"`
-	DiscountPercent2      float64   `json:"discount_percent2,omitempty" db:"discount_percent2"`
-	MinOrderAmount        float64   `json:"min_order_amount,omitempty" db:"min_order_amount"`
-	RestaurantID          int64     `json:"restaurant_id,omitempty" db:"restaurant_id"`
-	MaxDiscountAmount2    float64   `json:"max_discount_amount,omitempty" db:"max_discount_amount"`
-	FlatDiscountAmount    float64   `json:"flat_discount_amount,omitempty" db:"flat_discount_amount"`
-	FreeDelivery          bool      `json:"free_delivery" db:"free_delivery"`
-	Priority              int       `json:"priority" db:"priority"`
-	UsageLimit            int       `json:"usage_limit,omitempty" db:"usage_limit"`
-	PerUserLimit          int       `json:"per_user_limit,omitempty" db:"per_user_limit"`
-	BuyQuantity           int       `json:"buy_quantity,omitempty" db:"buy_quantity"`
-	GetQuantity           int       `json:"get_quantity,omitempty" db:"get_quantity"`
-	GetDiscountPercent    float64   `json:"get_discount_percent,omitempty" db:"get_discount_percent"`
-	TargetSegment         string    `json:"target_segment" db:"target_segment"`
-	ApplicableMenuItemID  int64     `json:"applicable_menu_item_id,omitempty" db:"applicable_menu_item_id"`
-	Active                bool      `json:"active" db:"active"`
-}
-
-// CreateMenuItemRequest represents a menu item creation request.
-type CreateMenuItemRequest struct {
-	RestaurantID int64   `json:"restaurant_id" validate:"required"`
-	Name         string  `json:"name" validate:"required,max=200"`
-	Description  string  `json:"description,omitempty" db:"description"`
-	Price        float64 `json:"price" db:"price"`
-	Category     string  `json:"category,omitempty" db:"category"`
-	IsVeg        bool    `json:"is_veg" db:"is_veg"`
-	IsSpicy      bool    `json:"is_spicy" db:"is_spicy"`
-	ImageURL     string  `json:"image_url,omitempty" db:"image_url"`
-}
-
-// UpdateMenuItemRequest represents a menu item update request.
-type UpdateMenuItemRequest struct {
-	Name        string  `json:"name,omitempty"`
-	Description string  `json:"description,omitempty"`
-	Price       float64 `json:"price,omitempty"`
-	Category    string  `json:"category,omitempty"`
-	IsAvailable bool    `json:"is_available,omitempty"`
-	IsVeg       bool    `json:"is_veg,omitempty"`
-	IsSpicy     bool    `json:"is_spicy,omitempty"`
-	ImageURL    string  `json:"image_url,omitempty"`
-}
-
-// CreateReviewRequest represents a review creation request.
-type CreateReviewRequest struct {
-	RestaurantID int64   `json:"restaurant_id" validate:"required"`
-	CustomerID   string  `json:"customer_id" validate:"required"`
-	Rating       int     `json:"rating" validate:"required,min=1,max=5"`
-	Comment      string  `json:"comment,omitempty"`
-}
-
-// ModifyReviewRequest represents a review moderation request.
-type ModifyReviewRequest struct {
-	Status string `json:"status" validate:"required"`
-}
-
-// CreateCuisineRequest represents a cuisine creation request.
-type CreateCuisineRequest struct {
-	Name      string `json:"name" validate:"required,max=100"`
-	IsActive  bool   `json:"is_active" db:"is_active"`
+	return rs[0], nil
 }

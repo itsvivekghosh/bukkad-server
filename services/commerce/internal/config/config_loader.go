@@ -3,7 +3,7 @@ package config
 import (
 	"time"
 
-	"com.bhukkad/platform-lib/config"
+	"github.com/bhukkad/platform/config"
 )
 
 // CommerceConfig holds the main commerce service configuration.
@@ -36,7 +36,7 @@ func NewCommerceConfig() *CommerceConfig {
 // Load loads commerce config from YAML file (optional) and env vars.
 func Load(filePath string) (*CommerceConfig, error) {
 	cfg := NewCommerceConfig()
-	if err := config.Load(filePath, cfg); err != nil {
+	if err := config.LoadInto(filePath, cfg); err != nil {
 		return nil, err
 	}
 	return cfg, nil

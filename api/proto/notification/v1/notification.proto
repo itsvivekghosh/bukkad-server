@@ -1,0 +1,219 @@
+syntax = "proto3";
+
+package bhukkad.notification.v1;
+
+option go_package = "github.com/bhukkad/api/gen/go/notification/v1;notificationv1";
+
+import "google/protobuf/timestamp.proto";
+import "google/protobuf/empty.proto";
+import "common/v1/common.proto";
+import "common/v1/pagination.proto";
+
+service NotificationService {
+  // Notifications
+  rpc SendNotification(SendNotificationRequest) returns (Notification);
+  rpc GetNotification(GetNotificationRequest) returns (Notification);
+  rpc ListNotifications(ListNotificationsRequest) returns (ListNotificationsResponse);
+  rpc MarkAsRead(MarkAsReadRequest) returns (google.protobuf.Empty);
+  rpc MarkAllAsRead(MarkAllAsReadRequest) returns (google.protobuf.Empty);
+
+  // Email templates
+  rpc CreateEmailTemplate(CreateEmailTemplateRequest) returns (EmailTemplate);
+  rpc GetEmailTemplate(GetEmailTemplateRequest) returns (EmailTemplate);
+  rpc UpdateEmailTemplate(UpdateEmailTemplateRequest) returns (EmailTemplate);
+  rpc DeleteEmailTemplate(DeleteEmailTemplateRequest) returns (google.protobuf.Empty);
+  rpc ListEmailTemplates(ListEmailTemplatesRequest) returns (ListEmailTemplatesResponse);
+
+  // Push notifications
+  rpc SendPushNotification(SendPushNotificationRequest) returns (PushNotification);
+  rpc RegisterDevice(RegisterDeviceRequest) returns (Device);
+  rpc UnregisterDevice(UnregisterDeviceRequest) returns (google.protobuf.Empty);
+  rpc ListDevices(ListDevicesRequest) returns (ListDevicesResponse);
+
+  // Preferences
+  rpc GetPreferences(GetPreferencesRequest) returns (NotificationPreferences);
+  rpc UpdatePreferences(UpdatePreferencesRequest) returns (NotificationPreferences);
+}
+
+// Notification
+message Notification {
+  string id = 1;
+  string tenant_id = 2;
+  string user_id = 3;
+  string type = 4; // EMAIL, PUSH, IN_APP, SMS
+  string title = 5;
+  string body = 6;
+  map<string, string> data = 7;
+  bool read = 8;
+  google.protobuf.Timestamp sent_at = 9;
+  google.protobuf.Timestamp read_at = 10;
+  google.protobuf.Timestamp created_at = 11;
+}
+
+message SendNotificationRequest {
+  string tenant_id = 1;
+  string user_id = 2;
+  string type = 3;
+  string title = 4;
+  string body = 5;
+  map<string, string> data = 6;
+  string template_id = 7;
+  map<string, string> template_data = 8;
+}
+
+message GetNotificationRequest {
+  string id = 1;
+}
+
+message ListNotificationsRequest {
+  bhukkad.common.v1.OffsetPaginationRequest pagination = 1;
+  string user_id = 2;
+  bool unread_only = 3;
+  string type = 4;
+}
+
+message ListNotificationsResponse {
+  repeated Notification notifications = 1;
+  bhukkad.common.v1.OffsetPaginationResponse pagination = 2;
+}
+
+message MarkAsReadRequest {
+  string id = 1;
+}
+
+message MarkAllAsReadRequest {
+  string user_id = 1;
+}
+
+// EmailTemplate
+message EmailTemplate {
+  string id = 1;
+  string tenant_id = 2;
+  string name = 3;
+  string subject = 4;
+  string html_content = 5;
+  string text_content = 6;
+  map<string, string> variables = 7; // variable_name -> description
+  google.protobuf.Timestamp created_at = 8;
+  google.protobuf.Timestamp updated_at = 9;
+}
+
+message CreateEmailTemplateRequest {
+  string tenant_id = 1;
+  string name = 2;
+  string subject = 3;
+  string html_content = 4;
+  string text_content = 5;
+  map<string, string> variables = 6;
+}
+
+message GetEmailTemplateRequest {
+  string id = 1;
+}
+
+message UpdateEmailTemplateRequest {
+  string id = 1;
+  string name = 2;
+  string subject = 3;
+  string html_content = 4;
+  string text_content = 5;
+  map<string, string> variables = 6;
+}
+
+message DeleteEmailTemplateRequest {
+  string id = 1;
+}
+
+message ListEmailTemplatesRequest {
+  bhukkad.common.v1.OffsetPaginationRequest pagination = 1;
+  string tenant_id = 2;
+  string query = 3;
+}
+
+message ListEmailTemplatesResponse {
+  repeated EmailTemplate templates = 1;
+  bhukkad.common.v1.OffsetPaginationResponse pagination = 2;
+}
+
+// PushNotification
+message PushNotification {
+  string id = 1;
+  string tenant_id = 2;
+  string user_id = 3;
+  string title = 4;
+  string body = 5;
+  map<string, string> data = 6;
+  string device_token = 7;
+  google.protobuf.Timestamp sent_at = 8;
+  google.protobuf.Timestamp created_at = 9;
+}
+
+message SendPushNotificationRequest {
+  string tenant_id = 1;
+  string user_id = 2;
+  string title = 3;
+  string body = 4;
+  map<string, string> data = 5;
+  repeated string device_tokens = 6;
+}
+
+// Device
+message Device {
+  string id = 1;
+  string user_id = 2;
+  string platform = 3; // iOS, Android, Web
+  string device_token = 4;
+  string app_version = 5;
+  google.protobuf.Timestamp registered_at = 6;
+  google.protobuf.Timestamp last_active_at = 7;
+}
+
+message RegisterDeviceRequest {
+  string user_id = 1;
+  string platform = 2;
+  string device_token = 3;
+  string app_version = 4;
+}
+
+message UnregisterDeviceRequest {
+  string device_token = 1;
+}
+
+message ListDevicesRequest {
+  bhukkad.common.v1.OffsetPaginationRequest pagination = 1;
+  string user_id = 2;
+}
+
+message ListDevicesResponse {
+  repeated Device devices = 1;
+  bhukkad.common.v1.OffsetPaginationResponse pagination = 2;
+}
+
+// Preferences
+message NotificationPreferences {
+  string user_id = 1;
+  map<string, ChannelPreferences> channels = 2; // channel -> preferences
+  map<string, CategoryPreferences> categories = 3; // category -> preferences
+}
+
+message ChannelPreferences {
+  bool enabled = 1;
+  bool marketing = 2;
+  bool transactional = 3;
+  bool security = 4;
+}
+
+message CategoryPreferences {
+  bool enabled = 1;
+  map<string, ChannelPreferences> channels = 2;
+}
+
+message GetPreferencesRequest {
+  string user_id = 1;
+}
+
+message UpdatePreferencesRequest {
+  string user_id = 1;
+  map<string, ChannelPreferences> channels = 2;
+  map<string, CategoryPreferences> categories = 3;
+}

@@ -5,7 +5,7 @@ import (
 
 	"github.com/gofiber/fiber/v2"
 
-	"com.bhukkad/commerce/internal/service"
+	"github.com/bhukkad/commerce/internal/service"
 )
 
 // CouponHandler exposes coupon validation endpoints.

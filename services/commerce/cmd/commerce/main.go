@@ -12,14 +12,14 @@ import (
 	"github.com/gofiber/fiber/v2"
 	_ "github.com/lib/pq"
 
-	"com.bhukkad/commerce/internal/config"
-	"com.bhukkad/commerce/internal/handler"
-	"com.bhukkad/commerce/internal/middleware"
-	"com.bhukkad/commerce/internal/repository"
-	"com.bhukkad/commerce/internal/service"
-	"com.bhukkad/platform-lib/outbox"
-	"com.bhukkad/platform-lib/resilience"
-	"com.bhukkad/platform-lib/migrate"
+	"github.com/bhukkad/commerce/internal/config"
+	"github.com/bhukkad/commerce/internal/handler"
+	"github.com/bhukkad/commerce/internal/middleware"
+	"github.com/bhukkad/commerce/internal/repository"
+	"github.com/bhukkad/commerce/internal/service"
+	"github.com/bhukkad/platform/outbox"
+	"github.com/bhukkad/platform/resilience"
+	"github.com/bhukkad/platform/migrate"
 )
 
 func main() {

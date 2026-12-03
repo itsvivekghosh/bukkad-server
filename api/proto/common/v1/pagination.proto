@@ -1,0 +1,35 @@
+syntax = "proto3";
+
+package bhukkad.common.v1;
+
+option go_package = "github.com/bhukkad/api/gen/go/common/v1;commonv1";
+
+// CursorPaginationRequest represents cursor-based pagination
+message CursorPaginationRequest {
+  string cursor = 1;
+  int32 limit = 2;
+  bool forward = 3;
+}
+
+// CursorPaginationResponse represents cursor-based pagination response
+message CursorPaginationResponse {
+  string next_cursor = 1;
+  string prev_cursor = 2;
+  bool has_next = 3;
+  bool has_prev = 4;
+  int32 limit = 5;
+}
+
+// OffsetPaginationRequest represents offset-based pagination
+message OffsetPaginationRequest {
+  int32 offset = 1;
+  int32 limit = 2;
+}
+
+// OffsetPaginationResponse represents offset-based pagination response
+message OffsetPaginationResponse {
+  int32 offset = 1;
+  int32 limit = 2;
+  int64 total = 3;
+  bool has_more = 4;
+}

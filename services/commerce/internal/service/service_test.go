@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"com.bhukkad/commerce/internal/entity"
+	"github.com/bhukkad/commerce/internal/entity"
 )
 
 // ---- In-memory fakes ----

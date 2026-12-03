@@ -1,0 +1,179 @@
+syntax = "proto3";
+
+package bhukkad.commerce.v1;
+
+option go_package = "github.com/bhukkad/api/gen/go/commerce/v1;commercev1";
+
+import "google/protobuf/timestamp.proto";
+import "google/protobuf/empty.proto";
+import "common/v1/common.proto";
+import "common/v1/pagination.proto";
+
+service PaymentService {
+  // Payment processing
+  rpc CreatePayment(CreatePaymentRequest) returns (Payment);
+  rpc GetPayment(GetPaymentRequest) returns (Payment);
+  rpc ProcessPayment(ProcessPaymentRequest) returns (Payment);
+  rpc RefundPayment(RefundPaymentRequest) returns (Payment);
+  rpc ListPayments(ListPaymentsRequest) returns (ListPaymentsResponse);
+
+  // Webhooks
+  rpc HandleWebhook(HandleWebhookRequest) returns (google.protobuf.Empty);
+
+  // Wallets
+  rpc GetWalletBalance(GetWalletBalanceRequest) returns (WalletBalance);
+  rpc TopUpWallet(TopUpWalletRequest) returns (WalletTransaction);
+  rpc DeductWallet(DeductWalletRequest) returns (WalletTransaction);
+  rpc GetWalletTransactions(GetWalletTransactionsRequest) returns (WalletTransactionsResponse);
+
+  // Settlements
+  rpc GetSettlement(GetSettlementRequest) returns (Settlement);
+  rpc ListSettlements(ListSettlementsRequest) returns (ListSettlementsResponse);
+  rpc ProcessSettlement(ProcessSettlementRequest) returns (Settlement);
+}
+
+// Payment
+message Payment {
+  string id = 1;
+  string tenant_id = 2;
+  string order_id = 3;
+  string customer_id = 4;
+  bhukkad.common.v1.Money amount = 5;
+  string provider = 6;
+  string gateway_ref = 7;
+  string status = 8;
+  string idempotency_key = 9;
+  map<string, string> metadata = 10;
+  google.protobuf.Timestamp created_at = 11;
+  google.protobuf.Timestamp updated_at = 12;
+}
+
+message CreatePaymentRequest {
+  string idempotency_key = 1;
+  string order_id = 2;
+  string customer_id = 3;
+  bhukkad.common.v1.Money amount = 4;
+  string provider = 5;
+  map<string, string> metadata = 6;
+}
+
+message GetPaymentRequest {
+  string id = 1;
+}
+
+message ProcessPaymentRequest {
+  string payment_id = 1;
+  map<string, string> payment_method = 2;
+}
+
+message RefundPaymentRequest {
+  string payment_id = 1;
+  bhukkad.common.v1.Money amount = 2;
+  string reason = 3;
+}
+
+message ListPaymentsRequest {
+  bhukkad.common.v1.OffsetPaginationRequest pagination = 1;
+  string tenant_id = 2;
+  string customer_id = 3;
+  string order_id = 4;
+  string status = 5;
+  string provider = 6;
+  google.protobuf.Timestamp from = 7;
+  google.protobuf.Timestamp to = 8;
+}
+
+message ListPaymentsResponse {
+  repeated Payment payments = 1;
+  bhukkad.common.v1.OffsetPaginationResponse pagination = 2;
+}
+
+// Webhook
+message HandleWebhookRequest {
+  string provider = 1;
+  bytes payload = 2;
+  string signature = 3;
+}
+
+// Wallet
+message WalletBalance {
+  string customer_id = 1;
+  bhukkad.common.v1.Money balance = 2;
+  google.protobuf.Timestamp updated_at = 3;
+}
+
+message WalletTransaction {
+  string id = 1;
+  string wallet_id = 2;
+  string customer_id = 3;
+  bhukkad.common.v1.Money amount = 4;
+  bhukkad.common.v1.Money balance_after = 5;
+  string type = 6; // TOPUP, PAYMENT, REFUND, TRANSFER
+  string status = 7;
+  string reference = 8;
+  google.protobuf.Timestamp created_at = 9;
+}
+
+message GetWalletBalanceRequest {
+  string customer_id = 1;
+}
+
+message TopUpWalletRequest {
+  string customer_id = 1;
+  bhukkad.common.v1.Money amount = 2;
+  string payment_method_id = 3;
+}
+
+message DeductWalletRequest {
+  string customer_id = 1;
+  bhukkad.common.v1.Money amount = 2;
+  string reference = 3;
+}
+
+message GetWalletTransactionsRequest {
+  bhukkad.common.v1.OffsetPaginationRequest pagination = 1;
+  string customer_id = 2;
+  string type = 3;
+}
+
+message WalletTransactionsResponse {
+  repeated WalletTransaction transactions = 1;
+  bhukkad.common.v1.OffsetPaginationResponse pagination = 2;
+}
+
+// Settlements
+message Settlement {
+  string id = 1;
+  string tenant_id = 2;
+  string restaurant_id = 3;
+  bhukkad.common.v1.Money gross_amount = 4;
+  bhukkad.common.v1.Money commission = 5;
+  bhukkad.common.v1.Money net_amount = 6;
+  string status = 7;
+  google.protobuf.Timestamp period_start = 8;
+  google.protobuf.Timestamp period_end = 9;
+  google.protobuf.Timestamp paid_at = 10;
+  google.protobuf.Timestamp created_at = 11;
+}
+
+message GetSettlementRequest {
+  string id = 1;
+}
+
+message ListSettlementsRequest {
+  bhukkad.common.v1.OffsetPaginationRequest pagination = 1;
+  string tenant_id = 2;
+  string restaurant_id = 3;
+  string status = 4;
+  google.protobuf.Timestamp period_start = 5;
+  google.protobuf.Timestamp period_end = 6;
+}
+
+message ListSettlementsResponse {
+  repeated Settlement settlements = 1;
+  bhukkad.common.v1.OffsetPaginationResponse pagination = 2;
+}
+
+message ProcessSettlementRequest {
+  string settlement_id = 1;
+}

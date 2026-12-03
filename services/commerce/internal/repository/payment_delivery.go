@@ -7,7 +7,7 @@ import (
 	"sync"
 	"time"
 
-	"com.bhukkad/commerce/internal/entity"
+	"github.com/bhukkad/commerce/internal/entity"
 )
 
 // PaymentRepository provides payment data access.

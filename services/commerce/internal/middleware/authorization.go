@@ -8,7 +8,7 @@ import (
 
 	"github.com/gofiber/fiber/v2"
 
-	"com.bhukkad/platform-lib/security"
+	"github.com/bhukkad/platform/security"
 )
 
 // PrincipalExtractor extracts a user ID from a raw token.
@@ -52,7 +52,7 @@ func (f *AuthorizationFilter) Middleware() fiber.Handler {
 	}
 }
 
-// JWTValidator adapts platform-lib security.Validator to PrincipalExtractor.
+// JWTValidator adapts platform security.Validator to PrincipalExtractor.
 type JWTValidator struct {
 	inner *security.Validator
 }

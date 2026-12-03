@@ -1,0 +1,328 @@
+syntax = "proto3";
+
+package bhukkad.catalog.v1;
+
+option go_package = "github.com/bhukkad/api/gen/go/catalog/v1;catalogv1";
+
+import "google/protobuf/timestamp.proto";
+import "google/protobuf/empty.proto";
+import "common/v1/common.proto";
+import "common/v1/pagination.proto";
+
+service CatalogService {
+  // Restaurant management
+  rpc CreateRestaurant(CreateRestaurantRequest) returns (Restaurant);
+  rpc GetRestaurant(GetRestaurantRequest) returns (Restaurant);
+  rpc UpdateRestaurant(UpdateRestaurantRequest) returns (Restaurant);
+  rpc DeleteRestaurant(DeleteRestaurantRequest) returns (google.protobuf.Empty);
+  rpc ListRestaurants(ListRestaurantsRequest) returns (ListRestaurantsResponse);
+
+  // Menu management
+  rpc CreateMenu(CreateMenuRequest) returns (Menu);
+  rpc GetMenu(GetMenuRequest) returns (Menu);
+  rpc UpdateMenu(UpdateMenuRequest) returns (Menu);
+  rpc DeleteMenu(DeleteMenuRequest) returns (google.protobuf.Empty);
+  rpc ListMenus(ListMenusRequest) returns (ListMenusResponse);
+
+  // Menu Item management
+  rpc CreateMenuItem(CreateMenuItemRequest) returns (MenuItem);
+  rpc GetMenuItem(GetMenuItemRequest) returns (MenuItem);
+  rpc UpdateMenuItem(UpdateMenuItemRequest) returns (MenuItem);
+  rpc DeleteMenuItem(DeleteMenuItemRequest) returns (google.protobuf.Empty);
+  rpc ListMenuItems(ListMenuItemsRequest) returns (ListMenuItemsResponse);
+
+  // Category management
+  rpc CreateCategory(CreateCategoryRequest) returns (Category);
+  rpc GetCategory(GetCategoryRequest) returns (Category);
+  rpc UpdateCategory(UpdateCategoryRequest) returns (Category);
+  rpc DeleteCategory(DeleteCategoryRequest) returns (google.protobuf.Empty);
+  rpc ListCategories(ListCategoriesRequest) returns (ListCategoriesResponse);
+
+  // Cuisine management
+  rpc CreateCuisine(CreateCuisineRequest) returns (Cuisine);
+  rpc GetCuisine(GetCuisineRequest) returns (Cuisine);
+  rpc UpdateCuisine(UpdateCuisineRequest) returns (Cuisine);
+  rpc DeleteCuisine(DeleteCuisineRequest) returns (google.protobuf.Empty);
+  rpc ListCuisines(ListCuisinesRequest) returns (ListCuisinesResponse);
+
+  // Search
+  rpc SearchRestaurants(SearchRestaurantsRequest) returns (SearchRestaurantsResponse);
+  rpc SearchMenuItems(SearchMenuItemsRequest) returns (SearchMenuItemsResponse);
+}
+
+// Restaurant
+message Restaurant {
+  string id = 1;
+  string tenant_id = 2;
+  string name = 3;
+  string description = 4;
+  bhukkad.common.v1.Address address = 5;
+  string phone = 6;
+  string email = 7;
+  string timezone = 8;
+  bool is_active = 9;
+  google.protobuf.Timestamp created_at = 10;
+  google.protobuf.Timestamp updated_at = 11;
+}
+
+message CreateRestaurantRequest {
+  string name = 1;
+  string description = 2;
+  bhukkad.common.v1.Address address = 3;
+  string phone = 4;
+  string email = 5;
+  string timezone = 6;
+}
+
+message GetRestaurantRequest {
+  string id = 1;
+}
+
+message UpdateRestaurantRequest {
+  string id = 1;
+  string name = 2;
+  string description = 3;
+  bhukkad.common.v1.Address address = 4;
+  string phone = 5;
+  string email = 6;
+  string timezone = 7;
+  bool is_active = 8;
+}
+
+message DeleteRestaurantRequest {
+  string id = 1;
+}
+
+message ListRestaurantsRequest {
+  bhukkad.common.v1.OffsetPaginationRequest pagination = 1;
+  bool is_active = 2;
+  string query = 3;
+}
+
+message ListRestaurantsResponse {
+  repeated Restaurant restaurants = 1;
+  bhukkad.common.v1.OffsetPaginationResponse pagination = 2;
+}
+
+// Menu
+message Menu {
+  string id = 1;
+  string tenant_id = 2;
+  string restaurant_id = 3;
+  string name = 4;
+  string description = 5;
+  bool is_active = 6;
+  google.protobuf.Timestamp created_at = 7;
+  google.protobuf.Timestamp updated_at = 8;
+}
+
+message CreateMenuRequest {
+  string restaurant_id = 1;
+  string name = 2;
+  string description = 3;
+}
+
+message GetMenuRequest {
+  string id = 1;
+}
+
+message UpdateMenuRequest {
+  string id = 1;
+  string name = 2;
+  string description = 3;
+  bool is_active = 4;
+}
+
+message DeleteMenuRequest {
+  string id = 1;
+}
+
+message ListMenusRequest {
+  bhukkad.common.v1.OffsetPaginationRequest pagination = 1;
+  string restaurant_id = 2;
+  bool is_active = 3;
+}
+
+message ListMenusResponse {
+  repeated Menu menus = 1;
+  bhukkad.common.v1.OffsetPaginationResponse pagination = 2;
+}
+
+// MenuItem
+message MenuItem {
+  string id = 1;
+  string tenant_id = 2;
+  string restaurant_id = 3;
+  string menu_id = 4;
+  string category_id = 5;
+  string name = 6;
+  string description = 7;
+  bhukkad.common.v1.Money price = 8;
+  string image_url = 9;
+  bool is_available = 10;
+  int32 prep_time = 11;
+  repeated string tags = 12;
+  map<string, string> nutritional_info = 13;
+  google.protobuf.Timestamp created_at = 14;
+  google.protobuf.Timestamp updated_at = 15;
+}
+
+message CreateMenuItemRequest {
+  string restaurant_id = 1;
+  string menu_id = 2;
+  string category_id = 3;
+  string name = 4;
+  string description = 5;
+  bhukkad.common.v1.Money price = 6;
+  string image_url = 7;
+  int32 prep_time = 8;
+  repeated string tags = 9;
+  map<string, string> nutritional_info = 10;
+}
+
+message GetMenuItemRequest {
+  string id = 1;
+}
+
+message UpdateMenuItemRequest {
+  string id = 1;
+  string name = 2;
+  string description = 3;
+  bhukkad.common.v1.Money price = 4;
+  string image_url = 5;
+  bool is_available = 6;
+  int32 prep_time = 7;
+  repeated string tags = 8;
+  map<string, string> nutritional_info = 9;
+}
+
+message DeleteMenuItemRequest {
+  string id = 1;
+}
+
+message ListMenuItemsRequest {
+  bhukkad.common.v1.OffsetPaginationRequest pagination = 1;
+  string restaurant_id = 2;
+  string menu_id = 3;
+  string category_id = 4;
+  bool is_available = 5;
+  string query = 6;
+}
+
+message ListMenuItemsResponse {
+  repeated MenuItem menu_items = 1;
+  bhukkad.common.v1.OffsetPaginationResponse pagination = 2;
+}
+
+// Category
+message Category {
+  string id = 1;
+  string tenant_id = 2;
+  string restaurant_id = 3;
+  string name = 4;
+  string parent_id = 5;
+  int32 sort_order = 6;
+  google.protobuf.Timestamp created_at = 7;
+  google.protobuf.Timestamp updated_at = 8;
+}
+
+message CreateCategoryRequest {
+  string restaurant_id = 1;
+  string name = 2;
+  string parent_id = 3;
+  int32 sort_order = 4;
+}
+
+message GetCategoryRequest {
+  string id = 1;
+}
+
+message UpdateCategoryRequest {
+  string id = 1;
+  string name = 2;
+  string parent_id = 3;
+  int32 sort_order = 4;
+}
+
+message DeleteCategoryRequest {
+  string id = 1;
+}
+
+message ListCategoriesRequest {
+  bhukkad.common.v1.OffsetPaginationRequest pagination = 1;
+  string restaurant_id = 2;
+  string parent_id = 3;
+}
+
+message ListCategoriesResponse {
+  repeated Category categories = 1;
+  bhukkad.common.v1.OffsetPaginationResponse pagination = 2;
+}
+
+// Cuisine
+message Cuisine {
+  string id = 1;
+  string tenant_id = 2;
+  string name = 3;
+  string description = 4;
+  google.protobuf.Timestamp created_at = 5;
+  google.protobuf.Timestamp updated_at = 6;
+}
+
+message CreateCuisineRequest {
+  string name = 1;
+  string description = 2;
+}
+
+message GetCuisineRequest {
+  string id = 1;
+}
+
+message UpdateCuisineRequest {
+  string id = 1;
+  string name = 2;
+  string description = 3;
+}
+
+message DeleteCuisineRequest {
+  string id = 1;
+}
+
+message ListCuisinesRequest {
+  bhukkad.common.v1.OffsetPaginationRequest pagination = 1;
+}
+
+message ListCuisinesResponse {
+  repeated Cuisine cuisines = 1;
+  bhukkad.common.v1.OffsetPaginationResponse pagination = 2;
+}
+
+// Search
+message SearchRestaurantsRequest {
+  string query = 1;
+  bhukkad.common.v1.OffsetPaginationRequest pagination = 2;
+  bhukkad.common.v1.Address address = 3;
+  double radius_km = 4;
+  repeated string cuisines = 5;
+  bool is_open_now = 6;
+}
+
+message SearchRestaurantsResponse {
+  repeated Restaurant restaurants = 1;
+  bhukkad.common.v1.OffsetPaginationResponse pagination = 2;
+}
+
+message SearchMenuItemsRequest {
+  string query = 1;
+  string tenant_id = 2;
+  bhukkad.common.v1.OffsetPaginationRequest pagination = 3;
+  repeated string categories = 4;
+  repeated string tags = 5;
+  double min_price = 6;
+  double max_price = 7;
+}
+
+message SearchMenuItemsResponse {
+  repeated MenuItem menu_items = 1;
+  bhukkad.common.v1.OffsetPaginationResponse pagination = 2;
+}

@@ -6,7 +6,7 @@ import (
 	"errors"
 	"time"
 
-	"com.bhukkad/commerce/internal/entity"
+	"github.com/bhukkad/commerce/internal/entity"
 )
 
 // ---- Coupon ----
