@@ -12,9 +12,9 @@ import (
 	"sync"
 	"time"
 
-	"com.bhukkad/commerce/internal/entity"
-	"com.bhukkad/commerce/internal/repository"
-	"com.bhukkad/platform-lib/authz"
+	"github.com/bhukkad/commerce/internal/entity"
+	"github.com/bhukkad/commerce/internal/repository"
+	"github.com/bhukkad/platform/authz"
 )
 
 // ---- Scheduled Order Processing (SCHEDULED -> PLACED) ----
@@ -1903,7 +1903,8 @@ func (s *OrderAuthzService) CanAccessOrder(ctx context.Context, principal *authz
 	}
 
 	// Check role-based authorization
-	if !s.authorizer.Authorize(principal, authz.ResourceOrder, authz.ActionRead) {
+	result, err := s.authorizer.AuthorizeSimple(ctx, principal, authz.ResourceOrder, authz.ActionRead)
+	if err != nil || !result.Allowed {
 		return errors.New("unauthorized to access order")
 	}
 	return nil
@@ -1916,7 +1917,8 @@ func (s *OrderAuthzService) CanManageOrder(ctx context.Context, principal *authz
 	}
 
 	// Check role-based authorization
-	if !s.authorizer.Authorize(principal, authz.ResourceOrder, authz.ActionManage) {
+	result, err := s.authorizer.AuthorizeSimple(ctx, principal, authz.ResourceOrder, authz.ActionManage)
+	if err != nil || !result.Allowed {
 		return errors.New("unauthorized to manage order")
 	}
 	return nil

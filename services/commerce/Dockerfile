@@ -1,30 +1,49 @@
-# Dockerfile for Bhukkad Go services
-# Usage: docker build --build-arg SERVICE=<service-name> -t bhukkad-<service-name> .
+# Multi-stage Dockerfile for Commerce Service
 FROM golang:1.23-alpine AS builder
 
+# Install build dependencies
+RUN apk add --no-cache git make gcc musl-dev
+
 WORKDIR /app
 
-RUN apk add --no-cache git gcc musl-dev
-
-ARG SERVICE
+# Copy go mod files
 COPY go.mod go.sum ./
+
+# Download dependencies
 RUN go mod download
 
+# Copy source code
 COPY . .
 
-RUN go build -ldflags="-s -w" -o /app/server ./cmd/$SERVICE/
+# Build binary
+RUN CGO_ENABLED=0 GOOS=linux go build -a -installsuffix cgo -ldflags="-w -s" -o /app/server ./cmd/server
 
+# Final stage
 FROM alpine:3.19
 
-RUN apk add --no-cache ca-certificates tzdata
+# Install runtime dependencies
+RUN apk add --no-cache ca-certificates tzdata curl
 
 WORKDIR /app
 
-COPY --from=builder /app/server /app/server
+# Copy binary from builder
+COPY --from=builder /app/server .
 
+# Create non-root user
+RUN addgroup -g 1000 -S appgroup && \
+    adduser -u 1000 -S appuser -G appgroup
+
+# Change ownership
+RUN chown -R appuser:appgroup /app
+
+USER appuser
+
+# Expose ports
 EXPOSE 8080
 
-HEALTHCHECK --interval=30s --timeout=3s --start-period=5s --retries=3 \
-  CMD wget --no-verbose --tries=1 --spider http://localhost:8080/health || exit 1
+# Health check
+HEALTHCHECK --interval=10s --timeout=5s --start-period=30s --retries=3 \
+  CMD curl -f http://localhost:8080/health || exit 1
 
-CMD ["/app/server"]
+# Run
+ENTRYPOINT ["/app/server"]

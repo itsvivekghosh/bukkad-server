@@ -1,0 +1,43 @@
+package errors
+
+// Standard error codes
+const (
+	CodeInternal          = "INTERNAL"
+	CodeNotFound          = "NOT_FOUND"
+	CodeAlreadyExists     = "ALREADY_EXISTS"
+	CodeInvalidArgument   = "INVALID_ARGUMENT"
+	CodeUnauthenticated   = "UNAUTHENTICATED"
+	CodePermissionDenied  = "PERMISSION_DENIED"
+	CodeUnavailable       = "UNAVAILABLE"
+	CodeDeadlineExceeded  = "DEADLINE_EXCEEDED"
+	CodeFailedPrecondition = "FAILED_PRECONDITION"
+	CodeAborted           = "ABORTED"
+	CodeOutOfRange        = "OUT_OF_RANGE"
+	CodeUnimplemented     = "UNIMPLEMENTED"
+	CodeDataLoss          = "DATA_LOSS"
+
+	// Business error codes
+	CodeTenantNotFound        = "TENANT_NOT_FOUND"
+	CodeTenantInactive        = "TENANT_INACTIVE"
+	CodeTenantSuspended       = "TENANT_SUSPENDED"
+	CodeUserNotFound          = "USER_NOT_FOUND"
+	CodeUserInactive          = "USER_INACTIVE"
+	CodeInvalidCredentials    = "INVALID_CREDENTIALS"
+	CodeMFARequired           = "MFA_REQUIRED"
+	CodeInvalidMFACode        = "INVALID_MFA_CODE"
+	CodeTokenExpired          = "TOKEN_EXPIRED"
+	CodeTokenInvalid          = "TOKEN_INVALID"
+	CodeQuotaExceeded         = "QUOTA_EXCEEDED"
+	CodeDomainNotVerified     = "DOMAIN_NOT_VERIFIED"
+	CodeOrderNotFound         = "ORDER_NOT_FOUND"
+	CodeOrderInvalidState     = "ORDER_INVALID_STATE"
+	CodePaymentFailed         = "PAYMENT_FAILED"
+	CodeInsufficientInventory = "INSUFFICIENT_INVENTORY"
+	CodeRestaurantNotFound    = "RESTAURANT_NOT_FOUND"
+	CodeItemNotAvailable      = "ITEM_NOT_AVAILABLE"
+	CodeIdempotencyKeyMissing = "IDEMPOTENCY_KEY_MISSING"
+	CodeIdempotencyConflict   = "IDEMPOTENCY_CONFLICT"
+	CodeSignatureInvalid      = "SIGNATURE_INVALID"
+	CodeNonceReplay           = "NONCE_REPLAY"
+	CodeTimestampExpired      = "TIMESTAMP_EXPIRED"
+)

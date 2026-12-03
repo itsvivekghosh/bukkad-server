@@ -5,7 +5,7 @@ import (
 	"database/sql"
 	"time"
 
-	"com.bhukkad/commerce/internal/entity"
+	"github.com/bhukkad/commerce/internal/entity"
 )
 
 // SQLOrderItemRepository is a PostgreSQL-backed OrderItemRepository.

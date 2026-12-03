@@ -1,0 +1,270 @@
+syntax = "proto3";
+
+package bhukkad.commerce.v1;
+
+option go_package = "github.com/bhukkad/api/gen/go/commerce/v1;commercev1";
+
+import "google/protobuf/timestamp.proto";
+import "google/protobuf/empty.proto";
+import "common/v1/common.proto";
+import "common/v1/pagination.proto";
+
+service OrderService {
+  // Order management
+  rpc CreateOrder(CreateOrderRequest) returns (Order);
+  rpc GetOrder(GetOrderRequest) returns (Order);
+  rpc UpdateOrder(UpdateOrderRequest) returns (Order);
+  rpc CancelOrder(CancelOrderRequest) returns (Order);
+  rpc ListOrders(ListOrdersRequest) returns (ListOrdersResponse);
+
+  // Order items
+  rpc AddOrderItem(AddOrderItemRequest) returns (OrderItem);
+  rpc UpdateOrderItem(UpdateOrderItemRequest) returns (OrderItem);
+  rpc RemoveOrderItem(RemoveOrderItemRequest) returns (google.protobuf.Empty);
+
+  // Order timeline
+  rpc GetOrderTimeline(GetOrderTimelineRequest) returns (OrderTimelineResponse);
+
+  // Cart management
+  rpc GetCart(GetCartRequest) returns (Cart);
+  rpc AddToCart(AddToCartRequest) returns (CartItem);
+  rpc UpdateCartItem(UpdateCartItemRequest) returns (CartItem);
+  rpc RemoveFromCart(RemoveFromCartRequest) returns (google.protobuf.Empty);
+  rpc ClearCart(ClearCartRequest) returns (google.protobuf.Empty);
+
+  // Coupons
+  rpc ApplyCoupon(ApplyCouponRequest) returns (CouponApplication);
+  rpc RemoveCoupon(RemoveCouponRequest) returns (google.protobuf.Empty);
+  rpc ValidateCoupon(ValidateCouponRequest) returns (CouponValidation);
+
+  // Gift cards
+  rpc RedeemGiftCard(RedeemGiftCardRequest) returns (GiftCard);
+  rpc GetGiftCard(GetGiftCardRequest) returns (GiftCard);
+}
+
+// Order
+message Order {
+  string id = 1;
+  string tenant_id = 2;
+  string customer_id = 3;
+  string restaurant_id = 4;
+  string status = 5;
+  bhukkad.common.v1.Money subtotal = 6;
+  bhukkad.common.v1.Money delivery_fee = 7;
+  bhukkad.common.v1.Money tax = 8;
+  bhukkad.common.v1.Money discount = 9;
+  bhukkad.common.v1.Money tip = 10;
+  bhukkad.common.v1.Money total = 11;
+  bhukkad.common.v1.Address delivery_address = 12;
+  bhukkad.common.v1.Address billing_address = 13;
+  google.protobuf.Timestamp scheduled_at = 14;
+  google.protobuf.Timestamp estimated_delivery_at = 15;
+  google.protobuf.Timestamp delivered_at = 16;
+  int32 version = 17;
+  repeated OrderItem items = 18;
+  google.protobuf.Timestamp created_at = 19;
+  google.protobuf.Timestamp updated_at = 20;
+}
+
+message CreateOrderRequest {
+  string idempotency_key = 1;
+  string restaurant_id = 2;
+  bhukkad.common.v1.Address delivery_address = 3;
+  bhukkad.common.v1.Address billing_address = 4;
+  google.protobuf.Timestamp scheduled_at = 5;
+  repeated CreateOrderItemRequest items = 6;
+  string coupon_code = 7;
+  string gift_card_code = 8;
+}
+
+message CreateOrderItemRequest {
+  string menu_item_id = 1;
+  int32 quantity = 2;
+  map<string, string> customizations = 3;
+}
+
+message GetOrderRequest {
+  string id = 1;
+}
+
+message UpdateOrderRequest {
+  string id = 1;
+  string status = 2;
+  bhukkad.common.v1.Money subtotal = 3;
+  bhukkad.common.v1.Money delivery_fee = 4;
+  bhukkad.common.v1.Money tax = 5;
+  bhukkad.common.v1.Money discount = 6;
+  bhukkad.common.v1.Money tip = 7;
+  bhukkad.common.v1.Money total = 8;
+  int32 version = 9;
+}
+
+message CancelOrderRequest {
+  string id = 1;
+  string reason = 2;
+}
+
+message ListOrdersRequest {
+  bhukkad.common.v1.OffsetPaginationRequest pagination = 1;
+  string customer_id = 2;
+  string restaurant_id = 3;
+  string status = 4;
+  google.protobuf.Timestamp from = 5;
+  google.protobuf.Timestamp to = 6;
+}
+
+message ListOrdersResponse {
+  repeated Order orders = 1;
+  bhukkad.common.v1.OffsetPaginationResponse pagination = 2;
+}
+
+// OrderItem
+message OrderItem {
+  string id = 1;
+  string order_id = 2;
+  string menu_item_id = 3;
+  string name = 4;
+  int32 quantity = 5;
+  bhukkad.common.v1.Money unit_price = 6;
+  bhukkad.common.v1.Money total_price = 7;
+  map<string, string> customizations = 8;
+  google.protobuf.Timestamp created_at = 9;
+}
+
+message AddOrderItemRequest {
+  string order_id = 1;
+  string menu_item_id = 2;
+  int32 quantity = 3;
+  map<string, string> customizations = 4;
+}
+
+message UpdateOrderItemRequest {
+  string id = 1;
+  int32 quantity = 2;
+  map<string, string> customizations = 3;
+}
+
+message RemoveOrderItemRequest {
+  string id = 1;
+}
+
+// OrderTimeline
+message OrderTimelineEvent {
+  string id = 1;
+  string order_id = 2;
+  string event_type = 3;
+  string status = 4;
+  string message = 5;
+  string actor_id = 6;
+  string actor_role = 7;
+  google.protobuf.Timestamp created_at = 8;
+}
+
+message GetOrderTimelineRequest {
+  string order_id = 1;
+}
+
+message OrderTimelineResponse {
+  repeated OrderTimelineEvent events = 1;
+}
+
+// Cart
+message Cart {
+  string id = 1;
+  string tenant_id = 2;
+  string customer_id = 3;
+  string status = 4;
+  repeated CartItem items = 5;
+  google.protobuf.Timestamp created_at = 6;
+  google.protobuf.Timestamp updated_at = 7;
+}
+
+message CartItem {
+  string id = 1;
+  string cart_id = 2;
+  string menu_item_id = 3;
+  string name = 4;
+  int32 quantity = 5;
+  bhukkad.common.v1.Money unit_price = 6;
+  bhukkad.common.v1.Money total_price = 7;
+  map<string, string> customizations = 8;
+  google.protobuf.Timestamp created_at = 9;
+}
+
+message GetCartRequest {
+  string customer_id = 1;
+}
+
+message AddToCartRequest {
+  string customer_id = 1;
+  string menu_item_id = 2;
+  int32 quantity = 3;
+  map<string, string> customizations = 4;
+}
+
+message UpdateCartItemRequest {
+  string id = 1;
+  int32 quantity = 2;
+  map<string, string> customizations = 3;
+}
+
+message RemoveFromCartRequest {
+  string id = 1;
+}
+
+message ClearCartRequest {
+  string customer_id = 1;
+}
+
+// Coupons
+message CouponApplication {
+  string coupon_id = 1;
+  string code = 2;
+  bhukkad.common.v1.Money discount_amount = 3;
+  string discount_type = 4;
+  double discount_value = 5;
+}
+
+message ApplyCouponRequest {
+  string order_id = 1;
+  string code = 2;
+}
+
+message RemoveCouponRequest {
+  string order_id = 1;
+}
+
+message CouponValidation {
+  bool valid = 1;
+  string coupon_id = 2;
+  string code = 3;
+  string discount_type = 4;
+  double discount_value = 5;
+  bhukkad.common.v1.Money max_discount = 6;
+  bhukkad.common.v1.Money min_order_amount = 7;
+  string error_message = 8;
+}
+
+message ValidateCouponRequest {
+  string code = 1;
+  bhukkad.common.v1.Money order_amount = 2;
+  string restaurant_id = 3;
+}
+
+// Gift Cards
+message GiftCard {
+  string id = 1;
+  string code = 2;
+  bhukkad.common.v1.Money balance = 3;
+  string status = 4;
+  google.protobuf.Timestamp expires_at = 5;
+}
+
+message RedeemGiftCardRequest {
+  string code = 1;
+  string customer_id = 2;
+}
+
+message GetGiftCardRequest {
+  string code = 1;
+}

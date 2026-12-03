@@ -5,7 +5,7 @@ import (
 	"database/sql"
 	"time"
 
-	"com.bhukkad/commerce/internal/entity"
+	"github.com/bhukkad/commerce/internal/entity"
 )
 
 // SQLSubscriptionPlanRepository is a PostgreSQL-backed SubscriptionPlanRepository.

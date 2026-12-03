@@ -7,7 +7,7 @@ import (
 
 	"github.com/gofiber/fiber/v2"
 
-	"com.bhukkad/commerce/internal/service"
+	"github.com/bhukkad/commerce/internal/service"
 )
 
 // OrderHandler handles order HTTP requests.

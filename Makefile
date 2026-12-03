@@ -1,20 +1,20 @@
-.PHONY: all build test integration integration-up integration-down clean
+.PHONY: all build test integration integration-up integration-down clean proto generate wire
 
-SERVICES := identity-go catalog-go commerce-go engagement-go admin-go gateway-go
+SERVICES := auth tenant catalog commerce admin notification gateway
 
 all: build test
 
 build:
 	@for s in $(SERVICES); do \
 		echo "== build $$s =="; \
-		(cd $$s && CGO_ENABLED=0 go build -buildvcs=false ./cmd/server) || exit 1; \
+		(cd services/$$s && CGO_ENABLED=0 go build -buildvcs=false ./cmd/server) || exit 1; \
 	done
 	@echo "All services built."
 
 test:
 	@for s in $(SERVICES); do \
 		echo "== test $$s =="; \
-		(cd $$s && CGO_ENABLED=0 go test ./internal/...) || exit 1; \
+		(cd services/$$s && CGO_ENABLED=0 go test ./internal/...) || exit 1; \
 	done
 	@echo "All unit tests passed."
 
@@ -28,13 +28,25 @@ integration-down:
 	@docker compose -f docker-compose.integration.yml down
 
 integration: integration-up
-	@for s in identity-go catalog-go engagement-go admin-go; do \
+	@for s in auth tenant catalog commerce admin; do \
 		echo "== integration $$s =="; \
-		(cd $$s && CGO_ENABLED=0 go test -tags=integration -timeout 120s ./test/integration/...) || exit 1; \
+		(cd services/$$s && CGO_ENABLED=0 go test -tags=integration -timeout 120s ./test/integration/...) || exit 1; \
 	done
 	@$(MAKE) integration-down
 	@echo "All integration tests passed."
 
+proto:
+	buf generate
+
+generate: proto
+	go generate ./...
+
+wire:
+	@for s in $(SERVICES); do \
+		echo "== wire $$s =="; \
+		(cd services/$$s && go generate ./...) || exit 1; \
+	done
+
 clean:
-	@for s in $(SERVICES); do (cd $$s && go clean ./...); done
+	@for s in $(SERVICES); do (cd services/$$s && go clean ./...); done
 	@echo "Cleaned."

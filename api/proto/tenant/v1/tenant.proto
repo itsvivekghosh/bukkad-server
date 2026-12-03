@@ -1,0 +1,240 @@
+syntax = "proto3";
+
+package bhukkad.tenant.v1;
+
+option go_package = "github.com/bhukkad/api/gen/go/tenant/v1;tenantv1";
+
+import "google/protobuf/timestamp.proto";
+import "google/protobuf/empty.proto";
+import "common/v1/common.proto";
+import "common/v1/metadata.proto";
+import "common/v1/pagination.proto";
+
+service TenantService {
+  // Tenant lifecycle
+  rpc CreateTenant(CreateTenantRequest) returns (Tenant);
+  rpc GetTenant(GetTenantRequest) returns (Tenant);
+  rpc UpdateTenant(UpdateTenantRequest) returns (Tenant);
+  rpc DeleteTenant(DeleteTenantRequest) returns (google.protobuf.Empty);
+  rpc ListTenants(ListTenantsRequest) returns (ListTenantsResponse);
+
+  // Onboarding wizard
+  rpc StartOnboarding(StartOnboardingRequest) returns (OnboardingSession);
+  rpc CompleteOnboardingStep(CompleteOnboardingStepRequest) returns (OnboardingSession);
+  rpc GetOnboardingStatus(GetOnboardingStatusRequest) returns (OnboardingSession);
+
+  // Domain verification
+  rpc VerifyDomain(VerifyDomainRequest) returns (DomainVerification);
+  rpc GetDomainStatus(GetDomainStatusRequest) returns (DomainVerification);
+  rpc RequestDomainVerification(RequestDomainVerificationRequest) returns (DomainVerification);
+
+  // Feature flags
+  rpc GetFeatureFlags(GetFeatureFlagsRequest) returns (FeatureFlags);
+  rpc UpdateFeatureFlags(UpdateFeatureFlagsRequest) returns (FeatureFlags);
+  rpc GetFeatureFlag(GetFeatureFlagRequest) returns (FeatureFlag);
+  rpc SetFeatureFlagOverride(SetFeatureFlagOverrideRequest) returns (FeatureFlag);
+
+  // Metering & Quotas
+  rpc GetUsage(GetUsageRequest) returns (UsageResponse);
+  rpc GetQuota(GetQuotaRequest) returns (QuotaResponse);
+  rpc SetQuota(SetQuotaRequest) returns (QuotaResponse);
+}
+
+// Messages
+message Tenant {
+  string id = 1;
+  string name = 2;
+  string slug = 3;
+  string domain = 4;
+  string logo_url = 5;
+  string status = 6; // PENDING, ACTIVE, SUSPENDED, DELETED
+  map<string, string> settings = 7;
+  map<string, string> feature_flags = 8;
+  google.protobuf.Timestamp trial_ends_at = 9;
+  string subscription_id = 10;
+  string owner_id = 11;
+  google.protobuf.Timestamp created_at = 12;
+  google.protobuf.Timestamp updated_at = 13;
+}
+
+message CreateTenantRequest {
+  string name = 1;
+  string slug = 2;
+  string domain = 3;
+  string owner_id = 4;
+  map<string, string> initial_settings = 5;
+}
+
+message GetTenantRequest {
+  string id = 1;
+}
+
+message UpdateTenantRequest {
+  string id = 1;
+  string name = 2;
+  string domain = 3;
+  string logo_url = 4;
+  string status = 5;
+  map<string, string> settings = 6;
+  map<string, string> feature_flags = 7;
+}
+
+message DeleteTenantRequest {
+  string id = 1;
+}
+
+message ListTenantsRequest {
+  bhukkad.common.v1.OffsetPaginationRequest pagination = 1;
+  string status = 2;
+}
+
+message ListTenantsResponse {
+  repeated Tenant tenants = 1;
+  bhukkad.common.v1.OffsetPaginationResponse pagination = 2;
+}
+
+message OnboardingSession {
+  string session_id = 1;
+  string tenant_id = 2;
+  int32 current_step = 3;
+  int32 total_steps = 4;
+  repeated OnboardingStep steps = 5;
+  google.protobuf.Timestamp started_at = 6;
+  google.protobuf.Timestamp completed_at = 7;
+}
+
+message OnboardingStep {
+  int32 step_number = 1;
+  string name = 2;
+  string description = 3;
+  bool required = 4;
+  bool completed = 5;
+  map<string, string> data = 6;
+}
+
+message StartOnboardingRequest {
+  string name = 1;
+  string slug = 2;
+  string owner_id = 3;
+}
+
+message CompleteOnboardingStepRequest {
+  string session_id = 1;
+  int32 step_number = 2;
+  map<string, string> data = 3;
+}
+
+message GetOnboardingStatusRequest {
+  string session_id = 1;
+}
+
+message DomainVerification {
+  string domain = 1;
+  string status = 2; // PENDING, VERIFIED, FAILED
+  string verification_method = 3; // DNS_TXT, DNS_CNAME, HTTP
+  string verification_token = 4;
+  google.protobuf.Timestamp verified_at = 5;
+  google.protobuf.Timestamp expires_at = 6;
+}
+
+message VerifyDomainRequest {
+  string domain = 1;
+  string method = 2; // DNS_TXT, DNS_CNAME, HTTP
+}
+
+message GetDomainStatusRequest {
+  string domain = 1;
+}
+
+message RequestDomainVerificationRequest {
+  string domain = 1;
+}
+
+message FeatureFlags {
+  map<string, FeatureFlag> flags = 1;
+}
+
+message FeatureFlag {
+  string key = 1;
+  string name = 2;
+  string description = 3;
+  bool default_value = 4;
+  bool overridden = 5;
+  bool value = 6;
+  string value_type = 7; // BOOL, STRING, JSON
+  map<string, string> targeting_rules = 8;
+}
+
+message GetFeatureFlagsRequest {
+  string tenant_id = 1;
+}
+
+message UpdateFeatureFlagsRequest {
+  string tenant_id = 1;
+  map<string, FeatureFlag> flags = 2;
+}
+
+message GetFeatureFlagRequest {
+  string tenant_id = 1;
+  string key = 2;
+}
+
+message SetFeatureFlagOverrideRequest {
+  string tenant_id = 1;
+  string key = 2;
+  FeatureFlag flag = 3;
+}
+
+message UsageRequest {
+  string tenant_id = 1;
+  repeated string metrics = 2;
+  google.protobuf.Timestamp window_start = 3;
+  google.protobuf.Timestamp window_end = 4;
+  int32 buckets = 5;
+}
+
+message UsageResponse {
+  map<string, UsageMetric> metrics = 1;
+}
+
+message UsageMetric {
+  string metric = 1;
+  int64 current = 2;
+  int64 limit = 3;
+  double utilization = 4;
+  repeated BucketUsage series = 5;
+}
+
+message BucketUsage {
+  int64 timestamp = 1;
+  int64 count = 2;
+}
+
+message GetUsageRequest {
+  string tenant_id = 1;
+  repeated string metrics = 2;
+  google.protobuf.Timestamp window_start = 3;
+  google.protobuf.Timestamp window_end = 4;
+  int32 buckets = 5;
+}
+
+message GetQuotaRequest {
+  string tenant_id = 1;
+  repeated string metrics = 2;
+}
+
+message QuotaResponse {
+  map<string, QuotaMetric> metrics = 1;
+}
+
+message QuotaMetric {
+  string metric = 1;
+  int64 current = 2;
+  int64 limit = 3;
+  double utilization = 4;
+}
+
+message SetQuotaRequest {
+  string tenant_id = 1;
+  map<string, int64> quotas = 2;
+}

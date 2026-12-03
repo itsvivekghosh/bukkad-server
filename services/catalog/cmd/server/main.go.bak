@@ -1,0 +1,174 @@
+package main
+
+import (
+	"context"
+	"os"
+	"os/signal"
+	"strconv"
+	"syscall"
+	"time"
+
+	"github.com/bhukkad/catalog/internal/config"
+	"github.com/bhukkad/catalog/internal/handler"
+	"github.com/bhukkad/catalog/internal/repository"
+	"github.com/bhukkad/catalog/internal/service"
+	"github.com/bhukkad/platform/auth"
+	"github.com/bhukkad/platform/database"
+	"github.com/bhukkad/platform/kafka"
+	"github.com/bhukkad/platform/observability/logging"
+	"github.com/bhukkad/platform/observability/tracing"
+	"github.com/gofiber/fiber/v2"
+	"github.com/gofiber/fiber/v2/middleware/recover"
+	"github.com/redis/go-redis/v9"
+	"go.uber.org/zap"
+)
+
+func main() {
+	// Load configuration
+	cfg, err := config.Load()
+	if err != nil {
+		zap.L().Fatal("Failed to load configuration", zap.Error(err))
+	}
+
+	// Initialize logging
+	env := "development"
+	if os.Getenv("ENV") == "production" {
+		env = "production"
+	}
+	if err := logging.InitLogger(env); err != nil {
+		zap.L().Fatal("Failed to initialize logger", zap.Error(err))
+	}
+	logger := logging.Logger
+
+	// Initialize database
+	dbPool, err := database.NewOptimizedPool(context.Background(), &database.PoolConfig{
+		Host:            cfg.Database.Host,
+		Port:            cfg.Database.Port,
+		User:            cfg.Database.User,
+		Password:        cfg.Database.Password,
+		Database:        cfg.Database.Database,
+		SSLMode:         cfg.Database.SSLMode,
+		MaxConns:        cfg.Database.MaxConns,
+		MinConns:        cfg.Database.MinConns,
+		MaxConnLifetime: cfg.Database.MaxConnLifetime,
+		MaxConnIdleTime: cfg.Database.MaxConnIdleTime,
+		HealthCheckPeriod: cfg.Database.HealthCheckPeriod,
+		PrepareThreshold: cfg.Database.PrepareThreshold,
+	})
+	if err != nil {
+		logger.Fatal("Failed to connect to database", zap.Error(err))
+	}
+	defer dbPool.Close()
+
+	// Initialize GORM DB
+	db, err := database.NewGormDB(dbPool)
+	if err != nil {
+		logger.Fatal("Failed to initialize GORM", zap.Error(err))
+	}
+
+	// Initialize Redis
+	redisClient := redis.NewClient(&redis.Options{
+		Host:     cfg.Redis.Host,
+		Port:     cfg.Redis.Port,
+		Password: cfg.Redis.Password,
+		DB:       cfg.Redis.DB,
+		PoolSize: cfg.Redis.PoolSize,
+	})
+	defer redisClient.Close()
+
+	// Initialize Kafka producer
+	kafkaProducer := kafka.NewProducer(cfg.Kafka.Brokers, cfg.Kafka.Topic)
+	defer kafkaProducer.Close()
+
+	// Initialize tracer
+	tracerProvider, err := tracing.InitTracer(tracing.TracerConfig{
+		ServiceName:        cfg.Tracing.ServiceName,
+		ServiceVersion:     "1.0.0",
+		Environment:        cfg.Tracing.Environment,
+		OTLPEndpoint:       cfg.Tracing.OTLPEndpoint,
+		SampleRate:         cfg.Tracing.SampleRate,
+		EnableStdoutExporter: cfg.Tracing.EnableStdoutExporter,
+	})
+	if err != nil {
+		logger.Fatal("Failed to initialize tracer", zap.Error(err))
+	}
+	defer tracerProvider.Shutdown(context.Background())
+
+	// Initialize repositories
+	restaurantRepo := repository.NewRestaurantRepository(db)
+	categoryRepo := repository.NewCategoryRepository(db)
+	cuisineRepo := repository.NewCuisineRepository(db)
+	menuItemRepo := repository.NewMenuItemRepository(db)
+	inventoryRepo := repository.NewInventoryRepository(db)
+	ratingRepo := repository.NewRatingRepository(db)
+	imageRepo := repository.NewImageRepository(db)
+	reviewRepo := repository.NewReviewRepository(db)
+	promoBannerRepo := repository.NewPromoBannerRepository(db)
+	searchRepo := repository.NewSearchRepository(db)
+
+	// Initialize services
+	catalogService := service.NewCatalogService(
+		restaurantRepo,
+		categoryRepo,
+		cuisineRepo,
+		menuItemRepo,
+		inventoryRepo,
+		ratingRepo,
+		imageRepo,
+		reviewRepo,
+		promoBannerRepo,
+		searchRepo,
+		kafkaProducer,
+		logger,
+	)
+
+	// Initialize auth service (using platform auth)
+	authService := auth.NewAuthService(auth.AuthConfig{
+		Issuer:          cfg.JWT.Issuer,
+		Audience:        cfg.JWT.Audience,
+		AccessTokenTTL:  cfg.JWT.AccessTTL,
+		RefreshTokenTTL: cfg.JWT.RefreshTTL,
+	})
+
+	// Initialize tracer
+	tracer := tracing.Tracer("catalog-service")
+
+	// Initialize handlers
+	catalogHandler := handler.NewCatalogHandler(catalogService, authService, nil, tracer)
+
+	// Initialize Fiber router
+	router := fiber.New()
+	router.Use(recover.New())
+
+	// Health check
+	router.Get("/health", func(c *fiber.Ctx) error {
+		return c.JSON(fiber.Map{
+			"status":    "ok",
+			"service":   "catalog",
+			"timestamp": time.Now().UTC(),
+		})
+	})
+
+	// API routes
+	api := router.Group("/api/v1")
+	catalogHandler.RegisterRoutes(api)
+
+	// Start server
+	go func() {
+		logger.Info("Starting HTTP server", zap.Int("port", cfg.Server.Port))
+		if err := router.Listen(":" + strconv.Itoa(cfg.Server.Port)); err != nil {
+			logger.Fatal("Failed to start server", zap.Error(err))
+		}
+	}()
+
+	// Wait for interrupt signal
+	quit := make(chan os.Signal, 1)
+	signal.Notify(quit, syscall.SIGINT, syscall.SIGTERM)
+	<-quit
+
+	logger.Info("Shutting down server...")
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	// tracerProvider.Shutdown(ctx) - handled by defer
+	logger.Info("Server exited")
+}

@@ -7,8 +7,8 @@ import (
 	"strconv"
 	"time"
 
-	"com.bhukkad/commerce/internal/entity"
-	"com.bhukkad/commerce/internal/repository"
+	"github.com/bhukkad/commerce/internal/entity"
+	"github.com/bhukkad/commerce/internal/repository"
 )
 
 // PaymentService handles payment processing.

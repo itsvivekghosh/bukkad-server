@@ -7,8 +7,8 @@ import (
 
 	"github.com/gofiber/fiber/v2"
 
-	"com.bhukkad/commerce/internal/entity"
-	"com.bhukkad/commerce/internal/service"
+	"github.com/bhukkad/commerce/internal/entity"
+	"github.com/bhukkad/commerce/internal/service"
 )
 
 // ---- GiftOrder Handler ----

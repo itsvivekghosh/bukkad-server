@@ -1,0 +1,76 @@
+syntax = "proto3";
+
+package bhukkad.common.v1;
+
+option go_package = "github.com/bhukkad/api/gen/go/common/v1;commonv1";
+
+import "google/protobuf/timestamp.proto";
+import "google/protobuf/empty.proto";
+
+// UUID represents a UUID value
+message UUID {
+  string value = 1;
+}
+
+// PaginationRequest represents pagination parameters
+message PaginationRequest {
+  int32 page = 1;
+  int32 page_size = 2;
+}
+
+// PaginationResponse represents pagination metadata
+message PaginationResponse {
+  int32 page = 1;
+  int32 page_size = 2;
+  int64 total = 3;
+  int32 total_pages = 4;
+}
+
+// ErrorResponse represents an error response
+message ErrorResponse {
+  string code = 1;
+  string message = 2;
+  map<string, string> details = 3;
+}
+
+// SuccessResponse represents a generic success response
+message SuccessResponse {
+  bool success = 1;
+  string message = 2;
+}
+
+// TimeRange represents a time range filter
+message TimeRange {
+  google.protobuf.Timestamp start = 1;
+  google.protobuf.Timestamp end = 2;
+}
+
+// Money represents a monetary value
+message Money {
+  string amount = 1;
+  string currency = 2;
+}
+
+// Address represents a physical address
+message Address {
+  string line1 = 1;
+  string line2 = 2;
+  string city = 3;
+  string state = 4;
+  string postal_code = 5;
+  string country = 6;
+  double latitude = 7;
+  double longitude = 8;
+}
+
+// Coordinates represents geographic coordinates
+message Coordinates {
+  double latitude = 1;
+  double longitude = 2;
+}
+
+// Status represents a generic status
+message Status {
+  string code = 1;
+  string message = 2;
+}

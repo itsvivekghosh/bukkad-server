@@ -1,12 +1,11 @@
-go 1.26.4
+go 1.26.0
 
 use (
+	./gen/go
+	./platform
 	./services/admin
+	./services/auth
 	./services/catalog
 	./services/commerce
-	./services/engagement
-	./services/gateway
-	./services/identity
-	./services/platform-lib
-	./tests/contract
+	./services/tenant
 )
