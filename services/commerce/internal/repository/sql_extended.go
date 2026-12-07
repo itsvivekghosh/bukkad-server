@@ -191,7 +191,7 @@ func (r *SQLGiftOrderRepository) FindByID(ctx context.Context, id int64) (*entit
 }
 
 func (r *SQLGiftOrderRepository) FindByGiftCardID(ctx context.Context, giftCardID int64) ([]*entity.GiftOrder, error) {
-	rows, err := r.db.QueryContext(ctx, `SELECT id, gift_card_id, buyer_id, recipient, amount, status, created_at FROM gift_orders WHERE gift_card_id = $1 ORDER BY created_at DESC`, giftCardID)
+	rows, err := r.db.QueryContext(ctx, `SELECT id, gift_card_id, buyer_id, recipient, amount, status, created_at FROM gift_orders WHERE gift_card_id = $1 ORDER BY created_at DESC LIMIT 100`, giftCardID)
 	if err != nil {
 		return nil, err
 	}
@@ -237,7 +237,7 @@ func (r *SQLGroupOrderMemberRepository) Create(ctx context.Context, m *entity.Gr
 }
 
 func (r *SQLGroupOrderMemberRepository) FindByGroupID(ctx context.Context, groupID int64) ([]*entity.GroupOrderMember, error) {
-	rows, err := r.db.QueryContext(ctx, `SELECT id, group_id, user_id, joined_at FROM group_order_members WHERE group_id = $1 ORDER BY joined_at`, groupID)
+	rows, err := r.db.QueryContext(ctx, `SELECT id, group_id, user_id, joined_at FROM group_order_members WHERE group_id = $1 ORDER BY joined_at LIMIT 100`, groupID)
 	if err != nil {
 		return nil, err
 	}
@@ -254,7 +254,7 @@ func (r *SQLGroupOrderMemberRepository) FindByGroupID(ctx context.Context, group
 }
 
 func (r *SQLGroupOrderMemberRepository) FindByUserID(ctx context.Context, userID int64) ([]*entity.GroupOrderMember, error) {
-	rows, err := r.db.QueryContext(ctx, `SELECT id, group_id, user_id, joined_at FROM group_order_members WHERE user_id = $1 ORDER BY joined_at DESC`, userID)
+	rows, err := r.db.QueryContext(ctx, `SELECT id, group_id, user_id, joined_at FROM group_order_members WHERE user_id = $1 ORDER BY joined_at DESC LIMIT 100`, userID)
 	if err != nil {
 		return nil, err
 	}
@@ -339,7 +339,7 @@ func (r *SQLOrderEtaSnapshotRepository) Create(ctx context.Context, s *entity.Or
 }
 
 func (r *SQLOrderEtaSnapshotRepository) FindByOrderID(ctx context.Context, orderID int64) ([]*entity.OrderEtaSnapshot, error) {
-	rows, err := r.db.QueryContext(ctx, `SELECT id, order_id, eta_minutes, created_at FROM order_eta_snapshots WHERE order_id = $1 ORDER BY created_at DESC`, orderID)
+	rows, err := r.db.QueryContext(ctx, `SELECT id, order_id, eta_minutes, created_at FROM order_eta_snapshots WHERE order_id = $1 ORDER BY created_at DESC LIMIT 100`, orderID)
 	if err != nil {
 		return nil, err
 	}
@@ -695,7 +695,7 @@ func (r *SQLCityConfigRepository) FindByName(ctx context.Context, name string) (
 }
 
 func (r *SQLCityConfigRepository) FindActive(ctx context.Context) ([]*entity.CityConfig, error) {
-	rows, err := r.db.QueryContext(ctx, `SELECT id, name, is_active FROM city_configs WHERE is_active = true ORDER BY name`)
+	rows, err := r.db.QueryContext(ctx, `SELECT id, name, is_active FROM city_configs WHERE is_active = true ORDER BY name LIMIT 100`)
 	if err != nil {
 		return nil, err
 	}
@@ -748,7 +748,7 @@ func (r *SQLDeliveryZoneRepository) FindByID(ctx context.Context, id int64) (*en
 }
 
 func (r *SQLDeliveryZoneRepository) FindByCityID(ctx context.Context, cityID int64) ([]*entity.DeliveryZone, error) {
-	rows, err := r.db.QueryContext(ctx, `SELECT id, name, city_id, is_active FROM delivery_zones WHERE city_id = $1 AND is_active = true`, cityID)
+	rows, err := r.db.QueryContext(ctx, `SELECT id, name, city_id, is_active FROM delivery_zones WHERE city_id = $1 AND is_active = true LIMIT 100`, cityID)
 	if err != nil {
 		return nil, err
 	}
@@ -765,7 +765,7 @@ func (r *SQLDeliveryZoneRepository) FindByCityID(ctx context.Context, cityID int
 }
 
 func (r *SQLDeliveryZoneRepository) FindActive(ctx context.Context) ([]*entity.DeliveryZone, error) {
-	rows, err := r.db.QueryContext(ctx, `SELECT id, name, city_id, is_active FROM delivery_zones WHERE is_active = true ORDER BY name`)
+	rows, err := r.db.QueryContext(ctx, `SELECT id, name, city_id, is_active FROM delivery_zones WHERE is_active = true ORDER BY name LIMIT 100`)
 	if err != nil {
 		return nil, err
 	}
@@ -859,7 +859,7 @@ func (r *SQLRiderDeliveryBatchOrderRepository) Create(ctx context.Context, bo *e
 }
 
 func (r *SQLRiderDeliveryBatchOrderRepository) FindByBatchID(ctx context.Context, batchID int64) ([]*entity.RiderDeliveryBatchOrder, error) {
-	rows, err := r.db.QueryContext(ctx, `SELECT id, batch_id, order_id FROM rider_delivery_batch_orders WHERE batch_id = $1`, batchID)
+	rows, err := r.db.QueryContext(ctx, `SELECT id, batch_id, order_id FROM rider_delivery_batch_orders WHERE batch_id = $1 LIMIT 100`, batchID)
 	if err != nil {
 		return nil, err
 	}
@@ -876,7 +876,7 @@ func (r *SQLRiderDeliveryBatchOrderRepository) FindByBatchID(ctx context.Context
 }
 
 func (r *SQLRiderDeliveryBatchOrderRepository) FindByOrderID(ctx context.Context, orderID int64) ([]*entity.RiderDeliveryBatchOrder, error) {
-	rows, err := r.db.QueryContext(ctx, `SELECT id, batch_id, order_id FROM rider_delivery_batch_orders WHERE order_id = $1`, orderID)
+	rows, err := r.db.QueryContext(ctx, `SELECT id, batch_id, order_id FROM rider_delivery_batch_orders WHERE order_id = $1 LIMIT 100`, orderID)
 	if err != nil {
 		return nil, err
 	}
@@ -974,7 +974,7 @@ func (r *SQLZoneSurgeRuleRepository) FindByID(ctx context.Context, id int64) (*e
 }
 
 func (r *SQLZoneSurgeRuleRepository) FindByZoneID(ctx context.Context, zoneID int64) ([]*entity.ZoneSurgeRule, error) {
-	rows, err := r.db.QueryContext(ctx, `SELECT id, zone_id, multiplier, is_active FROM zone_surge_rules WHERE zone_id = $1 ORDER BY is_active DESC, multiplier DESC`, zoneID)
+	rows, err := r.db.QueryContext(ctx, `SELECT id, zone_id, multiplier, is_active FROM zone_surge_rules WHERE zone_id = $1 ORDER BY is_active DESC, multiplier DESC LIMIT 100`, zoneID)
 	if err != nil {
 		return nil, err
 	}

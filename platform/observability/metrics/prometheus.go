@@ -21,6 +21,20 @@ var (
 		Buckets: []float64{.005, .01, .025, .05, .1, .25, .5, 1, 2.5, 5},
 	}, []string{"service", "method", "path"})
 
+	// HTTPClientDuration tracks outbound HTTP client call latency.
+	// Label set matches platform/client/httpclient.go (service, method, status, status_code).
+	HTTPClientDuration = promauto.NewHistogramVec(prometheus.HistogramOpts{
+		Name:    "http_client_duration_seconds",
+		Help:    "HTTP client call latency in seconds",
+		Buckets: []float64{.005, .01, .025, .05, .1, .25, .5, 1, 2.5, 5},
+	}, []string{"service", "method", "status", "status_code"})
+
+	// HTTPClientRequestsTotal counts outbound HTTP client calls.
+	HTTPClientRequestsTotal = promauto.NewCounterVec(prometheus.CounterOpts{
+		Name: "http_client_requests_total",
+		Help: "Total number of outbound HTTP client requests",
+	}, []string{"service", "method", "status", "status_code"})
+
 	HTTPRequestSize = promauto.NewHistogramVec(prometheus.HistogramOpts{
 		Name:    "http_request_size_bytes",
 		Help:    "HTTP request size in bytes",
@@ -172,4 +186,97 @@ func RecordOrder(tenantID, status string) {
 
 func RecordRevenue(tenantID, currency string, amount float64) {
 	RevenueTotal.WithLabelValues(tenantID, currency).Add(amount)
+}
+
+// Generic metrics functions for circuit breaker and other custom metrics
+var (
+	// Circuit breaker metrics
+	circuitBreakerState = promauto.NewGaugeVec(prometheus.GaugeOpts{
+		Name: "circuit_breaker_state",
+		Help: "Circuit breaker state (0=closed, 1=open, 2=half-open)",
+	}, []string{"service"})
+
+	circuitBreakerTripsTotal = promauto.NewCounterVec(prometheus.CounterOpts{
+		Name: "circuit_breaker_trips_total",
+		Help: "Total number of circuit breaker trips",
+	}, []string{"service"})
+
+	circuitBreakerRequestsTotal = promauto.NewCounterVec(prometheus.CounterOpts{
+		Name: "circuit_breaker_requests_total",
+		Help: "Total number of requests through circuit breaker",
+	}, []string{"service"})
+
+	circuitBreakerFailuresTotal = promauto.NewCounterVec(prometheus.CounterOpts{
+		Name: "circuit_breaker_failures_total",
+		Help: "Total number of failures through circuit breaker",
+	}, []string{"service"})
+
+	circuitBreakerSuccessesTotal = promauto.NewCounterVec(prometheus.CounterOpts{
+		Name: "circuit_breaker_successes_total",
+		Help: "Total number of successes through circuit breaker",
+	}, []string{"service"})
+
+	circuitBreakerConsecutiveFailures = promauto.NewGaugeVec(prometheus.GaugeOpts{
+		Name: "circuit_breaker_consecutive_failures",
+		Help: "Current consecutive failures",
+	}, []string{"service"})
+
+	circuitBreakerConsecutiveSuccesses = promauto.NewGaugeVec(prometheus.GaugeOpts{
+		Name: "circuit_breaker_consecutive_successes",
+		Help: "Current consecutive successes",
+	}, []string{"service"})
+)
+
+// RecordGauge records a gauge metric with labels
+func RecordGauge(name string, value float64, labels ...prometheus.Labels) {
+	switch name {
+	case "circuit_breaker_state":
+		for _, l := range labels {
+			circuitBreakerState.With(l).Set(value)
+		}
+	case "circuit_breaker_consecutive_failures":
+		for _, l := range labels {
+			circuitBreakerConsecutiveFailures.With(l).Set(value)
+		}
+	case "circuit_breaker_consecutive_successes":
+		for _, l := range labels {
+			circuitBreakerConsecutiveSuccesses.With(l).Set(value)
+		}
+	}
+}
+
+// IncrementCounter increments a counter metric with labels
+func IncrementCounter(name string, value float64, labels ...prometheus.Labels) {
+	switch name {
+	case "circuit_breaker_trips_total":
+		for _, l := range labels {
+			circuitBreakerTripsTotal.With(l).Add(value)
+		}
+	case "circuit_breaker_requests_total":
+		for _, l := range labels {
+			circuitBreakerRequestsTotal.With(l).Add(value)
+		}
+	case "circuit_breaker_failures_total":
+		for _, l := range labels {
+			circuitBreakerFailuresTotal.With(l).Add(value)
+		}
+	case "circuit_breaker_successes_total":
+		for _, l := range labels {
+			circuitBreakerSuccessesTotal.With(l).Add(value)
+		}
+	case "http_client_requests_total":
+		for _, l := range labels {
+			HTTPClientRequestsTotal.With(l).Add(value)
+		}
+	}
+}
+
+// RecordHistogram records a histogram metric with labels
+func RecordHistogram(name string, value float64, labels ...prometheus.Labels) {
+	switch name {
+	case "http_client_duration_seconds":
+		for _, l := range labels {
+			HTTPClientDuration.With(l).Observe(value)
+		}
+	}
 }

@@ -644,3 +644,373 @@ type DataExportJobFilter struct {
 }
 
 // RestaurantPerformanceFilter narrows restaurant performance listings.
+
+// ==================== ANALYTICS & FRAUD TYPES ====================
+
+type OperationsDashboard struct {
+	TotalOrders    int64   `json:"total_orders"`
+	TotalRevenue   float64 `json:"total_revenue"`
+	ActiveUsers    int64   `json:"active_users"`
+	AvgOrderValue  float64 `json:"avg_order_value"`
+	RetentionRate  float64 `json:"retention_rate"`
+}
+
+type FraudSummary struct {
+	TotalEvents    int64   `json:"total_events"`
+	PendingReview  int64   `json:"pending_review"`
+	ResolvedToday  int64   `json:"resolved_today"`
+	FraudRate      float64 `json:"fraud_rate"`
+}
+
+type AdminFraudEventFilter struct {
+	Status   *string
+	Page     int
+	PageSize int
+}
+
+type FraudEvent struct {
+	ID          uuid.UUID `json:"id"`
+	OrderID     string    `json:"order_id"`
+	CustomerID  uuid.UUID `json:"customer_id"`
+	Reason      string    `json:"reason"`
+	Status      string    `json:"status"`
+	Amount      float64   `json:"amount"`
+	CreatedAt   time.Time `json:"created_at"`
+}
+
+type FraudDashboard struct {
+	TotalEvents   int64   `json:"total_events"`
+	OpenCases     int64   `json:"open_cases"`
+	ResolvedCases int64   `json:"resolved_cases"`
+	TotalAmount   float64 `json:"total_amount"`
+}
+
+type AdminFraudReviewQueueFilter struct {
+	Page     int
+	PageSize int
+}
+
+type FraudReviewQueueItem struct {
+	ID         uuid.UUID `json:"id"`
+	EventID    uuid.UUID `json:"event_id"`
+	OrderID    string    `json:"order_id"`
+	CustomerID uuid.UUID `json:"customer_id"`
+	Reason     string    `json:"reason"`
+	Amount     float64   `json:"amount"`
+	Priority   string    `json:"priority"`
+	CreatedAt  time.Time `json:"created_at"`
+}
+
+// ==================== REVENUE & GROWTH TYPES ====================
+
+type RevenueFilter struct {
+	Period *string
+	Page   int
+	Size   int
+}
+
+type RevenueData struct {
+	TotalRevenue decimal.Decimal `json:"total_revenue"`
+	TotalOrders  int64           `json:"total_orders"`
+	AvgOrderValue decimal.Decimal `json:"avg_order_value"`
+}
+
+type AdminGrowthFilter struct {
+	Page     int
+	PageSize int
+}
+
+type RestaurantGrowth struct {
+	RestaurantID   uuid.UUID `json:"restaurant_id"`
+	Name           string    `json:"name"`
+	OrderCount     int64     `json:"order_count"`
+	Revenue        float64   `json:"revenue"`
+	GrowthRate     float64   `json:"growth_rate"`
+}
+
+// RestaurantModerationFilter narrows restaurant moderation listings.
+type RestaurantModerationFilter struct {
+	RestaurantID *uuid.UUID
+	Status       *string
+	Page         int
+	PageSize     int
+}
+
+// UserModerationFilter narrows user moderation listings.
+type UserModerationFilter struct {
+	UserID *uuid.UUID
+	Status *string
+	Page   int
+	Size   int
+}
+
+// PaymentExportFilter narrows payment export queries.
+type PaymentExportFilter struct {
+	DateFrom *time.Time
+	DateTo   *time.Time
+	Page     int
+	Size     int
+}
+
+// RestaurantExportFilter narrows restaurant export queries.
+type RestaurantExportFilter struct {
+	DateFrom *time.Time
+	DateTo   *time.Time
+	Page     int
+	Size     int
+}
+
+// RiderExportFilter narrows rider export queries.
+type RiderExportFilter struct {
+	DateFrom *time.Time
+	DateTo   *time.Time
+	Page     int
+	Size     int
+}
+
+// ==================== MISSING MODELS FOR GAP ANALYSIS ====================
+
+// FraudAlertRequest represents a request to create a fraud alert
+type FraudAlertRequest struct {
+	OrderID     string  `json:"order_id" binding:"required"`
+	CustomerID  uuid.UUID `json:"customer_id" binding:"required"`
+	Reason      string  `json:"reason" binding:"required"`
+	Amount      float64 `json:"amount" binding:"required"`
+	Description string  `json:"description,omitempty"`
+}
+
+// APIKeyRequest represents a request to create an API key
+type APIKeyRequest struct {
+	Name        string   `json:"name" binding:"required"`
+	Permissions []string `json:"permissions"`
+	ExpiresAt   *time.Time `json:"expires_at,omitempty"`
+}
+
+// APIKey represents an API key
+type APIKey struct {
+	ID          uuid.UUID `json:"id" db:"id"`
+	Name        string    `json:"name" db:"name"`
+	KeyHash     string    `json:"-" db:"key_hash"`
+	Prefix      string    `json:"prefix" db:"prefix"`
+	Permissions []string  `json:"permissions" db:"permissions"`
+	ExpiresAt   *time.Time `json:"expires_at,omitempty" db:"expires_at"`
+	LastUsedAt  *time.Time `json:"last_used_at,omitempty" db:"last_used_at"`
+	CreatedAt   time.Time `json:"created_at" db:"created_at"`
+	UpdatedAt   time.Time `json:"updated_at" db:"updated_at"`
+}
+
+// APIKeyFilter narrows API key listings
+type APIKeyFilter struct {
+	Name      *string
+	Page      int
+	PageSize  int
+}
+
+// ExportRequest represents a request to create an export
+type ExportRequest struct {
+	Type        string     `json:"type" binding:"required"` // payments, restaurants, riders
+	DateFrom    *time.Time `json:"date_from,omitempty"`
+	DateTo      *time.Time `json:"date_to,omitempty"`
+	Format      string     `json:"format,omitempty"` // csv, json
+	Email       string     `json:"email,omitempty"`  // send to email when complete
+}
+
+// FraudReviewActionRequest represents a request to review a fraud event
+type FraudReviewActionRequest struct {
+	Action string `json:"action" binding:"required"` // approve, reject, escalate
+	Reason string `json:"reason" binding:"required"`
+}
+
+// DLQReprocessRequest represents a request to reprocess a DLQ entry
+type DLQReprocessRequest struct {
+	EntryID     uuid.UUID `json:"entry_id" binding:"required"`
+	MaxRetries  *int      `json:"max_retries,omitempty"`
+}
+
+// DLQBatchReprocessRequest represents a request to batch reprocess DLQ entries
+type DLQBatchReprocessRequest struct {
+	QueueName   string   `json:"queue_name" binding:"required"`
+	MaxEntries  int      `json:"max_entries" binding:"required,min=1,max=1000"`
+	MaxRetries  *int     `json:"max_retries,omitempty"`
+	EntryIDs    []uuid.UUID `json:"entry_ids,omitempty"`
+}
+
+// DLQSkipRequest represents a request to skip a DLQ entry
+type DLQSkipRequest struct {
+	EntryID uuid.UUID `json:"entry_id" binding:"required"`
+	Reason  string    `json:"reason,omitempty"`
+}
+
+// ComplianceAuditFilter narrows compliance audit log listings
+type ComplianceAuditFilter struct {
+	UserID    *uuid.UUID
+	Action    *string
+	Resource  *string
+	DateFrom  *time.Time
+	DateTo    *time.Time
+	Page      int
+	PageSize  int
+}
+
+// UserConsentRequest represents a request to create a user consent
+type UserConsentRequest struct {
+	Purpose       string    `json:"purpose" binding:"required"`
+	Consented     bool      `json:"consented" binding:"required"`
+	ConsentedAt   time.Time `json:"consented_at" binding:"required"`
+	ExpiresAt     *time.Time `json:"expires_at,omitempty"`
+	LegalBasis    string    `json:"legal_basis,omitempty"`
+}
+
+// UserConsentDeleteRequest represents a request to delete a user consent
+type UserConsentDeleteRequest struct {
+	Purpose string `json:"purpose" binding:"required"`
+}
+
+// SupportTicketStatusUpdateRequest represents a request to update a ticket's status
+type SupportTicketStatusUpdateRequest struct {
+	Status          string `json:"status" binding:"required"`
+	ResolutionNotes string `json:"resolution_notes,omitempty"`
+}
+
+// ==================== MISSING MODELS FOR SERVICE METHODS ====================
+
+// FraudAlert represents a fraud alert
+type FraudAlert struct {
+	ID          uuid.UUID `json:"id" db:"id"`
+	OrderID     string    `json:"order_id" db:"order_id"`
+	CustomerID  uuid.UUID `json:"customer_id" db:"customer_id"`
+	Reason      string    `json:"reason" db:"reason"`
+	Amount      float64   `json:"amount" db:"amount"`
+	Description string    `json:"description,omitempty" db:"description"`
+	Status      string    `json:"status" db:"status"`
+	CreatedAt   time.Time `json:"created_at" db:"created_at"`
+	UpdatedAt   time.Time `json:"updated_at" db:"updated_at"`
+}
+
+// RestaurantStats represents restaurant statistics
+type RestaurantStats struct {
+	TotalRestaurants     int64   `json:"total_restaurants"`
+	ActiveRestaurants    int64   `json:"active_restaurants"`
+	PendingModeration    int64   `json:"pending_moderation"`
+	SuspendedRestaurants int64   `json:"suspended_restaurants"`
+	AvgRating            float64 `json:"avg_rating"`
+	TotalRevenue         float64 `json:"total_revenue"`
+}
+
+// GrowthFraudSummary represents growth fraud summary
+type GrowthFraudSummary struct {
+	TotalFraudEvents  int64            `json:"total_fraud_events"`
+	PendingReview     int64            `json:"pending_review"`
+	ResolvedToday     int64            `json:"resolved_today"`
+	FraudRate         float64          `json:"fraud_rate"`
+	TopFraudTypes     []FraudTypeCount `json:"top_fraud_types"`
+}
+
+type FraudTypeCount struct {
+	Type  string `json:"type"`
+	Count int64  `json:"count"`
+}
+
+// Dashboard represents admin dashboard
+type Dashboard struct {
+	TotalOrders      int64   `json:"total_orders"`
+	TotalRevenue     float64 `json:"total_revenue"`
+	ActiveUsers      int64   `json:"active_users"`
+	AvgOrderValue    float64 `json:"avg_order_value"`
+	RetentionRate    float64 `json:"retention_rate"`
+	NewUsersToday    int64   `json:"new_users_today"`
+	OrdersToday      int64   `json:"orders_today"`
+	RevenueToday     float64 `json:"revenue_today"`
+}
+
+// ExportJob represents an export job
+type ExportJob struct {
+	ID          uuid.UUID  `json:"id" db:"id"`
+	Type        string     `json:"type" db:"type"`
+	Status      string     `json:"status" db:"status"`
+	FilePath    string     `json:"file_path,omitempty" db:"file_path"`
+	CreatedAt   time.Time  `json:"created_at" db:"created_at"`
+	CompletedAt *time.Time `json:"completed_at,omitempty" db:"completed_at"`
+}
+
+// ChurnUser represents a high-risk churn user
+type ChurnUser struct {
+	UserID      uuid.UUID  `json:"user_id"`
+	Email       string     `json:"email"`
+	RiskScore   float64    `json:"risk_score"`
+	LastOrderAt *time.Time `json:"last_order_at,omitempty"`
+	TotalOrders int64      `json:"total_orders"`
+	TotalSpent  float64    `json:"total_spent"`
+}
+
+// ExperimentExposuresResponse represents experiment exposures response
+type ExperimentExposuresResponse struct {
+	ExperimentKey  string         `json:"experiment_key"`
+	Counts         map[string]int64 `json:"counts"`
+	TotalExposures int64          `json:"total_exposures"`
+}
+
+// FraudScore represents a fraud score
+type FraudScore struct {
+	UserID      uuid.UUID `json:"user_id"`
+	Score       float64   `json:"score"`
+	RiskLevel   string    `json:"risk_level"`
+	Factors     []string  `json:"factors"`
+	CalculatedAt time.Time `json:"calculated_at"`
+}
+
+// ComplianceAuditLog represents a compliance audit log
+type ComplianceAuditLog struct {
+	ID        uuid.UUID `json:"id" db:"id"`
+	UserID    uuid.UUID `json:"user_id" db:"user_id"`
+	Action    string    `json:"action" db:"action"`
+	Resource  string    `json:"resource" db:"resource"`
+	Details   string    `json:"details,omitempty" db:"details"`
+	IPAddress string    `json:"ip_address,omitempty" db:"ip_address"`
+	UserAgent string    `json:"user_agent,omitempty" db:"user_agent"`
+	CreatedAt time.Time `json:"created_at" db:"created_at"`
+}
+
+// UserConsent represents a user consent
+type UserConsent struct {
+	ID           uuid.UUID  `json:"id" db:"id"`
+	UserID       uuid.UUID  `json:"user_id" db:"user_id"`
+	Purpose      string     `json:"purpose" db:"purpose"`
+	Consented    bool       `json:"consented" db:"consented"`
+	ConsentedAt  time.Time  `json:"consented_at" db:"consented_at"`
+	ExpiresAt    *time.Time `json:"expires_at,omitempty" db:"expires_at"`
+	LegalBasis   string     `json:"legal_basis,omitempty" db:"legal_basis"`
+	CreatedAt    time.Time  `json:"created_at" db:"created_at"`
+	UpdatedAt    time.Time  `json:"updated_at" db:"updated_at"`
+}
+
+// ==================== PROMOTION MODELS ====================
+
+// PromotionRequest represents a request to create/update a promotion
+type PromotionRequest struct {
+	Name        string     `json:"name" binding:"required"`
+	Description string     `json:"description,omitempty"`
+	Type        string     `json:"type" binding:"required"` // percentage, flat, free_delivery
+	Value       float64    `json:"value" binding:"required"`
+	MinOrder    float64    `json:"min_order,omitempty"`
+	MaxDiscount float64    `json:"max_discount,omitempty"`
+	StartDate   *time.Time `json:"start_date,omitempty"`
+	EndDate     *time.Time `json:"end_date,omitempty"`
+	IsActive    bool       `json:"is_active"`
+}
+
+// Promotion represents a promotion
+type Promotion struct {
+	ID          uuid.UUID  `json:"id" db:"id"`
+	Name        string     `json:"name" db:"name"`
+	Description string     `json:"description,omitempty" db:"description"`
+	Type        string     `json:"type" db:"type"`
+	Value       float64    `json:"value" db:"value"`
+	MinOrder    float64    `json:"min_order" db:"min_order"`
+	MaxDiscount float64    `json:"max_discount" db:"max_discount"`
+	StartDate   *time.Time `json:"start_date,omitempty" db:"start_date"`
+	EndDate     *time.Time `json:"end_date,omitempty" db:"end_date"`
+	Status      string     `json:"status" db:"status"`
+	CreatedAt   time.Time  `json:"created_at" db:"created_at"`
+	UpdatedAt   time.Time  `json:"updated_at" db:"updated_at"`
+}

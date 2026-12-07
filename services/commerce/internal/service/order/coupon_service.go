@@ -9,17 +9,16 @@ import (
 	order_repo "github.com/bhukkad/commerce/internal/repository/order"
 	"github.com/bhukkad/commerce/pkg/kafka"
 	"github.com/bhukkad/commerce/pkg/redis"
-	"github.com/shopspring/decimal"
 )
 
 type CouponService struct {
-	repo  *order_repo.Repository
-	kafka *kafka.Producer
-	redis *redis.Client
+	repo    order_repo.RepositoryInterface
+	kafkaCl kafka.ProducerInterface
+	redis   redis.ClientInterface
 }
 
-func NewCouponService(repo *order_repo.Repository, kafkaProducer *kafka.Producer, redisClient *redis.Client) *CouponService {
-	return &CouponService{repo: repo, kafka: kafkaProducer, redis: redisClient}
+func NewCouponService(repo order_repo.RepositoryInterface, kafkaProducer kafka.ProducerInterface, redisClient redis.ClientInterface) *CouponService {
+	return &CouponService{repo: repo, kafkaCl: kafkaProducer, redis: redisClient}
 }
 
 func (s *CouponService) CreateCoupon(ctx context.Context, c *order_domain.Coupon) (*order_domain.Coupon, error) {
@@ -51,7 +50,7 @@ func (s *CouponService) ListCoupons(ctx context.Context, filter order_domain.Cou
 	return coupons, err
 }
 
-func (s *CouponService) ValidateCoupon(ctx context.Context, code string, subtotal decimal.Decimal, customerID int64) (*order_domain.Coupon, error) {
+func (s *CouponService) ValidateCoupon(ctx context.Context, code string, subtotal float64, customerID int64) (*order_domain.Coupon, error) {
 	coupon, err := s.repo.GetCouponByCode(ctx, code)
 	if err != nil {
 		return nil, err
@@ -69,7 +68,7 @@ func (s *CouponService) ValidateCoupon(ctx context.Context, code string, subtota
 		return nil, fmt.Errorf("coupon has expired or not yet valid")
 	}
 
-	if coupon.MinimumOrderAmount != nil && subtotal.LessThan(*coupon.MinimumOrderAmount) {
+	if coupon.MinimumOrderAmount != nil && subtotal < *coupon.MinimumOrderAmount {
 		return nil, fmt.Errorf("minimum order amount not met")
 	}
 
@@ -107,4 +106,26 @@ func (s *CouponService) GetCouponUsageCountByCustomer(ctx context.Context, coupo
 		}
 	}
 	return count, nil
+}
+
+func (s *CouponService) GetCouponUsageCount(ctx context.Context, couponID int64) (int, error) {
+	usages, err := s.repo.GetCouponUsages(ctx, couponID)
+	if err != nil {
+		return 0, err
+	}
+	return len(usages), nil
+}
+
+func (s *CouponService) CalculateDiscount(coupon *order_domain.Coupon, subtotal float64) float64 {
+	switch coupon.DiscountType {
+	case "PERCENTAGE":
+		return subtotal * coupon.DiscountValue / 100
+	case "FIXED":
+		if coupon.DiscountValue > subtotal {
+			return subtotal
+		}
+		return coupon.DiscountValue
+	default:
+		return 0
+	}
 }

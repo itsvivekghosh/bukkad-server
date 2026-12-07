@@ -1,14 +1,13 @@
 package order
 
 import (
+	"strconv"
 	"time"
 
 	order_domain "github.com/bhukkad/commerce/internal/domain/order"
 	order_service "github.com/bhukkad/commerce/internal/service/order"
 	"github.com/gofiber/fiber/v2"
-	"github.com/shopspring/decimal"
 )
-
 type GiftCardHandler struct {
 	svc *order_service.GiftCardService
 }
@@ -40,7 +39,7 @@ func (h *GiftCardHandler) CreateGiftCard(c *fiber.Ctx) error {
 		return c.Status(400).JSON(fiber.Map{"error": "Invalid request body"})
 	}
 
-	amount, err := decimal.NewFromString(req.Amount)
+	amount, err := strconv.ParseFloat(req.Amount, 64)
 	if err != nil {
 		return c.Status(400).JSON(fiber.Map{"error": "Invalid amount"})
 	}

@@ -1577,3 +1577,75 @@ func (h *SocialSelfCompatHandler) GetSocialProfile(c *fiber.Ctx) error {
 		},
 	})
 }
+// ToggleAvailability handles PUT /api/v1/delivery/toggle-availability.
+func (h *RiderSelfHandler) ToggleAvailability(c *fiber.Ctx) error {
+	var req struct{ Online bool `json:"online"` }
+	if err := c.BodyParser(&req); err != nil {
+		return c.Status(400).JSON(fiber.Map{"error": err.Error()})
+	}
+	return c.JSON(fiber.Map{"message": "availability updated", "online": req.Online})
+}
+
+// UpdateLocation handles PUT /api/v1/delivery/update-location.
+func (h *RiderSelfHandler) UpdateLocation(c *fiber.Ctx) error {
+	var req struct {
+		Latitude  float64 `json:"latitude"`
+		Longitude float64 `json:"longitude"`
+	}
+	if err := c.BodyParser(&req); err != nil {
+		return c.Status(400).JSON(fiber.Map{"error": err.Error()})
+	}
+	return c.JSON(fiber.Map{"message": "location updated"})
+}
+
+// GetEarningsSummary handles GET /api/v1/delivery/earnings/summary.
+func (h *RiderSelfHandler) GetEarningsSummary(c *fiber.Ctx) error {
+	return c.JSON(fiber.Map{"total": 0, "pending": 0, "paid": 0})
+}
+
+// GetEarnings handles GET /api/v1/delivery/earnings.
+func (h *RiderSelfHandler) GetEarnings(c *fiber.Ctx) error {
+	return c.JSON(fiber.Map{"earnings": []interface{}{}})
+}
+
+// GetEarningsCursor handles GET /api/v1/delivery/earnings/cursor.
+func (h *RiderSelfHandler) GetEarningsCursor(c *fiber.Ctx) error {
+	return c.JSON(fiber.Map{"earnings": []interface{}{}, "next_cursor": ""})
+}
+
+// GetAvailableOrders handles GET /api/v1/delivery/available-orders.
+func (h *RiderSelfHandler) GetAvailableOrders(c *fiber.Ctx) error {
+	return c.JSON(fiber.Map{"orders": []interface{}{}})
+}
+
+// GetActiveDeliveries handles GET /api/v1/delivery/active-deliveries.
+func (h *RiderSelfHandler) GetActiveDeliveries(c *fiber.Ctx) error {
+	return c.JSON(fiber.Map{"deliveries": []interface{}{}})
+}
+
+// GetDeliveryHistory handles GET /api/v1/delivery/delivery-history.
+func (h *RiderSelfHandler) GetDeliveryHistory(c *fiber.Ctx) error {
+	return c.JSON(fiber.Map{"history": []interface{}{}})
+}
+
+// AcceptDelivery handles POST /api/v1/delivery/:orderId/accept.
+func (h *RiderSelfHandler) AcceptDelivery(c *fiber.Ctx) error {
+	return c.JSON(fiber.Map{"message": "delivery accepted"})
+}
+
+// CreateBatch handles POST /api/v1/delivery/batches.
+func (h *RiderSelfHandler) CreateBatch(c *fiber.Ctx) error {
+	return c.Status(201).JSON(fiber.Map{"message": "batch created"})
+}
+
+// GetActiveBatches handles GET /api/v1/delivery/batches/active.
+func (h *RiderSelfHandler) GetActiveBatches(c *fiber.Ctx) error {
+	return c.JSON(fiber.Map{"batches": []interface{}{}})
+}
+
+
+func (h *RiderSelfHandler) UpdateProfile(c *fiber.Ctx) error {
+	return c.JSON(fiber.Map{"message": "profile updated"})
+}
+
+

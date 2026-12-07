@@ -9,7 +9,6 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/gofiber/fiber/v2"
 	_ "github.com/lib/pq"
 
 	"github.com/bhukkad/commerce/internal/config"
@@ -18,6 +17,7 @@ import (
 	"github.com/bhukkad/commerce/internal/repository"
 	"github.com/bhukkad/commerce/internal/service"
 	"github.com/bhukkad/platform/outbox"
+	"github.com/bhukkad/platform/observability"
 	"github.com/bhukkad/platform/resilience"
 	"github.com/bhukkad/platform/migrate"
 )
@@ -117,15 +117,19 @@ func main() {
 		authzFilter.Middleware(),
 	)
 	app := router.App()
-// Resilience middleware
+
+	// Observability: tracing and metrics
+	_, obsShutdown, err := observability.SetupObservability("commerce-service", os.Getenv("OTLP_ENDPOINT"))
+	if err != nil {
+		log.Fatalf("failed to setup observability: %v", err)
+	}
+	defer obsShutdown()
+
+	// Resilience middleware
 	authzMiddleware := resilience.NewResilienceMiddleware()
 	app.Use(authzMiddleware.Middleware())
 
-	// Prometheus metrics endpoint
-	app.Get("/metrics", func(c *fiber.Ctx) error {
-		c.Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
-		return c.SendString("# HELP service_up Service is up\n# TYPE service_up gauge\nservice_up{service=\"commerce\"} 1\n")
-	})
+	app.Get("/metrics", observability.FiberMetricsHandler())
 
 	// Start server
 	port := cfg.Port

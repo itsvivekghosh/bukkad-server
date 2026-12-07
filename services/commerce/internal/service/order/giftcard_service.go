@@ -9,17 +9,16 @@ import (
 	order_repo "github.com/bhukkad/commerce/internal/repository/order"
 	"github.com/bhukkad/commerce/pkg/kafka"
 	"github.com/bhukkad/commerce/pkg/redis"
-	"github.com/shopspring/decimal"
 )
 
 type GiftCardService struct {
-	repo  *order_repo.Repository
-	kafka *kafka.Producer
-	redis *redis.Client
+	repo    order_repo.RepositoryInterface
+	kafkaCl kafka.ProducerInterface
+	redis   redis.ClientInterface
 }
 
-func NewGiftCardService(repo *order_repo.Repository, kafkaProducer *kafka.Producer, redisClient *redis.Client) *GiftCardService {
-	return &GiftCardService{repo: repo, kafka: kafkaProducer, redis: redisClient}
+func NewGiftCardService(repo order_repo.RepositoryInterface, kafkaProducer kafka.ProducerInterface, redisClient redis.ClientInterface) *GiftCardService {
+	return &GiftCardService{repo: repo, kafkaCl: kafkaProducer, redis: redisClient}
 }
 
 func (s *GiftCardService) CreateGiftCard(ctx context.Context, g *order_domain.GiftCard) (*order_domain.GiftCard, error) {
@@ -37,7 +36,7 @@ func (s *GiftCardService) RedeemGiftCard(ctx context.Context, code string, custo
 	return s.repo.RedeemGiftCard(ctx, code, customerID)
 }
 
-func (s *GiftCardService) GetBalance(ctx context.Context, code string) (*decimal.Decimal, error) {
+func (s *GiftCardService) GetBalance(ctx context.Context, code string) (*float64, error) {
 	gc, err := s.repo.GetGiftCardByCode(ctx, code)
 	if err != nil {
 		return nil, err

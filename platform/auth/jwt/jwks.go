@@ -173,6 +173,12 @@ func (m *JWKSManager) ValidateToken(tokenString string) (*Claims, error) {
 
 		kid, ok := token.Header["kid"].(string)
 		if !ok {
+			// If there's only one key in the JWKS, allow missing kid header
+			if len(m.cache) == 1 {
+				for _, key := range m.cache {
+					return key, nil
+				}
+			}
 			return nil, fmt.Errorf("missing kid header")
 		}
 

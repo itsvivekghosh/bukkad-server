@@ -12,6 +12,8 @@ import (
 	"time"
 
 	"github.com/bhukkad/admin/internal/model"
+	"github.com/bhukkad/platform/client"
+	"github.com/bhukkad/platform/middleware"
 	"github.com/google/uuid"
 	"github.com/shopspring/decimal"
 )
@@ -34,9 +36,17 @@ type HTTPOrderLookup struct {
 }
 
 func NewHTTPOrderLookup(baseURL string) *HTTPOrderLookup {
+	cbConfig := middleware.CreateCircuitBreakerConfigFromEnv("order-service")
+	factory := client.NewHTTPClientFactory()
+	httpClient := factory.CreateClient(client.ClientOptions{
+		ServiceName: "order-service",
+		Timeout:     5 * time.Second,
+		CircuitBreaker: &cbConfig,
+	})
+
 	return &HTTPOrderLookup{
 		BaseURL: strings.TrimRight(baseURL, "/"),
-		Client:  &http.Client{Timeout: 5 * time.Second},
+		Client:  httpClient,
 	}
 }
 
@@ -84,9 +94,17 @@ type HTTPWalletCreditor struct {
 }
 
 func NewHTTPWalletCreditor(baseURL string) *HTTPWalletCreditor {
+	cbConfig := middleware.CreateCircuitBreakerConfigFromEnv("wallet-service")
+	factory := client.NewHTTPClientFactory()
+	httpClient := factory.CreateClient(client.ClientOptions{
+		ServiceName: "wallet-service",
+		Timeout:     5 * time.Second,
+		CircuitBreaker: &cbConfig,
+	})
+
 	return &HTTPWalletCreditor{
 		BaseURL: strings.TrimRight(baseURL, "/"),
-		Client:  &http.Client{Timeout: 5 * time.Second},
+		Client:  httpClient,
 	}
 }
 

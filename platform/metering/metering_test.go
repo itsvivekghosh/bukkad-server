@@ -120,7 +120,7 @@ func TestRollingWindowMetering_GetUsageSeries(t *testing.T) {
 	for _, bucket := range series {
 		total += bucket.Count
 	}
-	assert.GreaterOrEqual(t, total, int64(30))
+	assert.Equal(t, int64(30), total)
 }
 
 func TestRollingWindowMetering_GetCurrentUsage(t *testing.T) {

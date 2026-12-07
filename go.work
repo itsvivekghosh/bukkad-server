@@ -7,5 +7,10 @@ use (
 	./services/auth
 	./services/catalog
 	./services/commerce
+	./services/engagement
+	./services/gateway
+	./services/identity
+	./services/notification
+	./services/platform-lib
 	./services/tenant
 )

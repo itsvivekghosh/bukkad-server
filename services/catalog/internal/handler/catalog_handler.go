@@ -8,21 +8,25 @@ import (
 
 	"github.com/bhukkad/catalog/internal/model"
 	"github.com/bhukkad/catalog/internal/service"
-	"github.com/bhukkad/platform/auth"
 	"github.com/bhukkad/platform/observability/tracing"
 	"go.opentelemetry.io/otel/trace"
 	"github.com/gofiber/fiber/v2"
 	"github.com/google/uuid"
 )
 
+type AuthServiceInterface interface {
+	AuthMiddleware() fiber.Handler
+	RequireAnyRoleMiddleware(roles ...string) fiber.Handler
+}
+
 type CatalogHandler struct {
 	service   *service.CatalogService
-	authSvc   *auth.AuthService
+	authSvc   AuthServiceInterface
 	metrics   interface{}
 	tracer    trace.Tracer
 }
 
-func NewCatalogHandler(svc *service.CatalogService, authSvc *auth.AuthService, metrics interface{}, tracer trace.Tracer) *CatalogHandler {
+func NewCatalogHandler(svc *service.CatalogService, authSvc AuthServiceInterface, metrics interface{}, tracer trace.Tracer) *CatalogHandler {
 	return &CatalogHandler{
 		service: svc,
 		authSvc: authSvc,
@@ -51,6 +55,7 @@ func (h *CatalogHandler) RegisterRoutes(router fiber.Router) {
 	router.Get("/reviews/restaurant/:restaurant_id", h.ListReviewsByRestaurant)
 	router.Get("/search", h.UnifiedSearch)
 	router.Get("/search/suggest", h.SearchSuggest)
+	router.Get("/search/menu-items", h.SearchMenuItems)
 	router.Get("/promo-banners", h.ListPromoBanners)
 	router.Get("/feed", h.GetFeed)
 	router.Get("/search/autocomplete", h.Autocomplete)
@@ -162,6 +167,10 @@ func (h *CatalogHandler) RegisterRoutes(router fiber.Router) {
 
 // SearchRestaurants handles restaurant search
 func (h *CatalogHandler) SearchRestaurants(c *fiber.Ctx) error {
+	if h.service == nil {
+		return c.Status(http.StatusServiceUnavailable).JSON(fiber.Map{"error": "service unavailable"})
+	}
+	
 	var filter model.RestaurantSearchFilter
 	
 	if err := c.QueryParser(&filter); err != nil {
@@ -188,6 +197,10 @@ func (h *CatalogHandler) SearchRestaurants(c *fiber.Ctx) error {
 
 // GetRestaurant returns a restaurant by ID
 func (h *CatalogHandler) GetRestaurant(c *fiber.Ctx) error {
+	if h.service == nil {
+		return c.Status(http.StatusServiceUnavailable).JSON(fiber.Map{"error": "service unavailable"})
+	}
+	
 	idStr := c.Params("id")
 	id, err := uuid.Parse(idStr)
 	if err != nil {
@@ -210,6 +223,10 @@ func (h *CatalogHandler) GetRestaurant(c *fiber.Ctx) error {
 
 // ListCuisines returns all cuisines
 func (h *CatalogHandler) ListCuisines(c *fiber.Ctx) error {
+	if h.service == nil {
+		return c.Status(http.StatusServiceUnavailable).JSON(fiber.Map{"error": "service unavailable"})
+	}
+	
 	ctx, span := h.startSpan(c.Context(), "ListCuisines")
 	defer span.End()
 
@@ -223,6 +240,10 @@ func (h *CatalogHandler) ListCuisines(c *fiber.Ctx) error {
 
 // CreateCuisine creates a new cuisine (admin only)
 func (h *CatalogHandler) CreateCuisine(c *fiber.Ctx) error {
+	if h.service == nil {
+		return c.Status(http.StatusServiceUnavailable).JSON(fiber.Map{"error": "service unavailable"})
+	}
+	
 	var req struct {
 		Name string `json:"name" binding:"required"`
 	}
@@ -243,6 +264,10 @@ func (h *CatalogHandler) CreateCuisine(c *fiber.Ctx) error {
 
 // GetRestaurantMenu returns the menu for a restaurant
 func (h *CatalogHandler) GetRestaurantMenu(c *fiber.Ctx) error {
+	if h.service == nil {
+		return c.Status(http.StatusServiceUnavailable).JSON(fiber.Map{"error": "service unavailable"})
+	}
+	
 	idStr := c.Params("id")
 	id, err := uuid.Parse(idStr)
 	if err != nil {
@@ -276,6 +301,10 @@ func (h *CatalogHandler) GetRestaurantMenu(c *fiber.Ctx) error {
 
 // CreateRestaurant creates a new restaurant
 func (h *CatalogHandler) CreateRestaurant(c *fiber.Ctx) error {
+	if h.service == nil {
+		return c.Status(http.StatusServiceUnavailable).JSON(fiber.Map{"error": "service unavailable"})
+	}
+	
 	var req model.Restaurant
 	if err := c.BodyParser(&req); err != nil {
 		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": err.Error()})
@@ -295,6 +324,10 @@ func (h *CatalogHandler) CreateRestaurant(c *fiber.Ctx) error {
 
 // UpdateRestaurant updates a restaurant
 func (h *CatalogHandler) UpdateRestaurant(c *fiber.Ctx) error {
+	if h.service == nil {
+		return c.Status(http.StatusServiceUnavailable).JSON(fiber.Map{"error": "service unavailable"})
+	}
+	
 	idStr := c.Params("id")
 	id, err := uuid.Parse(idStr)
 	if err != nil {
@@ -320,6 +353,10 @@ func (h *CatalogHandler) UpdateRestaurant(c *fiber.Ctx) error {
 
 // DeleteRestaurant deletes a restaurant
 func (h *CatalogHandler) DeleteRestaurant(c *fiber.Ctx) error {
+	if h.service == nil {
+		return c.Status(http.StatusServiceUnavailable).JSON(fiber.Map{"error": "service unavailable"})
+	}
+	
 	idStr := c.Params("id")
 	id, err := uuid.Parse(idStr)
 	if err != nil {
@@ -340,6 +377,10 @@ func (h *CatalogHandler) DeleteRestaurant(c *fiber.Ctx) error {
 
 // CreateCategory creates a new category
 func (h *CatalogHandler) CreateCategory(c *fiber.Ctx) error {
+	if h.service == nil {
+		return c.Status(http.StatusServiceUnavailable).JSON(fiber.Map{"error": "service unavailable"})
+	}
+	
 	var req model.Category
 	if err := c.BodyParser(&req); err != nil {
 		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": err.Error()})
@@ -359,6 +400,10 @@ func (h *CatalogHandler) CreateCategory(c *fiber.Ctx) error {
 
 // GetCategories returns categories for a restaurant
 func (h *CatalogHandler) GetCategories(c *fiber.Ctx) error {
+	if h.service == nil {
+		return c.Status(http.StatusServiceUnavailable).JSON(fiber.Map{"error": "service unavailable"})
+	}
+	
 	idStr := c.Params("restaurant_id")
 	id, err := uuid.Parse(idStr)
 	if err != nil {
@@ -542,6 +587,10 @@ func (h *CatalogHandler) ReleaseStock(c *fiber.Ctx) error {
 
 // Autocomplete returns ranked menu-name suggestions for a prefix.
 func (h *CatalogHandler) Autocomplete(c *fiber.Ctx) error {
+	if h.service == nil {
+		return c.Status(http.StatusServiceUnavailable).JSON(fiber.Map{"error": "service unavailable"})
+	}
+	
 	prefix := c.Query("q")
 	limit := 8
 	if raw := c.Query("limit"); raw != "" {
@@ -562,6 +611,10 @@ func (h *CatalogHandler) Autocomplete(c *fiber.Ctx) error {
 
 // GetFeed returns the ranked home feed of active restaurants.
 func (h *CatalogHandler) GetFeed(c *fiber.Ctx) error {
+	if h.service == nil {
+		return c.Status(http.StatusServiceUnavailable).JSON(fiber.Map{"error": "service unavailable"})
+	}
+	
 	ctx, span := h.startSpan(c.Context(), "GetFeed")
 	defer span.End()
 
@@ -1249,6 +1302,27 @@ func (h *CatalogHandler) UnifiedSearch(c *fiber.Ctx) error {
 	defer span.End()
 
 	result, err := h.service.UnifiedSearch(ctx, keyword, limit)
+	if err != nil {
+		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+	}
+
+	return c.Status(http.StatusOK).JSON(result)
+}
+
+// SearchMenuItems searches menu items (public).
+func (h *CatalogHandler) SearchMenuItems(c *fiber.Ctx) error {
+	keyword := c.Query("q")
+	limit := 20
+	if l := c.Query("limit"); l != "" {
+		if parsed, err := strconv.Atoi(l); err == nil && parsed > 0 && parsed <= 100 {
+			limit = parsed
+		}
+	}
+
+	ctx, span := h.startSpan(c.Context(), "SearchMenuItems")
+	defer span.End()
+
+	result, err := h.service.SearchMenuItems(ctx, keyword, limit)
 	if err != nil {
 		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
 	}
