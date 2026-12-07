@@ -98,7 +98,7 @@ type orderItemReq struct {
 func toItemReqs(items []orderItemReq) []order_domain.OrderItemRequest {
 	out := make([]order_domain.OrderItemRequest, 0, len(items))
 	for _, it := range items {
-		price, _ := decimal.NewFromString(it.UnitPrice)
+		price, _ := strconv.ParseFloat(it.UnitPrice, 64)
 		out = append(out, order_domain.OrderItemRequest{MenuItemID: it.MenuItemID, ItemName: it.ItemName, UnitPrice: price, Quantity: it.Quantity, SpecialInstructions: it.SpecialInstructions})
 	}
 	return out
@@ -213,9 +213,9 @@ func (h *ExtraHandler) InternalCharge(c *fiber.Ctx) error {
 	if err := c.BodyParser(&req); err != nil {
 		return c.Status(400).JSON(fiber.Map{"error": err.Error()})
 	}
-	amt, _ := decimal.NewFromString(req.Amount)
+	amt, _ := strconv.ParseFloat(req.Amount, 64)
 	p, err := h.paySvc.CreatePayment(c.Context(), &payment_domain.PaymentCreateRequest{
-		CustomerID: req.CustomerID, Amount: amt, Currency: req.Currency,
+		CustomerID: req.CustomerID, Amount: decimal.NewFromFloat(amt), Currency: req.Currency,
 	})
 	if err != nil {
 		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
@@ -264,10 +264,9 @@ func (h *ExtraHandler) LegacyAddToCart(c *fiber.Ctx) error {
 	if err := c.BodyParser(&req); err != nil {
 		return c.Status(400).JSON(fiber.Map{"error": err.Error()})
 	}
-	err := h.svc.AddToCart(c.Context(), req.CustomerID, &order_domain.CartItem{
+	if _, err := h.svc.AddToCart(c.Context(), req.CustomerID, &order_domain.CartItem{
 		MenuItemID: req.MenuItemID, Quantity: req.Quantity,
-	})
-	if err != nil {
+	}); err != nil {
 		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
 	}
 	return c.Status(201).JSON(fiber.Map{"message": "item added", "menu_item_id": req.MenuItemID})
@@ -298,7 +297,7 @@ func (h *ExtraHandler) LegacyApplyCoupon(c *fiber.Ctx) error {
 	if err := c.BodyParser(&req); err != nil {
 		return c.Status(400).JSON(fiber.Map{"error": err.Error()})
 	}
-	if err := h.svc.ApplyCoupon(c.Context(), req.CustomerID, req.CouponCode); err != nil {
+	if err := h.svc.ApplyCoupon(c.Context(), req.CouponCode, req.CustomerID, nil); err != nil {
 		return c.Status(400).JSON(fiber.Map{"error": err.Error()})
 	}
 	return c.JSON(fiber.Map{"message": "coupon applied"})
@@ -360,7 +359,7 @@ func (h *ExtraHandler) PurchaseGiftCard(c *fiber.Ctx) error {
 	if err := c.BodyParser(&req); err != nil {
 		return c.Status(400).JSON(fiber.Map{"error": err.Error()})
 	}
-	amt, _ := decimal.NewFromString(req.Amount)
+	amt, _ := strconv.ParseFloat(req.Amount, 64)
 	gc := &order_domain.GiftCard{Amount: amt, PurchasedBy: &req.CustomerID, Status: "ACTIVE", CreatedAt: time.Now(), UpdatedAt: time.Now()}
 	out, err := h.svc.CreateGiftCard(c.Context(), gc)
 	if err != nil {

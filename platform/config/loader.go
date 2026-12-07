@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"google.golang.org/grpc"
 	"github.com/spf13/viper"
 )
 
@@ -17,15 +18,17 @@ type LoggingConfig struct {
 }
 
 type Config struct {
-	Server   ServerConfig
-	Database DatabaseConfig
-	Redis    RedisConfig
-	JWT      JWTConfig
-	Vault    VaultConfig
-	Kafka    KafkaConfig
-	Metrics  MetricsConfig
-	Tracing  TracingConfig
-	Logging  LoggingConfig
+	Server          ServerConfig
+	Database        DatabaseConfig
+	Redis           RedisConfig
+	JWT             JWTConfig
+	Vault           VaultConfig
+	Kafka           KafkaConfig
+	Metrics         MetricsConfig
+	Tracing         TracingConfig
+	Logging         LoggingConfig
+	RateLimit       RateLimitConfig
+	CircuitBreaker  CircuitBreakerConfig
 }
 
 type ServerConfig struct {
@@ -54,11 +57,18 @@ type DatabaseConfig struct {
 }
 
 type RedisConfig struct {
-	Host     string `mapstructure:"host"`
-	Port     int    `mapstructure:"port"`
-	Password string `mapstructure:"password"`
-	DB       int    `mapstructure:"db"`
-	PoolSize int    `mapstructure:"pool_size"`
+	Host           string `mapstructure:"host"`
+	Port           int    `mapstructure:"port"`
+	Password       string `mapstructure:"password"`
+	DB             int    `mapstructure:"db"`
+	PoolSize       int    `mapstructure:"pool_size"`
+	ClusterEnabled bool   `mapstructure:"cluster_enabled"`
+	ClusterNodes   string `mapstructure:"cluster_nodes"`
+	TLSEnabled     bool   `mapstructure:"tls_enabled"`
+	TLSCAFile      string `mapstructure:"tls_ca_file"`
+	TLSCertFile    string `mapstructure:"tls_cert_file"`
+	TLSKeyFile     string `mapstructure:"tls_key_file"`
+	TLSSkipVerify  bool   `mapstructure:"tls_skip_verify"`
 }
 
 type JWTConfig struct {
@@ -93,6 +103,42 @@ type TracingConfig struct {
 	OTLPEndpoint         string  `mapstructure:"otlp_endpoint"`
 	SampleRate           float64 `mapstructure:"sample_rate"`
 	EnableStdoutExporter bool    `mapstructure:"enable_stdout_exporter"`
+	ServiceName          string  `mapstructure:"service_name"`
+	ServiceVersion       string  `mapstructure:"service_version"`
+	Environment          string  `mapstructure:"environment"`
+}
+
+type RateLimitConfig struct {
+	Enabled           bool          `mapstructure:"enabled"`
+	RequestsPerSecond int           `mapstructure:"requests_per_second"`
+	Burst             int           `mapstructure:"burst"`
+	Window            time.Duration `mapstructure:"window"`
+	KeyPrefix         string        `mapstructure:"key_prefix"`
+}
+
+type CircuitBreakerConfig struct {
+	Enabled      bool          `mapstructure:"enabled"`
+	MaxRequests  uint32        `mapstructure:"max_requests"`
+	Interval     time.Duration `mapstructure:"interval"`
+	Timeout      time.Duration `mapstructure:"timeout"`
+	FailureRatio float64       `mapstructure:"failure_ratio"`
+	MinRequests  uint32        `mapstructure:"min_requests"`
+}
+
+// GRPCClientConfig holds gRPC client configuration for inter-service communication
+type GRPCClientConfig struct {
+	Services             map[string]ServiceEndpointConfig `mapstructure:"services"`
+	DefaultDialOptions   []grpc.DialOption                `mapstructure:"-"`
+}
+
+// ServiceEndpointConfig holds configuration for a service endpoint
+type ServiceEndpointConfig struct {
+	Target               string        `mapstructure:"target"`
+	MaxConns             int           `mapstructure:"max_conns"`
+	MinConns             int           `mapstructure:"min_conns"`
+	HealthCheckInterval  time.Duration `mapstructure:"health_check_interval"`
+	IdleTimeout          time.Duration `mapstructure:"idle_timeout"`
+	UsePool              bool          `mapstructure:"use_pool"`
 }
 
 func Load() (*Config, error) {
@@ -151,6 +197,13 @@ func setDefaults(v *viper.Viper) {
 	v.SetDefault("redis.password", "")
 	v.SetDefault("redis.db", 0)
 	v.SetDefault("redis.pool_size", 100)
+	v.SetDefault("redis.cluster_enabled", false)
+	v.SetDefault("redis.cluster_nodes", "localhost:6380")
+	v.SetDefault("redis.tls_enabled", false)
+	v.SetDefault("redis.tls_ca_file", "")
+	v.SetDefault("redis.tls_cert_file", "")
+	v.SetDefault("redis.tls_key_file", "")
+	v.SetDefault("redis.tls_skip_verify", false)
 
 	v.SetDefault("jwt.jwks_url", "")
 	v.SetDefault("jwt.issuer", "bhukkad")
@@ -174,6 +227,22 @@ func setDefaults(v *viper.Viper) {
 	v.SetDefault("tracing.enabled", true)
 	v.SetDefault("tracing.sample_rate", 0.1)
 	v.SetDefault("tracing.enable_stdout_exporter", false)
+	v.SetDefault("tracing.service_name", "")
+	v.SetDefault("tracing.service_version", "1.0.0")
+	v.SetDefault("tracing.environment", "development")
+
+	v.SetDefault("ratelimit.enabled", true)
+	v.SetDefault("ratelimit.requests_per_second", 100)
+	v.SetDefault("ratelimit.burst", 200)
+	v.SetDefault("ratelimit.window", "60s")
+	v.SetDefault("ratelimit.key_prefix", "ratelimit")
+
+	v.SetDefault("circuitbreaker.enabled", true)
+	v.SetDefault("circuitbreaker.max_requests", 3)
+	v.SetDefault("circuitbreaker.interval", "10s")
+	v.SetDefault("circuitbreaker.timeout", "30s")
+	v.SetDefault("circuitbreaker.failure_ratio", 0.5)
+	v.SetDefault("circuitbreaker.min_requests", 10)
 
 	v.SetDefault("logging.level", "info")
 	v.SetDefault("logging.format", "json")
@@ -206,6 +275,27 @@ func overrideFromEnv(cfg *Config) {
 	if password := os.Getenv("REDIS_PASSWORD"); password != "" {
 		cfg.Redis.Password = password
 	}
+	if clusterEnabled := os.Getenv("REDIS_CLUSTER_ENABLED"); clusterEnabled != "" {
+		cfg.Redis.ClusterEnabled = clusterEnabled == "true"
+	}
+	if clusterNodes := os.Getenv("REDIS_CLUSTER_NODES"); clusterNodes != "" {
+		cfg.Redis.ClusterNodes = clusterNodes
+	}
+	if tlsEnabled := os.Getenv("REDIS_TLS_ENABLED"); tlsEnabled != "" {
+		cfg.Redis.TLSEnabled = tlsEnabled == "true"
+	}
+	if tlsCAFile := os.Getenv("REDIS_TLS_CA_FILE"); tlsCAFile != "" {
+		cfg.Redis.TLSCAFile = tlsCAFile
+	}
+	if tlsCertFile := os.Getenv("REDIS_TLS_CERT_FILE"); tlsCertFile != "" {
+		cfg.Redis.TLSCertFile = tlsCertFile
+	}
+	if tlsKeyFile := os.Getenv("REDIS_TLS_KEY_FILE"); tlsKeyFile != "" {
+		cfg.Redis.TLSKeyFile = tlsKeyFile
+	}
+	if tlsSkipVerify := os.Getenv("REDIS_TLS_SKIP_VERIFY"); tlsSkipVerify != "" {
+		cfg.Redis.TLSSkipVerify = tlsSkipVerify == "true"
+	}
 
 	if url := os.Getenv("JWKS_URL"); url != "" {
 		cfg.JWT.JWKSURL = url
@@ -231,8 +321,67 @@ func overrideFromEnv(cfg *Config) {
 		cfg.Kafka.Brokers = strings.Split(brokers, ",")
 	}
 
-	if endpoint := os.Getenv("OTEL_ENDPOINT"); endpoint != "" {
+	if endpoint := os.Getenv("OTEL_EXPORTER_OTLP_ENDPOINT"); endpoint != "" {
 		cfg.Tracing.OTLPEndpoint = endpoint
+	} else if endpoint := os.Getenv("OTEL_ENDPOINT"); endpoint != "" {
+		cfg.Tracing.OTLPEndpoint = endpoint
+	}
+
+	if serviceName := os.Getenv("OTEL_SERVICE_NAME"); serviceName != "" {
+		cfg.Tracing.ServiceName = serviceName
+	}
+	if serviceVersion := os.Getenv("OTEL_SERVICE_VERSION"); serviceVersion != "" {
+		cfg.Tracing.ServiceVersion = serviceVersion
+	}
+	if environment := os.Getenv("OTEL_ENVIRONMENT"); environment != "" {
+		cfg.Tracing.Environment = environment
+	}
+	if sampleRate := os.Getenv("OTEL_SAMPLE_RATE"); sampleRate != "" {
+		fmt.Sscanf(sampleRate, "%f", &cfg.Tracing.SampleRate)
+	}
+	if stdoutExporter := os.Getenv("OTEL_STDOUT_EXPORTER"); stdoutExporter != "" {
+		cfg.Tracing.EnableStdoutExporter = stdoutExporter == "true"
+	}
+
+	if enabled := os.Getenv("RATE_LIMIT_ENABLED"); enabled != "" {
+		cfg.RateLimit.Enabled = enabled == "true"
+	}
+	if rps := os.Getenv("RATE_LIMIT_RPS"); rps != "" {
+		fmt.Sscanf(rps, "%d", &cfg.RateLimit.RequestsPerSecond)
+	}
+	if burst := os.Getenv("RATE_LIMIT_BURST"); burst != "" {
+		fmt.Sscanf(burst, "%d", &cfg.RateLimit.Burst)
+	}
+	if window := os.Getenv("RATE_LIMIT_WINDOW"); window != "" {
+		if d, err := time.ParseDuration(window); err == nil {
+			cfg.RateLimit.Window = d
+		}
+	}
+	if prefix := os.Getenv("RATE_LIMIT_KEY_PREFIX"); prefix != "" {
+		cfg.RateLimit.KeyPrefix = prefix
+	}
+
+	if enabled := os.Getenv("CB_ENABLED"); enabled != "" {
+		cfg.CircuitBreaker.Enabled = enabled == "true"
+	}
+	if maxRequests := os.Getenv("CB_MAX_REQUESTS"); maxRequests != "" {
+		fmt.Sscanf(maxRequests, "%d", &cfg.CircuitBreaker.MaxRequests)
+	}
+	if interval := os.Getenv("CB_INTERVAL"); interval != "" {
+		if d, err := time.ParseDuration(interval); err == nil {
+			cfg.CircuitBreaker.Interval = d
+		}
+	}
+	if timeout := os.Getenv("CB_TIMEOUT"); timeout != "" {
+		if d, err := time.ParseDuration(timeout); err == nil {
+			cfg.CircuitBreaker.Timeout = d
+		}
+	}
+	if failureRatio := os.Getenv("CB_FAILURE_RATIO"); failureRatio != "" {
+		fmt.Sscanf(failureRatio, "%f", &cfg.CircuitBreaker.FailureRatio)
+	}
+	if minRequests := os.Getenv("CB_MIN_REQUESTS"); minRequests != "" {
+		fmt.Sscanf(minRequests, "%d", &cfg.CircuitBreaker.MinRequests)
 	}
 }
 
@@ -242,6 +391,14 @@ func MustLoad() *Config {
 		panic(fmt.Sprintf("failed to load config: %v", err))
 	}
 	return cfg
+}
+
+// GetEnv gets an environment variable with a fallback
+func GetEnv(key, fallback string) string {
+	if value, ok := os.LookupEnv(key); ok {
+		return value
+	}
+	return fallback
 }
 
 // LoadInto loads configuration into an existing struct

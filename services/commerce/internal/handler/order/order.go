@@ -1,12 +1,15 @@
 package order
 
 import (
+	"strconv"
+	"strings"
+
+	json "github.com/goccy/go-json"
 	"time"
 
 	order_domain "github.com/bhukkad/commerce/internal/domain/order"
 	order_service "github.com/bhukkad/commerce/internal/service/order"
 	"github.com/gofiber/fiber/v2"
-	"github.com/shopspring/decimal"
 )
 
 type Handler struct {
@@ -50,8 +53,8 @@ type CreateOrderRequest struct {
 	ScheduledAt       *string                 `json:"scheduled_at"`
 	FulfillmentType   string                  `json:"fulfillment_type"`
 	CouponCode        string                  `json:"coupon_code"`
-	WalletAmountUsed  string                  `json:"wallet_amount_used"`
-	TipAmount         string                  `json:"tip_amount"`
+	WalletAmountUsed  float64                 `json:"wallet_amount_used"`
+	TipAmount         float64                 `json:"tip_amount"`
 	DeviceID          string                  `json:"device_id"`
 	GuestPhone        string                  `json:"guest_phone"`
 	GiftMessage       string                  `json:"gift_message"`
@@ -63,15 +66,15 @@ type CreateOrderRequest struct {
 type OrderItemRequest struct {
 	MenuItemID           int64                   `json:"menu_item_id" validate:"required"`
 	ItemName             string                  `json:"item_name" validate:"required"`
-	UnitPrice            string                  `json:"unit_price" validate:"required"`
+	UnitPrice            float64                 `json:"unit_price" validate:"required"`
 	Quantity             int                     `json:"quantity" validate:"required,min=1"`
 	SpecialInstructions  string                  `json:"special_instructions"`
 	Customizations       []CustomizationRequest  `json:"customizations"`
 }
 
 type CustomizationRequest struct {
-	CustomizationChoiceID int64  `json:"customization_choice_id" validate:"required"`
-	AdditionalPrice       string `json:"additional_price"`
+	CustomizationChoiceID int64   `json:"customization_choice_id" validate:"required"`
+	AdditionalPrice       float64 `json:"additional_price"`
 }
 
 func (h *Handler) CreateOrder(c *fiber.Ctx) error {
@@ -81,15 +84,9 @@ func (h *Handler) CreateOrder(c *fiber.Ctx) error {
 	}
 
 	// Parse decimal fields
-	walletAmount := decimal.Zero
-	if req.WalletAmountUsed != "" {
-		walletAmount, _ = decimal.NewFromString(req.WalletAmountUsed)
-	}
+	walletAmount := req.WalletAmountUsed
 
-	tipAmount := decimal.Zero
-	if req.TipAmount != "" {
-		tipAmount, _ = decimal.NewFromString(req.TipAmount)
-	}
+	tipAmount := req.TipAmount
 
 	var scheduledAt *time.Time
 	if req.ScheduledAt != nil {
@@ -101,7 +98,7 @@ func (h *Handler) CreateOrder(c *fiber.Ctx) error {
 
 	items := make([]order_domain.OrderItemRequest, len(req.Items))
 	for i, item := range req.Items {
-		unitPrice, _ := decimal.NewFromString(item.UnitPrice)
+		unitPrice := item.UnitPrice
 		items[i] = order_domain.OrderItemRequest{
 			MenuItemID:           item.MenuItemID,
 			ItemName:             item.ItemName,
@@ -149,7 +146,68 @@ func (h *Handler) GetOrder(c *fiber.Ctx) error {
 		return c.Status(404).JSON(fiber.Map{"error": "Order not found"})
 	}
 
+	// Field selection: ?fields=id,status,total_amount,customer_id
+	if fields := c.Query("fields"); fields != "" {
+		data, err := marshalOrderFields(resp, fields)
+		if err != nil {
+			return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+		}
+		c.Set("Content-Type", "application/json")
+		return c.Status(200).Send(data)
+	}
+
 	return c.JSON(resp)
+}
+
+// marshalOrderFields serializes only the requested fields of an order response to
+// reduce payload size for large responses.
+func marshalOrderFields(resp *order_domain.OrderResponse, fieldsParam string) ([]byte, error) {
+	requested := make(map[string]bool, 8)
+	for _, f := range strings.Split(fieldsParam, ",") {
+		f = strings.TrimSpace(f)
+		if f != "" {
+			requested[f] = true
+		}
+	}
+
+	out := fiber.Map{}
+	if len(requested) == 0 {
+		return json.Marshal(out)
+	}
+
+	o := resp.Order
+
+	get := func(name string, v interface{}) {
+		if requested[name] {
+			out[name] = v
+		}
+	}
+
+	get("id", o.ID)
+	get("customer_id", o.CustomerID)
+	get("restaurant_id", o.RestaurantID)
+	get("status", o.Status)
+	get("total_amount", o.TotalAmount)
+	get("currency", o.Currency)
+	get("order_number", o.OrderNumber)
+	get("subtotal", o.Subtotal)
+	get("delivery_fee", o.DeliveryFee)
+	get("tax_amount", o.TaxAmount)
+	get("discount_amount", o.DiscountAmount)
+	get("wallet_amount_used", o.WalletAmountUsed)
+	get("tip_amount", o.TipAmount)
+	get("created_at", o.CreatedAt)
+	get("updated_at", o.UpdatedAt)
+	get("version", o.Version)
+
+	if requested["items"] {
+		out["items"] = resp.Items
+	}
+	if requested["timeline"] {
+		out["timeline"] = resp.Timeline
+	}
+
+	return json.Marshal(out)
 }
 
 func (h *Handler) ListOrders(c *fiber.Ctx) error {
@@ -206,7 +264,7 @@ func (h *Handler) CreateCart(c *fiber.Ctx) error {
 		return c.Status(400).JSON(fiber.Map{"error": "Invalid request"})
 	}
 
-	cart, err := h.svc.CreateCart(c.Context(), req.CustomerID)
+	cart, err := h.svc.CreateCart(c.Context(), &order_domain.Cart{CustomerID: req.CustomerID, Status: "ACTIVE"})
 	if err != nil {
 		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
 	}
@@ -244,7 +302,7 @@ func (h *Handler) AddToCart(c *fiber.Ctx) error {
 		Quantity:   req.Quantity,
 	}
 
-	err := h.svc.AddToCart(c.Context(), req.CustomerID, item)
+	_, err := h.svc.AddToCart(c.Context(), req.CustomerID, item)
 	if err != nil {
 		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
 	}
@@ -264,6 +322,24 @@ func (h *Handler) GetCartItems(c *fiber.Ctx) error {
 	}
 
 	return c.JSON(items)
+}
+
+// ClearCart clears all items from a customer's cart
+func (h *Handler) ClearCart(c *fiber.Ctx) error {
+	customerID, err := strconv.ParseInt(c.Params("customerId"), 10, 64)
+	if err != nil {
+		// Try query param fallback
+		customerID = int64(c.QueryInt("customer_id"))
+		if customerID == 0 {
+			return c.Status(400).JSON(fiber.Map{"error": "Invalid customer ID"})
+		}
+	}
+
+	if err := h.svc.ClearCart(c.Context(), customerID); err != nil {
+		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+	}
+
+	return c.JSON(fiber.Map{"message": "Cart cleared"})
 }
 
 func (h *Handler) CreateCoupon(c *fiber.Ctx) error {

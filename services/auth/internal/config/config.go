@@ -1,8 +1,13 @@
 package config
 
 import (
+	"context"
+	"fmt"
+	"os"
+	"strings"
 	"time"
 
+	"github.com/bhukkad/platform/secrets"
 	"github.com/spf13/viper"
 )
 
@@ -15,6 +20,7 @@ type Config struct {
 	Kafka    KafkaConfig
 	Metrics  MetricsConfig
 	Tracing  TracingConfig
+	Vault    VaultConfig
 }
 
 type ServerConfig struct {
@@ -41,11 +47,18 @@ type DatabaseConfig struct {
 }
 
 type RedisConfig struct {
-	Host     string
-	Port     int
-	Password string
-	DB       int
-	PoolSize int
+	Host           string
+	Port           int
+	Password       string
+	DB             int
+	PoolSize       int
+	ClusterEnabled bool
+	ClusterNodes   string
+	TLSEnabled     bool
+	TLSCAFile      string
+	TLSCertFile    string
+	TLSKeyFile     string
+	TLSSkipVerify  bool
 }
 
 type JWTConfig struct {
@@ -78,10 +91,18 @@ type MetricsConfig struct {
 }
 
 type TracingConfig struct {
-	Enabled           bool
-	OTLPEndpoint      string
-	SampleRate        float64
+	Enabled             bool
+	OTLPEndpoint        string
+	SampleRate          float64
 	EnableStdoutExporter bool
+}
+
+type VaultConfig struct {
+	Address  string
+	RoleID   string
+	SecretID string
+	MountPath string
+	AuthPath string
 }
 
 func Load() (*Config, error) {
@@ -105,7 +126,68 @@ func Load() (*Config, error) {
 		return nil, err
 	}
 
+	// Try to load secrets from Vault if configured
+	if cfg.Vault.Address != "" {
+		if err := loadSecretsFromVault(&cfg); err != nil {
+			// Log warning but don't fail - fall back to config/env
+			fmt.Printf("Warning: failed to load secrets from Vault: %v\n", err)
+		}
+	}
+
 	return &cfg, nil
+}
+
+func loadSecretsFromVault(cfg *Config) error {
+	client, err := secrets.NewVaultClientWithEnvFallback("AUTH")
+	if err != nil {
+		return fmt.Errorf("failed to create Vault client: %w", err)
+	}
+
+	ctx := context.Background()
+
+	// Load JWT signing key
+	if signingKey, err := client.GetSecretFromEnvWithPrefix(ctx, "AUTH", "jwt/signing_key"); err == nil {
+		cfg.JWT.SigningKey = signingKey
+	}
+
+	// Load database credentials
+	if _, err := client.GetSecretFromEnvWithPrefix(ctx, "AUTH", "database/credentials"); err == nil {
+		// Try to parse as JSON
+		// For simplicity, assume it's a simple string or try common keys
+		if val := os.Getenv("DATABASE_PASSWORD"); val != "" {
+			cfg.Database.Password = val
+		}
+	}
+
+	// Load JWT config
+	if accessTTL, err := client.GetSecretFromEnvWithPrefix(ctx, "AUTH", "jwt/access_token_ttl"); err == nil {
+		if d, err := time.ParseDuration(accessTTL); err == nil {
+			cfg.JWT.AccessTokenTTL = d
+		}
+	}
+
+	if refreshTTL, err := client.GetSecretFromEnvWithPrefix(ctx, "AUTH", "jwt/refresh_token_ttl"); err == nil {
+		if d, err := time.ParseDuration(refreshTTL); err == nil {
+			cfg.JWT.RefreshTokenTTL = d
+		}
+	}
+
+	// Load Redis config
+	if redisPass, err := client.GetSecretFromEnvWithPrefix(ctx, "AUTH", "redis/password"); err == nil {
+		cfg.Redis.Password = redisPass
+	}
+
+	// Load Kafka config
+	if kafkaBrokers, err := client.GetSecretFromEnvWithPrefix(ctx, "AUTH", "kafka/brokers"); err == nil {
+		cfg.Kafka.Brokers = strings.Split(kafkaBrokers, ",")
+	}
+
+	// Load SMTP config
+	if smtpPass, err := client.GetSecretFromEnvWithPrefix(ctx, "AUTH", "email/smtp_password"); err == nil {
+		cfg.Email.SMTPPassword = smtpPass
+	}
+
+	return nil
 }
 
 func setDefaults() {
@@ -115,6 +197,31 @@ func setDefaults() {
 	viper.SetDefault("database.max_open_conns", 25)
 	viper.SetDefault("database.max_idle_conns", 5)
 	viper.SetDefault("database.conn_max_lifetime", "30m")
+	viper.SetDefault("redis.host", "localhost")
+	viper.SetDefault("redis.port", 6379)
+	viper.SetDefault("redis.password", "")
+	viper.SetDefault("redis.db", 0)
+	viper.SetDefault("redis.pool_size", 100)
+	viper.SetDefault("redis.cluster_enabled", false)
+	viper.SetDefault("redis.cluster_nodes", "localhost:6380")
+	viper.SetDefault("redis.tls_enabled", false)
+	viper.SetDefault("redis.tls_ca_file", "")
+	viper.SetDefault("redis.tls_cert_file", "")
+	viper.SetDefault("redis.tls_key_file", "")
+	viper.SetDefault("redis.tls_skip_verify", false)
 	viper.SetDefault("jwt.access_token_ttl", "15m")
 	viper.SetDefault("jwt.refresh_token_ttl", "168h")
+	viper.SetDefault("jwt.signing_key", "")
+	viper.SetDefault("jwt.issuer", "bhukkad-auth")
+	viper.SetDefault("jwt.audience", "bhukkad-api")
+	viper.SetDefault("metrics.enabled", true)
+	viper.SetDefault("metrics.port", 9090)
+	viper.SetDefault("metrics.path", "/metrics")
+	viper.SetDefault("tracing.enabled", true)
+	viper.SetDefault("tracing.sample_rate", 0.01)
+	viper.SetDefault("vault.address", "")
+	viper.SetDefault("vault.role_id", "")
+	viper.SetDefault("vault.secret_id", "")
+	viper.SetDefault("vault.mount_path", "secret")
+	viper.SetDefault("vault.auth_path", "auth/approle")
 }

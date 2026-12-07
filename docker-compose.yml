@@ -40,7 +40,8 @@ services:
     environment:
       KAFKA_BROKER_ID: 1
       KAFKA_ZOOKEEPER_CONNECT: zookeeper:2181
-      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092
+      KAFKA_LISTENERS: PLAINTEXT://0.0.0.0:9092
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://localhost:9092
       KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
       KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
       KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
@@ -223,14 +224,37 @@ services:
       context: ./services/gateway
       dockerfile: Dockerfile
     ports:
-      - "8090:8080"
+      - "8090:8000"
       - "9090:9090"
+      - "8443:8443"
     environment:
       - REDIS_URL=redis://redis:6379
       - KAFKA_BROKERS=kafka:9092
       - JWKS_URL=http://auth:8080/.well-known/jwks.json
       - JWT_ISSUER=bhukkad-gateway
       - JWT_AUDIENCE=bhukkad-api
+    depends_on:
+      - auth
+      - tenant
+      - catalog
+      - commerce
+      - admin
+      - notification
+    networks:
+      - bhukkad-network
+
+  # Envoy Gateway alternative (for mTLS)
+  envoy-gateway:
+    image: envoyproxy/envoy:v1.28-latest
+    ports:
+      - "8443:8443"
+      - "8080:8080"
+      - "9901:9901"
+    volumes:
+      - ./services/gateway/envoy/envoy.yaml:/etc/envoy/envoy.yaml:ro
+      - ./services/gateway/certs:/etc/envoy/certs:ro
+    environment:
+      - ENVOY_UID=0
     depends_on:
       - auth
       - tenant

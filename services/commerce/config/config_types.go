@@ -50,11 +50,12 @@ type DatabaseConfig struct {
 
 // RedisConfig holds Redis configuration.
 type RedisConfig struct {
-	Host     string
-	Port     int
-	Password string
-	DB       int
-	PoolSize int
+	Host         string
+	Port         int
+	Password     string
+	DB           int
+	PoolSize     int
+	MinIdleConns int
 }
 
 // KafkaConfig holds Kafka configuration.
@@ -105,6 +106,7 @@ type FiberConfig struct {
 	WriteTimeout   time.Duration
 	IdleTimeout    time.Duration
 	RequestTimeout time.Duration
+	Prefork        bool
 }
 
 // Address returns the server listen address.

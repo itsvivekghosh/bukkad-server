@@ -1,0 +1,234 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: pgbouncer-config
+  namespace: bhukkad-platform
+data:
+  pgbouncer.ini: |
+    [databases]
+    bhukkad = host=postgres-primary port=5432 dbname=bhukkad user=postgres
+    
+    # Read replicas for read queries
+    bhukkad-ro = host=postgres-replica port=5432 dbname=bhukkad user=postgres
+    
+    [pgbouncer]
+    pool_mode = transaction
+    listen_addr = *
+    listen_port = 6432
+    unix_socket_dir = /tmp
+    auth_type = scram-sha-256
+    auth_file = /etc/pgbouncer/userlist.txt
+    admin_users = postgres
+    
+    # Pool settings
+    pool_mode = transaction
+    default_pool_size = 50
+    max_client_conn = 1000
+    reserve_pool_size = 10
+    reserve_pool_timeout = 5
+    
+    # Timeouts
+    server_idle_timeout = 600
+    server_lifetime = 3600
+    server_idle_timeout = 600
+    server_reset_query = DISCARD ALL
+    query_timeout = 30
+    query_wait_timeout = 120
+    
+    # Logging
+    log_connections = 1
+    log_disconnections = 1
+    log_pooler_errors = 1
+    log_stats = 1
+    stats_period = 60
+    
+    # TLS
+    client_tls_sslmode = require
+    server_tls_sslmode = verify-full
+    client_tls_cert_file = /etc/pgbouncer/certs/server.crt
+    client_tls_key_file = /etc/pgbouncer/certs/server.key
+    client_tls_ca_file = /etc/pgbouncer/certs/ca.crt
+    server_tls_ca_file = /etc/pgbouncer/certs/ca.crt
+    
+    # Pool limits per database
+    max_db_connections = 100
+    max_user_connections = 100
+    
+    # Application name
+    application_name_add_host = 1
+    
+    # Admin
+    admin_users = postgres
+    ignore_startup_parameters = extra_float_digits
+    
+    # Monitoring
+    stats_period = 60
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: pgbouncer-userlist
+  namespace: bhukkad-platform
+stringData:
+  userlist.txt: |
+    "postgres" "scram-sha-256$iterations=4096$salt=xxx$storedkey=xxx$serverkey=xxx"
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: pgbouncer-certs
+  namespace: bhukkad-platform
+stringData:
+  ca.crt: |
+    # CA certificate here
+  server.crt: |
+    # Server certificate here
+  server.key: |
+    # Server private key here
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: pgbouncer
+  namespace: bhukkad-platform
+  labels:
+    app: pgbouncer
+spec:
+  ports:
+    - port: 6432
+      targetPort: 6432
+      name: pgbouncer
+    - port: 9191
+      targetPort: 9191
+      name: metrics
+  selector:
+    app: pgbouncer
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: pgbouncer
+  namespace: bhukkad-platform
+  labels:
+    app: pgbouncer
+spec:
+  replicas: 3
+  selector:
+    matchLabels:
+      app: pgbouncer
+  template:
+    metadata:
+      labels:
+        app: pgbouncer
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "9191"
+        prometheus.io/path: "/metrics"
+    spec:
+      serviceAccountName: pgbouncer
+      securityContext:
+        runAsUser: 999
+        runAsGroup: 999
+        fsGroup: 999
+      containers:
+      - name: pgbouncer
+        image: pgbouncer:1.23
+        ports:
+        - containerPort: 6432
+          name: pgbouncer
+        - containerPort: 9191
+          name: metrics
+        volumeMounts:
+        - name: pgbouncer-config
+          mountPath: /etc/pgbouncer
+        - name: pgbouncer-secrets
+          mountPath: /etc/pgbouncer/secrets
+        - name: pgbouncer-certs
+          mountPath: /etc/pgbouncer/certs
+        env:
+        - name: PGUSER
+          valueFrom:
+            secretKeyRef:
+              name: postgres-credentials
+              key: username
+        - name: PGPASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: postgres-credentials
+              key: password
+        - name: PGDATABASE
+          value: bhukkad
+        - name: PGHOST
+          value: postgres-primary
+        - name: PGPORT
+          value: "5432"
+        resources:
+          requests:
+            memory: "256Mi"
+            cpu: "250m"
+          limits:
+            memory: "512Mi"
+            cpu: "500m"
+        livenessProbe:
+          exec:
+            command: ["pg_isready", "-p", "6432"]
+          initialDelaySeconds: 30
+          periodSeconds: 10
+        readinessProbe:
+          exec:
+            command: ["pg_isready", "-p", "6432"]
+          initialDelaySeconds: 5
+          periodSeconds: 5
+        startupProbe:
+          exec:
+            command: ["pg_isready", "-p", "6432"]
+          initialDelaySeconds: 10
+          periodSeconds: 5
+        resources:
+          requests:
+            memory: "256Mi"
+            cpu: "250m"
+          limits:
+            memory: "512Mi"
+            cpu: "1000m"
+      - name: pgbouncer-exporter
+        image: prometheuscommunity/pgbouncer-exporter:v0.10.0
+        ports:
+        - containerPort: 9191
+          name: metrics
+        env:
+        - name: PGBOUNCER_DSN
+          value: "postgresql://postgres:$(POSTGRES_PASSWORD)@localhost:6432/bhukkad?sslmode=disable"
+        envFrom:
+        - secretRef:
+            name: postgres-credentials
+        resources:
+          requests:
+            memory: "64Mi"
+            cpu: "50m"
+          limits:
+            memory: "128Mi"
+            cpu: "100m"
+      volumes:
+      - name: pgbouncer-config
+        configMap:
+          name: pgbouncer-config
+      - name: pgbouncer-secrets
+        secret:
+          secretName: pgbouncer-userlist
+      - name: pgbouncer-certs
+        secret:
+          secretName: pgbouncer-certs
+---
+apiVersion: v1
+kind: ServiceMonitor
+metadata:
+  name: pgbouncer-monitor
+  namespace: bhukkad-platform
+spec:
+  selector:
+    matchLabels:
+      app: pgbouncer
+  endpoints:
+  - port: metrics
+    interval: 30s

@@ -17,19 +17,6 @@ const (
 	maxPageSize     = 200
 )
 
-func normalizePagination(page, pageSize int) (int, int) {
-	if page < 1 {
-		page = 1
-	}
-	if pageSize < 1 {
-		pageSize = defaultPageSize
-	}
-	if pageSize > maxPageSize {
-		pageSize = maxPageSize
-	}
-	return page, pageSize
-}
-
 // DisputeRepository provides persistence for disputes and their evidence.
 type DisputeRepository struct {
 	db *database.Pool

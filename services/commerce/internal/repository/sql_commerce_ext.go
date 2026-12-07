@@ -258,7 +258,7 @@ func (r *SQLDunningRunRepository) Create(ctx context.Context, run *entity.Dunnin
 }
 
 func (r *SQLDunningRunRepository) FindByStatus(ctx context.Context, status string) ([]*entity.DunningRun, error) {
-	rows, err := r.db.QueryContext(ctx, `SELECT id, payment_id, attempt, status, scheduled_at, created_at FROM dunning_runs WHERE status=$1 ORDER BY scheduled_at`, status)
+	rows, err := r.db.QueryContext(ctx, `SELECT id, payment_id, attempt, status, scheduled_at, created_at FROM dunning_runs WHERE status=$1 ORDER BY scheduled_at LIMIT 100`, status)
 	if err != nil {
 		return nil, err
 	}
@@ -288,7 +288,7 @@ func (r *SQLDunningRunRepository) FindByID(ctx context.Context, id int64) (*enti
 }
 
 func (r *SQLDunningRunRepository) FindByPaymentID(ctx context.Context, paymentID int64) ([]*entity.DunningRun, error) {
-	rows, err := r.db.QueryContext(ctx, `SELECT id, payment_id, attempt, status, scheduled_at, created_at FROM dunning_runs WHERE payment_id=$1 ORDER BY created_at DESC`, paymentID)
+	rows, err := r.db.QueryContext(ctx, `SELECT id, payment_id, attempt, status, scheduled_at, created_at FROM dunning_runs WHERE payment_id=$1 ORDER BY created_at DESC LIMIT 100`, paymentID)
 	if err != nil {
 		return nil, err
 	}
@@ -311,7 +311,7 @@ func (r *SQLDunningRunRepository) Update(ctx context.Context, run *entity.Dunnin
 }
 
 func (r *SQLDunningRunRepository) FindByStatusAndScheduledBefore(ctx context.Context, status string, before time.Time) ([]*entity.DunningRun, error) {
-	rows, err := r.db.QueryContext(ctx, `SELECT id, payment_id, attempt, status, scheduled_at, created_at FROM dunning_runs WHERE status=$1 AND scheduled_at < $2 ORDER BY scheduled_at`, status, before)
+	rows, err := r.db.QueryContext(ctx, `SELECT id, payment_id, attempt, status, scheduled_at, created_at FROM dunning_runs WHERE status=$1 AND scheduled_at < $2 ORDER BY scheduled_at LIMIT 100`, status, before)
 	if err != nil {
 		return nil, err
 	}
@@ -365,7 +365,7 @@ func (r *SQLSettlementRunRepository) FindByID(ctx context.Context, id int64) (*e
 }
 
 func (r *SQLSettlementRunRepository) FindByDateRange(ctx context.Context, from, to string) ([]*entity.SettlementRun, error) {
-	rows, err := r.db.QueryContext(ctx, `SELECT id, run_date, status, total_amount, created_at, updated_at FROM settlement_runs WHERE run_date BETWEEN $1 AND $2 ORDER BY run_date`, from, to)
+	rows, err := r.db.QueryContext(ctx, `SELECT id, run_date, status, total_amount, created_at, updated_at FROM settlement_runs WHERE run_date BETWEEN $1 AND $2 ORDER BY run_date LIMIT 100`, from, to)
 	if err != nil {
 		return nil, err
 	}
@@ -382,7 +382,7 @@ func (r *SQLSettlementRunRepository) FindByDateRange(ctx context.Context, from, 
 }
 
 func (r *SQLSettlementRunRepository) FindByStatus(ctx context.Context, status string) ([]*entity.SettlementRun, error) {
-	rows, err := r.db.QueryContext(ctx, `SELECT id, run_date, status, total_amount, created_at, updated_at FROM settlement_runs WHERE status=$1 ORDER BY run_date`, status)
+	rows, err := r.db.QueryContext(ctx, `SELECT id, run_date, status, total_amount, created_at, updated_at FROM settlement_runs WHERE status=$1 ORDER BY run_date LIMIT 100`, status)
 	if err != nil {
 		return nil, err
 	}
@@ -425,7 +425,7 @@ func (r *SQLRestaurantSettlementRepository) FindByID(ctx context.Context, id int
 }
 
 func (r *SQLRestaurantSettlementRepository) FindByRunID(ctx context.Context, runID int64) ([]*entity.RestaurantSettlement, error) {
-	rows, err := r.db.QueryContext(ctx, `SELECT id, settlement_run_id, restaurant_id, order_count, gross_amount, commission, net_amount, status FROM restaurant_settlements WHERE settlement_run_id=$1`, runID)
+	rows, err := r.db.QueryContext(ctx, `SELECT id, settlement_run_id, restaurant_id, order_count, gross_amount, commission, net_amount, status FROM restaurant_settlements WHERE settlement_run_id=$1 LIMIT 100`, runID)
 	if err != nil {
 		return nil, err
 	}
@@ -459,7 +459,7 @@ func (r *SQLRestaurantSettlementRepository) FindByRestaurantID(ctx context.Conte
 }
 
 func (r *SQLRestaurantSettlementRepository) FindByDateRange(ctx context.Context, from, to string) ([]*entity.RestaurantSettlement, error) {
-	rows, err := r.db.QueryContext(ctx, `SELECT rs.id, rs.settlement_run_id, rs.restaurant_id, rs.order_count, rs.gross_amount, rs.commission, rs.net_amount, rs.status FROM restaurant_settlements rs JOIN settlement_runs sr ON rs.settlement_run_id = sr.id WHERE sr.run_date BETWEEN $1 AND $2`, from, to)
+	rows, err := r.db.QueryContext(ctx, `SELECT rs.id, rs.settlement_run_id, rs.restaurant_id, rs.order_count, rs.gross_amount, rs.commission, rs.net_amount, rs.status FROM restaurant_settlements rs JOIN settlement_runs sr ON rs.settlement_run_id = sr.id WHERE sr.run_date BETWEEN $1 AND $2 LIMIT 100`, from, to)
 	if err != nil {
 		return nil, err
 	}

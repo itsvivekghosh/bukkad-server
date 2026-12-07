@@ -1,0 +1,242 @@
+# OpenSSL Configuration for Bhukkad TLS/mTLS Certificate Generation
+# ================================================================
+# This configuration file is used by the generate-certs.sh script
+# to generate certificates with proper extensions and SANs.
+
+[ ca ]
+default_ca = CA_default
+
+[ CA_default ]
+dir             = ./certs
+certs           = $dir
+crl_dir         = $dir/crl
+new_certs_dir   = $dir/newcerts
+database        = $dir/index.txt
+serial          = $dir/serial
+RANDFILE        = $dir/.rand
+
+private_key     = $dir/ca-key.pem
+certificate     = $dir/ca.pem
+
+crlnumber       = $dir/crlnumber
+crl             = $dir/crl.pem
+crl_extensions  = crl_ext
+default_crl_days= 30
+
+default_md      = sha256
+name_opt        = ca_default
+cert_opt        = ca_default
+default_days    = 365
+preserve        = no
+policy          = policy_strict
+
+[ policy_strict ]
+countryName             = match
+stateOrProvinceName     = match
+organizationName        = match
+organizationalUnitName  = optional
+commonName              = supplied
+emailAddress            = optional
+
+[ policy_loose ]
+countryName             = optional
+stateOrProvinceName     = optional
+organizationName        = optional
+organizationalUnitName  = optional
+commonName              = supplied
+emailAddress            = optional
+
+[ req ]
+default_bits        = 2048
+distinguished_name  = req_distinguished_name
+string_mask         = utf8only
+default_md          = sha256
+x509_extensions     = v3_ca
+prompt              = no
+
+[ req_distinguished_name ]
+countryName                     = IN
+stateOrProvinceName               = KA
+localityName                      = Bengaluru
+organizationName                  = Bhukkad
+organizationalUnitName            = Platform
+commonName                        = Bhukkad Root CA
+emailAddress                      = platform@bhukkad.in
+
+[ v3_ca ]
+subjectKeyIdentifier = hash
+authorityKeyIdentifier = keyid:always,issuer
+basicConstraints = critical, CA:true, pathlen:1
+keyUsage = critical, keyCertSign, cRLSign
+crlDistributionPoints = URI:http://crl.bhukkad.in/ca.crl
+
+[ v3_intermediate_ca ]
+subjectKeyIdentifier = hash
+authorityKeyIdentifier = keyid:always,issuer
+basicConstraints = critical, CA:true, pathlen:0
+keyUsage = critical, keyCertSign, cRLSign
+
+[ server_cert ]
+basicConstraints = CA:FALSE
+nsCertType = server
+nsComment = "Bhukkad Server Certificate"
+subjectKeyIdentifier = hash
+authorityKeyIdentifier = keyid,issuer:always
+keyUsage = critical, digitalSignature, keyEncipherment
+extendedKeyUsage = serverAuth, clientAuth
+crlDistributionPoints = URI:http://crl.bhukkad.in/ca.crl
+authorityInfoAccess = OCSP;URI:http://ocsp.bhukkad.in
+
+[ client_cert ]
+basicConstraints = CA:FALSE
+nsCertType = client
+nsComment = "Bhukkad Client Certificate"
+subjectKeyIdentifier = hash
+authorityKeyIdentifier = keyid,issuer:always
+keyUsage = critical, digitalSignature, keyEncipherment
+extendedKeyUsage = clientAuth
+crlDistributionPoints = URI:http://crl.bhukkad.in/ca.crl
+authorityInfoAccess = OCSP;URI:http://ocsp.bhukkad.in
+
+[ crl_ext ]
+authorityKeyIdentifier = keyid:always
+
+[ ocsp ]
+basicConstraints = CA:FALSE
+subjectKeyIdentifier = hash
+authorityKeyIdentifier = keyid,issuer
+keyUsage = critical, digitalSignature
+extendedKeyUsage = OCSPSigning
+
+# Service-specific SAN configurations
+# These are referenced by the generate-certs.sh script
+
+[ san_postgres ]
+subjectAltName = @alt_names_postgres
+[ alt_names_postgres ]
+DNS.1 = postgres
+DNS.2 = postgres.bhukkad.svc.cluster.local
+DNS.3 = localhost
+IP.1 = 127.0.0.1
+IP.2 = ::1
+
+[ san_redis ]
+subjectAltName = @alt_names_redis
+[ alt_names_redis ]
+DNS.1 = redis
+DNS.2 = redis.bhukkad.svc.cluster.local
+DNS.3 = localhost
+IP.1 = 127.0.0.1
+IP.2 = ::1
+
+[ san_kafka ]
+subjectAltName = @alt_names_kafka
+[ alt_names_kafka ]
+DNS.1 = kafka
+DNS.2 = kafka.bhukkad.svc.cluster.local
+DNS.3 = kafka-0.kafka.bhukkad.svc.cluster.local
+DNS.4 = kafka-1.kafka.bhukkad.svc.cluster.local
+DNS.5 = kafka-2.kafka.bhukkad.svc.cluster.local
+DNS.6 = kafka-3.kafka.bhukkad.svc.cluster.local
+DNS.7 = kafka-4.kafka.bhukkad.svc.cluster.local
+DNS.8 = kafka-5.kafka.bhukkad.svc.cluster.local
+DNS.9 = localhost
+IP.1 = 127.0.0.1
+IP.2 = ::1
+
+[ san_pgbouncer ]
+subjectAltName = @alt_names_pgbouncer
+[ alt_names_pgbouncer ]
+DNS.1 = pgbouncer
+DNS.2 = pgbouncer.bhukkad.svc.cluster.local
+DNS.3 = localhost
+IP.1 = 127.0.0.1
+IP.2 = ::1
+
+[ san_vault ]
+subjectAltName = @alt_names_vault
+[ alt_names_vault ]
+DNS.1 = vault
+DNS.2 = vault.bhukkad.svc.cluster.local
+DNS.3 = localhost
+IP.1 = 127.0.0.1
+IP.2 = ::1
+
+[ san_gateway ]
+subjectAltName = @alt_names_gateway
+[ alt_names_gateway ]
+DNS.1 = gateway
+DNS.2 = gateway.bhukkad.svc.cluster.local
+DNS.3 = api.bhukkad.local
+DNS.4 = api.bhukkad.in
+DNS.5 = localhost
+IP.1 = 127.0.0.1
+IP.2 = ::1
+
+[ san_auth ]
+subjectAltName = @alt_names_auth
+[ alt_names_auth ]
+DNS.1 = auth
+DNS.2 = auth.bhukkad.svc.cluster.local
+DNS.3 = localhost
+IP.1 = 127.0.0.1
+IP.2 = ::1
+
+[ san_tenant ]
+subjectAltName = @alt_names_tenant
+[ alt_names_tenant ]
+DNS.1 = tenant
+DNS.2 = tenant.bhukkad.svc.cluster.local
+DNS.3 = localhost
+IP.1 = 127.0.0.1
+IP.2 = ::1
+
+[ san_catalog ]
+subjectAltName = @alt_names_catalog
+[ alt_names_catalog ]
+DNS.1 = catalog
+DNS.2 = catalog.bhukkad.svc.cluster.local
+DNS.3 = localhost
+IP.1 = 127.0.0.1
+IP.2 = ::1
+
+[ san_commerce ]
+subjectAltName = @alt_names_commerce
+[ alt_names_commerce ]
+DNS.1 = commerce
+DNS.2 = commerce.bhukkad.svc.cluster.local
+DNS.3 = localhost
+IP.1 = 127.0.0.1
+IP.2 = ::1
+
+[ san_admin ]
+subjectAltName = @alt_names_admin
+[ alt_names_admin ]
+DNS.1 = admin
+DNS.2 = admin.bhukkad.svc.cluster.local
+DNS.3 = localhost
+IP.1 = 127.0.0.1
+IP.2 = ::1
+
+[ san_engagement ]
+subjectAltName = @alt_names_engagement
+[ alt_names_engagement ]
+DNS.1 = engagement
+DNS.2 = engagement.bhukkad.svc.cluster.local
+DNS.3 = localhost
+IP.1 = 127.0.0.1
+IP.2 = ::1
+
+[ san_notification ]
+subjectAltName = @alt_names_notification
+[ alt_names_notification ]
+DNS.1 = notification
+DNS.2 = notification.bhukkad.svc.cluster.local
+DNS.3 = localhost
+IP.1 = 127.0.0.1
+IP.2 = ::1
+
+[ san_client ]
+subjectAltName = @alt_names_client
+[ alt_names_client ]
+DNS.1 = client
