@@ -20,10 +20,9 @@ import (
 	"github.com/bhukkad/commerce/pkg/kafka"
 	"github.com/bhukkad/commerce/pkg/redis"
 	"github.com/gofiber/fiber/v2"
-	"github.com/gofiber/fiber/v2/middleware/cors"
 	"github.com/gofiber/fiber/v2/middleware/logger"
 	"github.com/gofiber/fiber/v2/middleware/recover"
-	"github.com/gofiber/fiber/v2/middleware/limiter"
+	goredis "github.com/redis/go-redis/v9"
 	"github.com/rs/zerolog/log"
 )
 
@@ -48,13 +47,9 @@ func New(cfg *config.Config, db *database.Pool, redisClient *redis.Client, kafka
 
 	metrics := observability.NewMetrics()
 	healthChecker := observability.NewHealthChecker(log.Logger)
-	healthChecker.RegisterCheck("database", observability.DatabaseHealthCheck(db))
-	healthChecker.RegisterCheck("redis", func(ctx context.Context) observability.HealthCheck {
-		if err := redisClient.PingError(ctx); err != nil {
-			return observability.HealthCheck{Status: "unhealthy", Message: err.Error()}
-		}
-		return observability.HealthCheck{Status: "healthy", Message: "Redis connection OK"}
-	})
+	healthChecker.RegisterCheck("database", observability.DatabaseHealthCheckPool(db))
+	healthChecker.RegisterCheck("redis", observability.RedisHealthCheckWithInfo(redisClient))
+	healthChecker.RegisterCheck("kafka", observability.KafkaHealthCheckProducer(kafkaProducer, cfg.Kafka.Brokers, cfg.Kafka.Topic))
 
 	s := &Server{
 		app:           app,
@@ -76,6 +71,9 @@ func (s *Server) setupMiddleware() {
 	// Recovery
 	s.app.Use(recover.New())
 
+	// W3C tracecontext propagation: extract incoming trace context into user context
+	s.app.Use(middleware.TracePropagationMiddleware())
+
 	// Metrics middleware (should be early to capture all requests)
 	s.app.Use(s.metrics.HTTPMetricsMiddleware())
 
@@ -86,28 +84,43 @@ func (s *Server) setupMiddleware() {
 		TimeZone:   "UTC",
 	}))
 
-	// CORS
-	s.app.Use(cors.New(cors.Config{
-		AllowOrigins:     "*",
-		AllowMethods:     "GET,POST,PUT,DELETE,OPTIONS,PATCH",
-		AllowHeaders:     "Origin,Content-Type,Accept,Authorization,X-Request-ID",
+	// Security headers (applied to every response)
+	s.app.Use(middleware.SecurityHeaders(middleware.SecurityHeadersCfg{
+		Enabled:         true,
+		AllowedOrigins:  []string{"https://app.bhukkad.in", "https://www.bhukkad.in"},
 		AllowCredentials: true,
-		MaxAge:           86400,
+		EnableHSTS:      true,
+		HSTSMaxAge:      31536000,
+		CSP:             "default-src 'self'; base-uri 'self'; block-all-mixed-content",
 	}))
 
-	// Rate limiter
-	s.app.Use(limiter.New(limiter.Config{
-		Max:        1000,
-		Expiration: 1 * time.Minute,
-		KeyGenerator: func(c *fiber.Ctx) string {
-			return c.IP()
-		},
-		LimitReached: func(c *fiber.Ctx) error {
-			return c.Status(fiber.StatusTooManyRequests).JSON(fiber.Map{
-				"error": "Rate limit exceeded",
-			})
-		},
+	// Hardened CORS (no wildcard origins; credentials only for allowed origins)
+	s.app.Use(middleware.HardenedCORS(middleware.SecurityHeadersCfg{
+		Enabled:          true,
+		AllowedOrigins:   []string{"https://app.bhukkad.in", "https://www.bhukkad.in"},
+		AllowCredentials: true,
 	}))
+
+	// Request size limits: 4MB body for mutating methods, 1KB query string for GET
+	s.app.Use(middleware.RequestSizeLimit(4*1024*1024, 1024))
+
+	// Input validation: WAF-style SQL injection and XSS detection
+	s.app.Use(middleware.InputValidation())
+
+	// Redis-backed sliding window rate limiter (shared across replicas)
+	s.app.Use(middleware.NewRateLimiter(
+		s.redis.GetUnderlyingClient().(*goredis.Client),
+		100, // default per-IP limit per minute
+		1000, // default per-API-key limit per minute
+		1*time.Minute,
+		nil, // per-endpoint limits (nil => defaults)
+	).Middleware())
+
+	// Request timeout middleware
+	s.app.Use(timeoutMiddleware(25 * time.Second))
+
+	// Structured logging with correlation IDs
+	s.app.Use(structuredLoggingMiddleware())
 
 	// Request ID
 	s.app.Use(middleware.RequestID())
@@ -147,6 +160,18 @@ func (s *Server) setupRoutes() {
 	// Health check
 	s.app.Get("/health", s.healthChecker.HealthHandler())
 
+	// Liveness probe - process is alive
+	s.app.Get("/health/live", func(c *fiber.Ctx) error {
+		return c.JSON(fiber.Map{
+			"status":    "ok",
+			"service":   "commerce-go",
+			"timestamp": time.Now().UTC().Format(time.RFC3339),
+		})
+	})
+
+	// Readiness probe - composite, returns 503 if any dependency is unhealthy
+	s.app.Get("/health/ready", s.healthChecker.HealthHandler())
+
 	// Metrics endpoint
 	s.app.Get("/metrics", s.metrics.PrometheusHandler())
 
@@ -171,6 +196,33 @@ func (s *Server) setupRoutes() {
 		return c.JSON(fiber.Map{
 			"status":    "ok",
 			"service":   "commerce-go",
+			"timestamp": time.Now().UTC().Format(time.RFC3339),
+		})
+	})
+
+	// Circuit breaker state endpoints
+	s.app.Get("/circuit-breakers/kafka", func(c *fiber.Ctx) error {
+		return c.JSON(fiber.Map{
+			"service":    "kafka",
+			"state":      s.kafka.CircuitBreakerState(),
+			"timestamp":  time.Now().UTC().Format(time.RFC3339),
+		})
+	})
+
+	s.app.Get("/circuit-breakers/redis", func(c *fiber.Ctx) error {
+		return c.JSON(fiber.Map{
+			"service":    "redis",
+			"state":      s.redis.CircuitBreakerState(),
+			"timestamp":  time.Now().UTC().Format(time.RFC3339),
+		})
+	})
+
+	s.app.Get("/circuit-breakers", func(c *fiber.Ctx) error {
+		return c.JSON(fiber.Map{
+			"services": fiber.Map{
+				"kafka": s.kafka.CircuitBreakerState(),
+				"redis": s.redis.CircuitBreakerState(),
+			},
 			"timestamp": time.Now().UTC().Format(time.RFC3339),
 		})
 	})
@@ -236,4 +288,85 @@ func customErrorHandler(c *fiber.Ctx, err error) error {
 		"message": message,
 		"code":    code,
 	})
+}
+
+// timeoutMiddleware wraps each request with a context timeout.
+// If the handler takes longer than d, a 408 Request Timeout is returned.
+func timeoutMiddleware(d time.Duration) fiber.Handler {
+	return func(c *fiber.Ctx) error {
+		ctx, cancel := context.WithTimeout(c.Context(), d)
+		defer cancel()
+		c.SetUserContext(ctx)
+
+		done := make(chan error, 1)
+		go func() {
+			done <- c.Next()
+		}()
+
+		select {
+		case err := <-done:
+			return err
+		case <-ctx.Done():
+			log.Warn().
+				Str("method", c.Method()).
+				Str("path", c.Path()).
+				Str("request_id", c.Get("X-Request-ID")).
+				Dur("timeout", d).
+				Msg("Request timeout")
+			return c.Status(fiber.StatusRequestTimeout).JSON(fiber.Map{
+				"error":   true,
+				"message": "Request timeout",
+				"code":    fiber.StatusRequestTimeout,
+			})
+		}
+	}
+}
+
+// structuredLoggingMiddleware logs each request as a structured JSON event
+// with correlation IDs for distributed tracing.
+func structuredLoggingMiddleware() fiber.Handler {
+	return func(c *fiber.Ctx) error {
+		start := time.Now()
+
+		// Extract or generate request ID
+		requestID := c.Get("X-Request-ID")
+		if requestID == "" {
+			if rid, ok := c.Locals("request_id").(string); ok {
+				requestID = rid
+			}
+		}
+
+		// Extract trace ID if present
+		traceID := c.Get("traceparent")
+
+		err := c.Next()
+
+		latency := time.Since(start)
+
+		event := log.Info().
+			Str("method", c.Method()).
+			Str("path", c.Path()).
+			Int("status", c.Response().StatusCode()).
+			Dur("latency", latency).
+			Str("request_id", requestID).
+			Str("trace_id", traceID).
+			Str("client_ip", c.IP()).
+			Str("user_agent", c.Get("User-Agent"))
+
+		if traceID != "" {
+			event = event.Str("trace_id", traceID)
+		}
+
+		if err != nil {
+			event = event.Err(err).Str("level", "error")
+		} else if c.Response().StatusCode() >= 500 {
+			event = event.Str("level", "error")
+		} else if c.Response().StatusCode() >= 400 {
+			event = event.Str("level", "warn")
+		}
+
+		event.Msg("HTTP request completed")
+
+		return err
+	}
 }

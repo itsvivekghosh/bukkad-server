@@ -37,27 +37,51 @@ func NewOptimizedPool(ctx context.Context, cfg *PoolConfig) (*pgxpool.Pool, erro
 		return nil, fmt.Errorf("parse config: %w", err)
 	}
 
-	// Calculate optimal pool size
-	// Rule: max_conns = cpu_cores * 8 (for SSD), min_conns = max_conns / 4
+	// Calculate optimal pool size.
+	// If the caller explicitly set MaxConns (>0), treat it as authoritative so the
+	// pool can be scaled above NumCPU*8 when the hardware/postgres allows it.
+	// Otherwise fall back to the cpu*8 heuristic.
 	numCPU := runtime.NumCPU()
 	optimalMax := int32(numCPU * 8)
-	if cfg.MaxConns > 0 && cfg.MaxConns < optimalMax {
-		optimalMax = cfg.MaxConns
+	if cfg.MaxConns > 0 {
+		optimalMax = int32(cfg.MaxConns)
 	}
 
 	poolConfig.MaxConns = optimalMax
 	poolConfig.MinConns = optimalMax / 4 // 25% warm connections
+	if poolConfig.MinConns < 1 {
+		poolConfig.MinConns = 1
+	}
+	if cfg.MinConns > 0 && int32(cfg.MinConns) < optimalMax {
+		poolConfig.MinConns = int32(cfg.MinConns)
+	}
 	poolConfig.MaxConnLifetime = cfg.MaxConnLifetime
 	if poolConfig.MaxConnLifetime == 0 {
-		poolConfig.MaxConnLifetime = 30 * time.Minute
+		poolConfig.MaxConnLifetime = 5 * time.Minute
 	}
 	poolConfig.MaxConnIdleTime = cfg.MaxConnIdleTime
 	if poolConfig.MaxConnIdleTime == 0 {
-		poolConfig.MaxConnIdleTime = 5 * time.Minute
+		poolConfig.MaxConnIdleTime = 1 * time.Minute
 	}
 	poolConfig.HealthCheckPeriod = cfg.HealthCheckPeriod
 	if poolConfig.HealthCheckPeriod == 0 {
-		poolConfig.HealthCheckPeriod = 1 * time.Minute
+		poolConfig.HealthCheckPeriod = 30 * time.Second
+	}
+
+	// Apply a default statement/lock timeout so a single slow query cannot hold a
+	// connection indefinitely and starve the pool. Callers can override via DSN
+	// RuntimeParams by setting them on the parsed config afterwards.
+	if poolConfig.ConnConfig.RuntimeParams == nil {
+		poolConfig.ConnConfig.RuntimeParams = map[string]string{}
+	}
+	if _, ok := poolConfig.ConnConfig.RuntimeParams["statement_timeout"]; !ok {
+		poolConfig.ConnConfig.RuntimeParams["statement_timeout"] = "5000" // 5s
+	}
+	if _, ok := poolConfig.ConnConfig.RuntimeParams["lock_timeout"]; !ok {
+		poolConfig.ConnConfig.RuntimeParams["lock_timeout"] = "2000" // 2s
+	}
+	if _, ok := poolConfig.ConnConfig.RuntimeParams["idle_in_transaction_session_timeout"]; !ok {
+		poolConfig.ConnConfig.RuntimeParams["idle_in_transaction_session_timeout"] = "10000" // 10s
 	}
 
 	// Lifecycle hooks - pgx/v5 uses *pgx.Conn instead of *pgxpool.Conn
@@ -90,6 +114,9 @@ func NewOptimizedPool(ctx context.Context, cfg *PoolConfig) (*pgxpool.Pool, erro
 	// Start metrics collector
 	go collectPoolMetrics(pool)
 
+	// Start auto-scaler
+	go StartPoolAutoScaler(pool, 0.7)
+
 	return pool, nil
 }
 
@@ -114,6 +141,62 @@ func collectPoolMetrics(pool *pgxpool.Pool) {
 		PoolCanceledAcquireCount.Add(float64(stats.CanceledAcquireCount()))
 		PoolAcquireDuration.Observe(stats.AcquireDuration().Seconds())
 	}
+}
+
+// CalculateOptimalPool calculates optimal pool size based on CPU cores and storage type
+func CalculateOptimalPool(cfg *PoolConfig) (maxConns, minConns int32) {
+	cpu := runtime.NumCPU()
+	
+	// SSD/NVMe: 8 connections per core
+	// HDD: 4 connections per core
+	// Cloud managed DB: check provider limits (RDS: max_connections parameter)
+	
+	storageType := getStorageType() // "ssd" | "hdd" | "cloud"
+	multiplier := map[string]int{"ssd": 8, "hdd": 4, "cloud": 6}[storageType]
+	
+	optimalMax := int32(cpu * multiplier)
+	
+	// Apply constraints
+	if cfg.MaxConns > 0 && cfg.MaxConns < optimalMax {
+		optimalMax = cfg.MaxConns
+	}
+	
+	// Reserve 20% for superuser/admin connections
+	if optimalMax > 900 { // PostgreSQL default max_connections = 100
+		optimalMax = 900
+	}
+	
+	minConns = optimalMax / 5 // 20% warm
+	
+	return optimalMax, minConns
+}
+
+func getStorageType() string {
+	// In production, this could be determined from environment or cloud provider metadata
+	return "ssd"
+}
+
+// StartPoolAutoScaler starts a background goroutine that monitors pool utilization
+// and logs warnings when utilization exceeds target
+func StartPoolAutoScaler(pool *pgxpool.Pool, targetUtilization float64) {
+	ticker := time.NewTicker(30 * time.Second)
+	go func() {
+		for range ticker.C {
+			stats := pool.Stat()
+			if stats.MaxConns() == 0 {
+				continue
+			}
+			utilization := float64(stats.AcquiredConns()) / float64(stats.MaxConns())
+			
+			if utilization > targetUtilization+0.1 {
+				zap.L().Warn("pool_utilization_high", 
+					zap.Float64("utilization", utilization),
+					zap.Int32("acquired", stats.AcquiredConns()),
+					zap.Int32("max", stats.MaxConns()),
+					zap.Float64("target", targetUtilization))
+			}
+		}
+	}()
 }
 
 // Metrics
@@ -148,5 +231,18 @@ var (
 		Buckets: []float64{.001, .005, .01, .025, .05, .1, .25, .5, 1},
 	})
 )
+
+func init() {
+	// Register pool metrics so saturation is observable in /metrics.
+	prometheus.MustRegister(
+		PoolAcquiredConns,
+		PoolIdleConns,
+		PoolTotalConns,
+		PoolMaxConns,
+		PoolEmptyAcquireCount,
+		PoolCanceledAcquireCount,
+		PoolAcquireDuration,
+	)
+}
 // Pool is an alias for pgxpool.Pool.
 type Pool = pgxpool.Pool

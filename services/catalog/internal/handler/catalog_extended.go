@@ -42,12 +42,33 @@ func (h *CatalogHandler) registerExtendedRoutes(protected fiber.Router) {
 	recs := protected.Group("/customers/me/recommendations")
 	recs.Get("/reorder", h.ReorderSuggestions)
 	recs.Get("/for-you", h.ForYou)
+	recs.Get("/feed-rank", h.ReorderSuggestions)
+	recs.Get("/time-aware", h.ForYou)
 
 	// Surprise me
 	protected.Get("/customers/surprise-me", h.SurpriseMe)
 
 	// Experiment admin
 	admin.Get("/experiments/:key/exposures", h.ExperimentExposures)
+
+	// Restaurant categories (Java MenuCategoryController alias: /api/v1/restaurants/categories)
+	restCat := protected.Group("/restaurants/categories")
+	restCat.Get("", h.ListMenuCategories)
+	restCat.Post("", h.CreateMenuCategory)
+	restCat.Put("/:id", h.UpdateMenuCategory)
+	restCat.Delete("/:id", h.DeleteMenuCategory)
+
+	// Inventory stock-reservation enabled (Java alias: /api/v1/inventory/stock-reservation/enabled)
+	protected.Get("/inventory/stock-reservation/enabled", h.StockReservationEnabled)
+
+	// Internal restaurant owner lookup (Java InternalRestaurantController: /api/v1/internal/restaurants/{id}/owner)
+	protected.Get("/internal/restaurants/:restaurantId/owner", h.GetRestaurantOwner)
+
+	// Internal menu snapshot (Java InternalMenuController: /internal/menu/snapshot)
+	protected.Get("/internal/menu/snapshot", h.MenuSnapshot)
+
+	// Owner settlements cursor (Java RestaurantOwnerController: /api/v1/restaurants/owner/{id}/settlements/cursor)
+	protected.Get("/restaurants/owner/:id/settlements/cursor", h.GetOwnerSettlementsCursor)
 }
 
 func (h *CatalogHandler) CreatePricingRule(c *fiber.Ctx) error {
@@ -248,4 +269,43 @@ func (h *CatalogHandler) currentUserID(c *fiber.Ctx) uuid.UUID {
 	}
 	id, _ := uuid.Parse(claims.UserID)
 	return id
+}
+// GetRestaurantOwner handles GET /api/v1/internal/restaurants/:restaurantId/owner
+func (h *CatalogHandler) GetRestaurantOwner(c *fiber.Ctx) error {
+	restaurantID := c.Params("restaurantId")
+	owner, err := h.service.GetRestaurantOwner(c.Context(), restaurantID)
+	if err != nil {
+		return c.Status(http.StatusNotFound).JSON(fiber.Map{"error": err.Error()})
+	}
+	return c.Status(http.StatusOK).JSON(owner)
+}
+
+// MenuSnapshot handles GET /internal/menu/snapshot
+func (h *CatalogHandler) MenuSnapshot(c *fiber.Ctx) error {
+	restaurantID := c.Query("restaurant_id")
+	if restaurantID == "" {
+		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "restaurant_id required"})
+	}
+	snapshot, err := h.service.GetMenuSnapshot(c.Context(), restaurantID)
+	if err != nil {
+		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+	}
+	return c.Status(http.StatusOK).JSON(snapshot)
+}
+
+// GetOwnerSettlementsCursor handles GET /api/v1/restaurants/owner/:id/settlements/cursor
+func (h *CatalogHandler) GetOwnerSettlementsCursor(c *fiber.Ctx) error {
+	id := c.Params("id")
+	cursor := c.Query("cursor", "")
+	limit := 20
+	if l := c.Query("limit"); l != "" {
+		if n, err := strconv.Atoi(l); err == nil && n > 0 && n <= 100 {
+			limit = n
+		}
+	}
+	settlements, next, err := h.service.GetOwnerSettlementsCursor(c.Context(), id, cursor, limit)
+	if err != nil {
+		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+	}
+	return c.Status(http.StatusOK).JSON(fiber.Map{"data": settlements, "next_cursor": next})
 }

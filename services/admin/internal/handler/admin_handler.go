@@ -20,9 +20,6 @@ type AdminHandler struct {
 	authSvc            *auth.AuthService
 	metrics            interface{}
 	tracer             trace.Tracer
-	dlqHandler         *DLQHandler
-	gdprHandler        *GDPRHandler
-	experimentHandler  *ExperimentHandler
 }
 
 func NewAdminHandler(svc *service.AdminService, authSvc *auth.AuthService, metrics interface{}, tracer trace.Tracer) *AdminHandler {
@@ -32,9 +29,6 @@ func NewAdminHandler(svc *service.AdminService, authSvc *auth.AuthService, metri
 		metrics: metrics,
 		tracer:  tracer,
 	}
-	handler.dlqHandler = NewDLQHandler(svc, authSvc, metrics, tracer)
-	handler.gdprHandler = NewGDPRHandler(svc, authSvc, metrics, tracer)
-	handler.experimentHandler = NewExperimentHandler(svc, authSvc, metrics, tracer)
 	return handler
 }
 
@@ -98,58 +92,44 @@ func (h *AdminHandler) RegisterRoutes(router fiber.Router) {
 	analytics.Get("/health", h.GetSystemHealth)
 	analytics.Get("/health/summary", h.GetSystemHealthSummary)
 
-	// DLQ management
-	dlq := protected.Group("/dlq")
-	// dlq.Use(h.authSvc.RequireAnyRoleMiddleware("super_admin", "admin"))
-	dlq.Get("", h.dlqHandler.ListDLQEntries)
-	dlq.Get("/:id", h.dlqHandler.GetDLQEntry)
-	dlq.Post("/:id/retry", h.dlqHandler.RetryDLQEntry)
-	dlq.Post("/:id/resolve", h.dlqHandler.ResolveDLQEntry)
-	dlq.Post("/:id/discard", h.dlqHandler.DiscardDLQEntry)
+	// Experiment management
+	experimentHandler := NewExperimentHandler(h.service, h.authSvc, h.metrics, h.tracer)
+	experimentHandler.RegisterRoutes(protected)
 
 	// GDPR management
-	gdpr := protected.Group("/gdpr")
-	// gdpr.Use(h.authSvc.RequireAnyRoleMiddleware("super_admin", "admin"))
-	gdpr.Post("/requests", h.gdprHandler.CreateGDPRRequest)
-	gdpr.Get("/requests", h.gdprHandler.ListGDPRRequests)
-	gdpr.Get("/requests/:id", h.gdprHandler.GetGDPRRequest)
-	gdpr.Patch("/requests/:id", h.gdprHandler.UpdateGDPRRequest)
-	gdpr.Post("/requests/:id/process", h.gdprHandler.ProcessGDPRRequest)
-	gdpr.Post("/requests/:id/reject", h.gdprHandler.RejectGDPRRequest)
-	gdpr.Post("/retention-policies", h.gdprHandler.CreateRetentionPolicy)
-	gdpr.Get("/retention-policies", h.gdprHandler.ListRetentionPolicies)
-	gdpr.Get("/retention-policies/:id", h.gdprHandler.GetRetentionPolicy)
-	gdpr.Patch("/retention-policies/:id", h.gdprHandler.UpdateRetentionPolicy)
-	gdpr.Post("/export-jobs", h.gdprHandler.CreateDataExportJob)
-	gdpr.Get("/export-jobs", h.gdprHandler.ListDataExportJobs)
-	gdpr.Get("/export-jobs/:id", h.gdprHandler.GetDataExportJob)
-	gdpr.Patch("/export-jobs/:id", h.gdprHandler.UpdateDataExportJob)
-	gdpr.Post("/export-jobs/:id/process", h.gdprHandler.ProcessGDPRRequest)
-	gdpr.Post("/export-jobs/:id/reject", h.gdprHandler.RejectGDPRRequest)
-	gdpr.Post("/retention-policies", h.gdprHandler.CreateRetentionPolicy)
-	gdpr.Get("/retention-policies", h.gdprHandler.ListRetentionPolicies)
-	gdpr.Get("/retention-policies/:id", h.gdprHandler.GetRetentionPolicy)
-	gdpr.Patch("/retention-policies/:id", h.gdprHandler.UpdateRetentionPolicy)
-	gdpr.Post("/export-jobs", h.gdprHandler.CreateDataExportJob)
-	gdpr.Get("/export-jobs", h.gdprHandler.ListDataExportJobs)
-	gdpr.Get("/export-jobs/:id", h.gdprHandler.GetDataExportJob)
-	gdpr.Patch("/export-jobs/:id", h.gdprHandler.UpdateDataExportJob)
-	gdpr.Post("/export-jobs/:id/process", h.gdprHandler.ProcessGDPRRequest)
-	gdpr.Post("/export-jobs/:id/reject", h.gdprHandler.RejectGDPRRequest)
+	gdprHandler := NewGDPRHandler(h.service, h.authSvc, h.metrics, h.tracer)
+	gdprHandler.RegisterRoutes(protected)
+
+	// DLQ management
+	dlqHandler := NewDLQHandler(h.service, h.authSvc, h.metrics, h.tracer)
+	dlqHandler.RegisterRoutes(protected)
+
+	// Churn analytics
+	churnHandler := NewChurnHandler(h.service, h.authSvc, h.metrics, h.tracer)
+	churnHandler.RegisterRoutes(protected)
+
+	// Analytics Export
+	analyticsExportHandler := NewAnalyticsExportHandler(h.service, h.authSvc, h.metrics, h.tracer)
+	analyticsExportHandler.RegisterRoutes(protected)
+
+	// Compliance (audit logs)
+	complianceHandler := NewComplianceHandler(h.service, h.authSvc, h.metrics, h.tracer)
+	complianceHandler.RegisterRoutes(protected)
+
+	// Customer Compliance (consent)
+	customerComplianceHandler := NewCustomerComplianceHandler(h.service, h.authSvc, h.metrics, h.tracer)
+	customerComplianceHandler.RegisterRoutes(protected)
+
+	// Missing endpoints
+	missingHandler := NewAdminMissingHandler(h.service, h.authSvc, h.metrics, h.tracer)
+	missingHandler.RegisterRoutes(protected)
 
 	// Feature flags (public read)
 	publicFlags := router.Group("/feature-flags")
 	publicFlags.Get("/:key", h.GetFeatureFlag)
 
-	// Experiment Assignment
-	experiments := protected.Group("/experiments")
-	// experiments.Use(h.authSvc.RequireAnyRoleMiddleware("super_admin", "admin"))
-	experiments.Post("/assign", h.AssignExperiment)
-	experiments.Get("/:experiment_key/exposures", h.GetExperimentExposureCounts)
-
 	// Tenant Metering
 	metering := protected.Group("/metering")
-	// metering.Use(h.authSvc.RequireAnyRoleMiddleware("super_admin", "admin"))
 	metering.Post("", h.RecordMeteringEvent)
 	metering.Get("", h.ListMeteringRecords)
 	metering.Get("/:id", h.GetMeteringRecord)
@@ -157,13 +137,14 @@ func (h *AdminHandler) RegisterRoutes(router fiber.Router) {
 
 	// Migration Callbacks
 	migrations := protected.Group("/migrations")
-	// migrations.Use(h.authSvc.RequireAnyRoleMiddleware("super_admin", "admin"))
 	migrations.Post("/callbacks", h.CreateMigrationCallback)
 	migrations.Get("/callbacks", h.ListMigrationCallbacks)
 	migrations.Get("/callbacks/:id", h.GetMigrationCallback)
 
-	// Experiment management
-	h.experimentHandler.RegisterRoutes(protected)
+	// Experiment Assignment
+	experiments := protected.Group("/experiments")
+	experiments.Post("/assign", h.AssignExperiment)
+	experiments.Get("/:experiment_key/exposures", h.GetExperimentExposureCounts)
 }
 
 // Auth operations

@@ -6,7 +6,6 @@ import (
 	"github.com/bhukkad/admin/internal/model"
 	"github.com/bhukkad/admin/internal/service"
 	"github.com/bhukkad/platform/auth"
-	"github.com/bhukkad/platform/auth/jwt"
 	"github.com/bhukkad/platform/observability/tracing"
 	"go.opentelemetry.io/otel/trace"
 	"github.com/gofiber/fiber/v2"
@@ -36,9 +35,9 @@ func (h *DLQHandler) RegisterRoutes(router fiber.Router) {
 	// dlq.Use(h.authSvc.RequireAnyRoleMiddleware("super_admin", "admin"))
 	dlq.Get("", h.ListDLQEntries)
 	dlq.Get("/:id", h.GetDLQEntry)
-	dlq.Post("/:id/retry", h.RetryDLQEntry)
-	dlq.Post("/:id/resolve", h.ResolveDLQEntry)
-	dlq.Post("/:id/discard", h.DiscardDLQEntry)
+	dlq.Post("/:id/reprocess", h.ReprocessDLQEntry)
+	dlq.Post("/batch/reprocess", h.BatchReprocessDLQ)
+	dlq.Delete("/:id/skip", h.SkipDLQEntry)
 }
 
 func (h *DLQHandler) ListDLQEntries(c *fiber.Ctx) error {
@@ -84,116 +83,67 @@ func (h *DLQHandler) GetDLQEntry(c *fiber.Ctx) error {
 	return c.Status(http.StatusOK).JSON(entry)
 }
 
-func (h *DLQHandler) RetryDLQEntry(c *fiber.Ctx) error {
+func (h *DLQHandler) ReprocessDLQEntry(c *fiber.Ctx) error {
 	idStr := c.Params("id")
 	id, err := uuid.Parse(idStr)
 	if err != nil {
 		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "Invalid DLQ entry ID"})
 	}
 
-	ctx, span := tracing.StartSpan(c.Context(), "RetryDLQEntry")
+	ctx, span := tracing.StartSpan(c.Context(), "ReprocessDLQEntry")
 	defer span.End()
 
-	var req model.DLQRetryRequest
+	var req model.DLQReprocessRequest
 	if err := c.BodyParser(&req); err != nil {
 		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": err.Error()})
 	}
+	req.EntryID = id
 
-	if req.MaxRetries != nil {
-		entry, err := h.service.GetDLQEntry(c.Context(), id)
-		if err != nil {
-			return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
-		}
-		if entry != nil {
-			entry.MaxRetries = *req.MaxRetries
-			if err := h.service.UpdateDLQEntry(c.Context(), entry); err != nil {
-				return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
-			}
-		}
-	}
-
-	err = h.service.RetryDLQEntry(ctx, id)
+	err = h.service.ReprocessDLQ(ctx, &req)
 	if err != nil {
 		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
 	}
 
-	return c.Status(http.StatusOK).JSON(fiber.Map{"message": "DLQ entry queued for retry"})
+	return c.Status(http.StatusOK).JSON(fiber.Map{"message": "DLQ entry queued for reprocessing"})
 }
 
-func (h *DLQHandler) ResolveDLQEntry(c *fiber.Ctx) error {
-	idStr := c.Params("id")
-	id, err := uuid.Parse(idStr)
-	if err != nil {
-		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "Invalid DLQ entry ID"})
-	}
-
-	ctx, span := tracing.StartSpan(c.Context(), "ResolveDLQEntry")
+func (h *DLQHandler) BatchReprocessDLQ(c *fiber.Ctx) error {
+	ctx, span := tracing.StartSpan(c.Context(), "BatchReprocessDLQ")
 	defer span.End()
 
-	var req model.DLQResolveRequest
+	var req model.DLQBatchReprocessRequest
 	if err := c.BodyParser(&req); err != nil {
 		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": err.Error()})
 	}
 
-	claims := c.Locals("claims")
-	userClaims := claims.(*jwt.Claims)
-	resolvedBy, _ := uuid.Parse(userClaims.UserID)
-
-	if req.Action != "retry" && req.Action != "discard" && req.Action != "resolve" {
-		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "Invalid action, must be: retry, discard, or resolve"})
-	}
-
-	switch req.Action {
-	case "retry":
-		if req.MaxRetries != nil {
-			entry, err := h.service.GetDLQEntry(c.Context(), id)
-			if err != nil {
-				return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
-			}
-			if entry != nil {
-				entry.MaxRetries = *req.MaxRetries
-				if err := h.service.UpdateDLQEntry(c.Context(), entry); err != nil {
-					return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
-				}
-			}
-		}
-		err = h.service.RetryDLQEntry(ctx, id)
-	case "discard":
-		err = h.service.DiscardDLQEntry(ctx, id, uuid.MustParse(userClaims.UserID), req.Notes)
-	case "resolve":
-		err = h.service.ResolveDLQEntry(ctx, id, resolvedBy, req.Notes)
-	}
-
+	err := h.service.BatchReprocessDLQ(ctx, &req)
 	if err != nil {
 		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
 	}
 
-	return c.Status(http.StatusOK).JSON(fiber.Map{"message": "DLQ entry " + req.Action + "ed successfully"})
+	return c.Status(http.StatusOK).JSON(fiber.Map{"message": "Batch reprocessing started"})
 }
 
-func (h *DLQHandler) DiscardDLQEntry(c *fiber.Ctx) error {
+func (h *DLQHandler) SkipDLQEntry(c *fiber.Ctx) error {
 	idStr := c.Params("id")
 	id, err := uuid.Parse(idStr)
 	if err != nil {
 		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "Invalid DLQ entry ID"})
 	}
 
-	ctx, span := tracing.StartSpan(c.Context(), "DiscardDLQEntry")
+	ctx, span := tracing.StartSpan(c.Context(), "SkipDLQEntry")
 	defer span.End()
 
-	var req model.DLQResolveRequest
+	var req model.DLQSkipRequest
 	if err := c.BodyParser(&req); err != nil {
 		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": err.Error()})
 	}
+	req.EntryID = id
 
-	claims := c.Locals("claims")
-	userClaims := claims.(*jwt.Claims)
-	resolvedBy, _ := uuid.Parse(userClaims.UserID)
-
-	err = h.service.DiscardDLQEntry(ctx, id, resolvedBy, req.Notes)
+	err = h.service.SkipDLQ(ctx, &req)
 	if err != nil {
 		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
 	}
 
-	return c.Status(http.StatusOK).JSON(fiber.Map{"message": "DLQ entry discarded successfully"})
+	return c.Status(http.StatusOK).JSON(fiber.Map{"message": "DLQ entry skipped successfully"})
 }

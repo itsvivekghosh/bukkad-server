@@ -9,11 +9,21 @@ import (
 	"time"
 
 	"github.com/bhukkad/tenant/internal/config"
+	"github.com/bhukkad/tenant/internal/domain/repository"
+	"github.com/bhukkad/tenant/internal/domain/service"
+	"github.com/bhukkad/tenant/internal/handler/grpc"
 	"github.com/bhukkad/tenant/internal/infrastructure/database"
 	"github.com/bhukkad/tenant/internal/infrastructure/cache"
 	"github.com/bhukkad/tenant/internal/infrastructure/messaging"
+	"github.com/bhukkad/platform/metering"
+	"github.com/bhukkad/platform/observability/tracing"
 	"go.uber.org/zap"
 	grpcgo "google.golang.org/grpc"
+	"google.golang.org/grpc/health"
+	healthv1 "google.golang.org/grpc/health/grpc_health_v1"
+	"github.com/redis/go-redis/v9"
+
+	tenantv1 "github.com/bhukkad/api/gen/go/tenant/v1"
 )
 
 func main() {
@@ -26,6 +36,20 @@ func main() {
 	if err != nil {
 		logger.Fatal("Failed to load config", zap.Error(err))
 	}
+
+	// Initialize OpenTelemetry tracer
+	tracerProvider, err := tracing.InitTracer(tracing.TracerConfig{
+		ServiceName:         getServiceName(cfg, "tenant-service"),
+		ServiceVersion:      getServiceVersion(cfg),
+		Environment:         getEnvironment(cfg),
+		OTLPEndpoint:        cfg.Tracing.OTLPEndpoint,
+		SampleRate:          cfg.Tracing.SampleRate,
+		EnableStdoutExporter: cfg.Tracing.EnableStdoutExporter,
+	})
+	if err != nil {
+		logger.Fatal("Failed to initialize tracer", zap.Error(err))
+	}
+	defer tracerProvider.Shutdown(context.Background())
 
 	// Initialize database
 	db, err := database.NewPostgresDB(cfg.Database)
@@ -43,7 +67,11 @@ func main() {
 	if err != nil {
 		logger.Fatal("Failed to connect to Redis", zap.Error(err))
 	}
-	defer redisClient.Close()
+	defer func() {
+		if closer, ok := redisClient.(interface{ Close() error }); ok {
+			_ = closer.Close()
+		}
+	}()
 
 	// Initialize Kafka
 	kafkaProducer, err := messaging.NewKafkaProducer(cfg.Kafka)
@@ -52,8 +80,46 @@ func main() {
 	}
 	defer kafkaProducer.Close()
 
-	// Initialize gRPC server
-	grpcServer := grpcgo.NewServer()
+	// Initialize repositories
+	tenantRepo := repository.NewTenantRepository(db)
+	onboardingRepo := repository.NewOnboardingRepository(db)
+	domainVerifyRepo := repository.NewDomainVerificationRepository(db)
+	featureFlagRepo := repository.NewFeatureFlagRepository(db)
+
+	// Initialize metering service - use underlying *redis.Client from cache
+	var redisClientForMetering *redis.Client
+	if rc, ok := redisClient.(interface{ UnderlyingClient() *redis.Client }); ok {
+		redisClientForMetering = rc.UnderlyingClient()
+	}
+	meteringSvc := metering.NewRollingWindowMetering(redisClientForMetering)
+
+	// Initialize usage repository with underlying *redis.Client
+	usageRepo := repository.NewUsageRepository(redisClientForMetering)
+
+	// Initialize service
+	tenantService := service.NewTenantService(
+		tenantRepo,
+		onboardingRepo,
+		domainVerifyRepo,
+		featureFlagRepo,
+		usageRepo,
+		meteringSvc,
+	)
+
+	// Initialize gRPC server with tracing interceptors
+	grpcServer := grpcgo.NewServer(
+		grpcgo.UnaryInterceptor(tracing.GRPCServerTracingInterceptor()),
+	)
+
+	// Initialize gRPC handler and register services
+	tenantServer := grpc.NewTenantServer(tenantService)
+	tenantv1.RegisterTenantServiceServer(grpcServer, tenantServer)
+
+	// Register health check service
+	healthServer := health.NewServer()
+	healthv1.RegisterHealthServer(grpcServer, healthServer)
+	healthServer.SetServingStatus("tenant.v1.TenantService", healthv1.HealthCheckResponse_SERVING)
+	healthServer.SetServingStatus("", healthv1.HealthCheckResponse_SERVING)
 
 	// Start gRPC server
 	go func() {
@@ -73,9 +139,18 @@ func main() {
 
 	logger.Info("Shutting down server...")
 
-	// Graceful shutdown
-	_, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
+	// Graceful stop gRPC server with timeout
+	done := make(chan struct{})
+	go func() {
+		grpcServer.GracefulStop()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(30 * time.Second):
+		logger.Warn("gRPC graceful stop timed out, forcing stop")
+		grpcServer.Stop()
+	}
 
 	// Close database connection
 	sqlDB, err := db.DB()
@@ -88,4 +163,25 @@ func main() {
 	}
 
 	logger.Info("Server exited")
+}
+
+func getServiceName(cfg *config.Config, fallback string) string {
+	if cfg.Tracing.ServiceName != "" {
+		return cfg.Tracing.ServiceName
+	}
+	return fallback
+}
+
+func getServiceVersion(cfg *config.Config) string {
+	if cfg.Tracing.ServiceVersion != "" {
+		return cfg.Tracing.ServiceVersion
+	}
+	return "1.0.0"
+}
+
+func getEnvironment(cfg *config.Config) string {
+	if cfg.Tracing.Environment != "" {
+		return cfg.Tracing.Environment
+	}
+	return "development"
 }

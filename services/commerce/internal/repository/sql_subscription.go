@@ -50,7 +50,7 @@ func (r *SQLSubscriptionPlanRepository) FindByID(ctx context.Context, id int64) 
 }
 
 func (r *SQLSubscriptionPlanRepository) FindByUserID(ctx context.Context, userID int64) ([]*entity.SubscriptionPlan, error) {
-	rows, err := r.db.QueryContext(ctx, `SELECT `+subPlanCols+` FROM subscription_plans WHERE user_id=$1 ORDER BY created_at DESC`, userID)
+	rows, err := r.db.QueryContext(ctx, `SELECT `+subPlanCols+` FROM subscription_plans WHERE user_id=$1 ORDER BY created_at DESC LIMIT 100`, userID)
 	if err != nil {
 		return nil, err
 	}
@@ -67,7 +67,7 @@ func (r *SQLSubscriptionPlanRepository) FindByUserID(ctx context.Context, userID
 }
 
 func (r *SQLSubscriptionPlanRepository) FindActivePlansDueOnOrBefore(ctx context.Context, date string) ([]*entity.SubscriptionPlan, error) {
-	rows, err := r.db.QueryContext(ctx, `SELECT `+subPlanCols+` FROM subscription_plans WHERE status='ACTIVE' AND start_date <= $1 ORDER BY start_date`, date)
+	rows, err := r.db.QueryContext(ctx, `SELECT `+subPlanCols+` FROM subscription_plans WHERE status='ACTIVE' AND start_date <= $1 ORDER BY start_date LIMIT 100`, date)
 	if err != nil {
 		return nil, err
 	}
@@ -119,7 +119,7 @@ func (r *SQLSubscriptionDeliveryRepository) FindByPlanIDAndScheduledDate(ctx con
 }
 
 func (r *SQLSubscriptionDeliveryRepository) FindByPlanID(ctx context.Context, planID int64) ([]*entity.SubscriptionDelivery, error) {
-	rows, err := r.db.QueryContext(ctx, `SELECT id, plan_id, scheduled_date, order_id, status FROM subscription_deliveries WHERE plan_id=$1 ORDER BY scheduled_date ASC`, planID)
+	rows, err := r.db.QueryContext(ctx, `SELECT id, plan_id, scheduled_date, order_id, status FROM subscription_deliveries WHERE plan_id=$1 ORDER BY scheduled_date ASC LIMIT 100`, planID)
 	if err != nil {
 		return nil, err
 	}
@@ -141,7 +141,7 @@ func (r *SQLSubscriptionDeliveryRepository) FindByPlanID(ctx context.Context, pl
 }
 
 func (r *SQLSubscriptionDeliveryRepository) FindUpcomingByPlanID(ctx context.Context, planID int64) ([]*entity.SubscriptionDelivery, error) {
-	rows, err := r.db.QueryContext(ctx, `SELECT id, plan_id, scheduled_date, order_id, status FROM subscription_deliveries WHERE plan_id=$1 AND scheduled_date >= $2 ORDER BY scheduled_date ASC`, planID, time.Now().Format("2006-01-02"))
+	rows, err := r.db.QueryContext(ctx, `SELECT id, plan_id, scheduled_date, order_id, status FROM subscription_deliveries WHERE plan_id=$1 AND scheduled_date >= $2 ORDER BY scheduled_date ASC LIMIT 100`, planID, time.Now().Format("2006-01-02"))
 	if err != nil {
 		return nil, err
 	}

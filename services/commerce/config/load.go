@@ -26,15 +26,15 @@ func Load() (*Config, error) {
 			Host: getEnv("DB_HOST", "localhost"), Port: getInt("DB_PORT", 5432),
 			User: getEnv("DB_USER", "postgres"), Password: getEnv("DB_PASSWORD", "postgres"),
 			Name: getEnv("DB_NAME", "bhukkad"), SSLMode: getEnv("DB_SSLMODE", "disable"),
-			MaxOpenConns: getInt("DB_MAX_OPEN_CONNS", 25), MaxIdleConns: getInt("DB_MAX_IDLE_CONNS", 5),
-			ConnMaxLifetime: getDuration("DB_CONN_MAX_LIFETIME", time.Hour),
-			ConnMaxIdleTime: getDuration("DB_CONN_MAX_IDLE_TIME", 30*time.Minute),
+			MaxOpenConns: getInt("DB_MAX_OPEN_CONNS", 500), MaxIdleConns: getInt("DB_MAX_IDLE_CONNS", 100),
+			ConnMaxLifetime: getDuration("DB_CONN_MAX_LIFETIME", 5*time.Minute),
+			ConnMaxIdleTime: getDuration("DB_CONN_MAX_IDLE_TIME", 1*time.Minute),
 			MigrationPath:   getEnv("DB_MIGRATION_PATH", "migrations"),
 		},
 		Redis: RedisConfig{
 			Host: getEnv("REDIS_HOST", "localhost"), Port: getInt("REDIS_PORT", 6379),
 			Password: getEnv("REDIS_PASSWORD", ""), DB: getInt("REDIS_DB", 0),
-			PoolSize: getInt("REDIS_POOL_SIZE", 10),
+			PoolSize: getInt("REDIS_POOL_SIZE", 200), MinIdleConns: getInt("REDIS_MIN_IDLE_CONNS", 50),
 		},
 		Kafka: KafkaConfig{
 			Brokers: []string{getEnv("KAFKA_BROKERS", "localhost:9092")},
@@ -57,7 +57,7 @@ func Load() (*Config, error) {
 		Tracing: TracingConfig{
 			Enabled: getBool("TRACING_ENABLED", true), ServiceName: getEnv("TRACING_SERVICE_NAME", "commerce"),
 			Exporter: getEnv("TRACING_EXPORTER", "stdout"), Endpoint: getEnv("TRACING_ENDPOINT", ""),
-			SampleRate: getFloat("TRACING_SAMPLE_RATE", 0.1),
+			SampleRate: getFloat("TRACING_SAMPLE_RATE", 0.01),
 		},
 		Fiber: FiberConfig{
 			BodyLimit: getInt("FIBER_BODY_LIMIT", 4*1024*1024),
@@ -65,6 +65,7 @@ func Load() (*Config, error) {
 			WriteTimeout: getDuration("FIBER_WRITE_TIMEOUT", 30*time.Second),
 			IdleTimeout: getDuration("FIBER_IDLE_TIMEOUT", 120*time.Second),
 			RequestTimeout: getDuration("FIBER_REQUEST_TIMEOUT", 25*time.Second),
+			Prefork: getBool("FIBER_PREFORK", true),
 		},
 	}
 	if err := cfg.Validate(); err != nil {

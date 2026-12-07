@@ -39,11 +39,18 @@ type DatabaseConfig struct {
 }
 
 type RedisConfig struct {
-	Host     string
-	Port     int
-	Password string
-	DB       int
-	PoolSize int
+	Host           string
+	Port           int
+	Password       string
+	DB             int
+	PoolSize       int
+	ClusterEnabled bool
+	ClusterNodes   string
+	TLSEnabled     bool
+	TLSCAFile      string
+	TLSCertFile    string
+	TLSKeyFile     string
+	TLSSkipVerify  bool
 }
 
 type JWTConfig struct {
@@ -67,10 +74,13 @@ type MetricsConfig struct {
 }
 
 type TracingConfig struct {
-	Enabled           bool
-	OTLPEndpoint      string
-	SampleRate        float64
+	Enabled              bool
+	OTLPEndpoint         string
+	SampleRate           float64
 	EnableStdoutExporter bool
+	ServiceName          string
+	ServiceVersion       string
+	Environment          string
 }
 
 func Load() (*Config, error) {
@@ -114,6 +124,13 @@ func setDefaults() {
 	viper.SetDefault("redis.password", "")
 	viper.SetDefault("redis.db", 0)
 	viper.SetDefault("redis.pool_size", 100)
+	viper.SetDefault("redis.cluster_enabled", false)
+	viper.SetDefault("redis.cluster_nodes", "localhost:6380")
+	viper.SetDefault("redis.tls_enabled", false)
+	viper.SetDefault("redis.tls_ca_file", "")
+	viper.SetDefault("redis.tls_cert_file", "")
+	viper.SetDefault("redis.tls_key_file", "")
+	viper.SetDefault("redis.tls_skip_verify", false)
 	viper.SetDefault("jwt.access_token_ttl", "15m")
 	viper.SetDefault("jwt.refresh_token_ttl", "168h")
 	viper.SetDefault("kafka.brokers", []string{"localhost:9092"})
@@ -125,4 +142,7 @@ func setDefaults() {
 	viper.SetDefault("tracing.enabled", true)
 	viper.SetDefault("tracing.sample_rate", 0.1)
 	viper.SetDefault("tracing.enable_stdout_exporter", false)
+	viper.SetDefault("tracing.service_name", "")
+	viper.SetDefault("tracing.service_version", "1.0.0")
+	viper.SetDefault("tracing.environment", "development")
 }

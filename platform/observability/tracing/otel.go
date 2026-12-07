@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 
+	"github.com/gofiber/fiber/v2"
 	"github.com/google/uuid"
 	"github.com/bhukkad/platform/database/gormx/plugin"
 	"go.opentelemetry.io/otel"
@@ -339,4 +340,58 @@ func (m metadataCarrier) Keys() []string {
 		keys = append(keys, k)
 	}
 	return keys
+}
+
+// FiberTracingMiddleware returns a Fiber middleware for OpenTelemetry tracing
+func FiberTracingMiddleware(serviceName string) fiber.Handler {
+	return func(c *fiber.Ctx) error {
+		ctx := c.UserContext()
+
+		headers := make(http.Header)
+		for k, vals := range c.GetReqHeaders() {
+			for _, v := range vals {
+				headers.Add(k, v)
+			}
+		}
+		ctx = otel.GetTextMapPropagator().Extract(ctx, propagation.HeaderCarrier(headers))
+
+		ctx, span := StartSpan(ctx, c.Method()+" "+c.Path(),
+			trace.WithAttributes(
+				semconv.HTTPMethod(c.Method()),
+				semconv.HTTPTarget(c.Path()),
+				semconv.HTTPRoute(c.Path()),
+				semconv.NetHostName(c.Hostname()),
+			),
+		)
+		defer span.End()
+
+		AddTenantAttributes(ctx)
+
+		c.SetUserContext(ctx)
+
+		err := c.Next()
+
+		span.SetAttributes(semconv.HTTPStatusCode(c.Response().StatusCode()))
+
+		if c.Response().StatusCode() >= 400 {
+			span.SetAttributes(attribute.String("error", "true"))
+		}
+
+		return err
+	}
+}
+
+// FiberTracePropagationMiddleware extracts W3C tracecontext from incoming requests
+func FiberTracePropagationMiddleware() fiber.Handler {
+	return func(c *fiber.Ctx) error {
+		headers := make(http.Header)
+		for k, vals := range c.GetReqHeaders() {
+			for _, v := range vals {
+				headers.Add(k, v)
+			}
+		}
+		ctx := otel.GetTextMapPropagator().Extract(c.UserContext(), propagation.HeaderCarrier(headers))
+		c.SetUserContext(ctx)
+		return c.Next()
+	}
 }

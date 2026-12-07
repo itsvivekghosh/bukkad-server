@@ -7,6 +7,7 @@ import (
 	"math"
 	"math/rand"
 	"net/http"
+	"sync"
 	"time"
 
 	"github.com/gofiber/fiber/v2"
@@ -323,6 +324,8 @@ type BulkheadConfig struct {
 type Bulkhead struct {
 	semaphore chan struct{}
 	queue     chan func()
+	mu        sync.RWMutex
+	closed    bool
 }
 
 // NewBulkhead creates a new bulkhead
@@ -359,10 +362,17 @@ func (b *Bulkhead) worker() {
 func (b *Bulkhead) Execute(ctx context.Context, fn func() error) error {
 	done := make(chan error, 1)
 
+	b.mu.RLock()
+	if b.closed {
+		b.mu.RUnlock()
+		return errors.New("bulkhead is closed")
+	}
 	select {
 	case b.queue <- func() { done <- fn() }:
+		b.mu.RUnlock()
 		return <-done
 	case <-ctx.Done():
+		b.mu.RUnlock()
 		return ctx.Err()
 	}
 }
@@ -372,21 +382,33 @@ func (b *Bulkhead) ExecuteWithResult(ctx context.Context, fn func() (interface{}
 	var result interface{}
 	done := make(chan RetryResult, 1)
 
+	b.mu.RLock()
+	if b.closed {
+		b.mu.RUnlock()
+		return result, errors.New("bulkhead is closed")
+	}
 	select {
 	case b.queue <- func() {
 		res, err := fn()
 		done <- RetryResult{Result: res, Error: err}
 	}:
+		b.mu.RUnlock()
 		res := <-done
 		return res.Result, res.Error
 	case <-ctx.Done():
+		b.mu.RUnlock()
 		return result, ctx.Err()
 	}
 }
 
-// Close closes the bulkhead
+// Close closes the bulkhead safely (idempotent, no send-on-closed panic)
 func (b *Bulkhead) Close() {
-	close(b.queue)
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if !b.closed {
+		b.closed = true
+		close(b.queue)
+	}
 }
 
 // ResilienceMiddleware provides resilience patterns as Fiber middleware

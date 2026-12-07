@@ -8,17 +8,16 @@ import (
 	order_repo "github.com/bhukkad/commerce/internal/repository/order"
 	"github.com/bhukkad/commerce/pkg/kafka"
 	"github.com/bhukkad/commerce/pkg/redis"
-	"github.com/shopspring/decimal"
 )
 
 type CartService struct {
-	repo  *order_repo.Repository
-	kafka *kafka.Producer
-	redis *redis.Client
+	repo    order_repo.RepositoryInterface
+	kafkaCl kafka.ProducerInterface
+	redis   redis.ClientInterface
 }
 
-func NewCartService(repo *order_repo.Repository, kafkaProducer *kafka.Producer, redisClient *redis.Client) *CartService {
-	return &CartService{repo: repo, kafka: kafkaProducer, redis: redisClient}
+func NewCartService(repo order_repo.RepositoryInterface, kafkaProducer kafka.ProducerInterface, redisClient redis.ClientInterface) *CartService {
+	return &CartService{repo: repo, kafkaCl: kafkaProducer, redis: redisClient}
 }
 
 func (s *CartService) CreateCart(ctx context.Context, customerID int64) (*order_domain.Cart, error) {
@@ -123,12 +122,12 @@ func (s *CartService) ApplyCoupon(ctx context.Context, customerID int64, couponC
 		return err
 	}
 
-	var subtotal decimal.Decimal
+	var subtotal float64
 	for _, item := range items {
-		subtotal = subtotal.Add(item.UnitPrice.Mul(decimal.NewFromInt(int64(item.Quantity))))
+		subtotal = subtotal + item.UnitPrice*float64(item.Quantity)
 	}
 
-	if coupon.MinimumOrderAmount != nil && subtotal.LessThan(*coupon.MinimumOrderAmount) {
+	if coupon.MinimumOrderAmount != nil && subtotal < *coupon.MinimumOrderAmount {
 		return fmt.Errorf("minimum order amount not met")
 	}
 
@@ -157,73 +156,57 @@ func (s *CartService) GetCartWithItems(ctx context.Context, customerID int64) (*
 		return nil, nil, err
 	}
 
-	for _, item := range items {
-		customizations, _ := s.repo.GetCartItemCustomizations(ctx, item.ID)
-		// Convert []*CartItemCustomization to []CartItemCustomization
-		if customizations != nil {
-			item.Customizations = make([]order_domain.CartItemCustomization, len(customizations))
-			for i, c := range customizations {
-				item.Customizations[i] = *c
-			}
-		}
-	}
-
 	return cart, items, nil
 }
 
-func (s *CartService) ConvertCartToOrder(ctx context.Context, customerID int64, req *order_domain.OrderCreateRequest) (*order_domain.OrderResponse, error) {
-	cart, items, err := s.GetCartWithItems(ctx, customerID)
+func (s *CartService) GetCartSubtotal(ctx context.Context, customerID int64) (float64, error) {
+	cart, err := s.repo.GetCart(ctx, customerID)
+	if err != nil || cart == nil {
+		return 0, fmt.Errorf("cart not found")
+	}
+
+	items, err := s.repo.GetCartItems(ctx, cart.ID)
 	if err != nil {
-		return nil, err
-	}
-	if cart == nil || len(items) == 0 {
-		return nil, fmt.Errorf("cart is empty")
+		return 0, err
 	}
 
-	// Handle nil RestaurantID
-	var restaurantID int64
-	if cart.RestaurantID != nil {
-		restaurantID = *cart.RestaurantID
+	var subtotal float64
+	for _, item := range items {
+		subtotal = subtotal + item.UnitPrice*float64(item.Quantity)
 	}
 
-	itemsReq := make([]order_domain.OrderItemRequest, len(items))
-	for i, item := range items {
-		customizations := make([]order_domain.CustomizationRequest, len(item.Customizations))
-		for j, c := range item.Customizations {
-			customizations[j] = order_domain.CustomizationRequest{
-				CustomizationChoiceID: c.CustomizationChoiceID,
-				AdditionalPrice:       c.AdditionalPrice,
-			}
+	return subtotal, nil
+}
+
+func (s *CartService) MergeGuestCart(ctx context.Context, customerID int64, guestCartID int64) error {
+	guestCart, err := s.repo.GetCart(ctx, guestCartID)
+	if err != nil || guestCart == nil {
+		return fmt.Errorf("guest cart not found")
+	}
+
+	if guestCart.CustomerID != 0 {
+		return fmt.Errorf("not a guest cart")
+	}
+
+	userCart, err := s.repo.GetCart(ctx, customerID)
+	if err != nil {
+		return err
+	}
+	if userCart == nil {
+		userCart, _ = s.CreateCart(ctx, customerID)
+	}
+
+	guestItems, err := s.repo.GetCartItems(ctx, guestCart.ID)
+	if err != nil {
+		return err
+	}
+
+	for _, item := range guestItems {
+		item.CartID = userCart.ID
+		if _, err := s.repo.CreateCartItem(ctx, item); err != nil {
+			return err
 		}
-
-		itemsReq[i] = order_domain.OrderItemRequest{
-			MenuItemID:          item.MenuItemID,
-			ItemName:            item.ItemName,
-			UnitPrice:           item.UnitPrice,
-			Quantity:            item.Quantity,
-			SpecialInstructions: item.SpecialInstructions,
-			Customizations:      customizations,
-		}
 	}
 
-	_ = &order_domain.OrderCreateRequest{
-		CustomerID:        customerID,
-		RestaurantID:      restaurantID,
-		Items:             itemsReq,
-		DeliveryAddressID: req.DeliveryAddressID,
-		SpecialInstructions: req.SpecialInstructions,
-		ScheduledAt:       req.ScheduledAt,
-		FulfillmentType:   req.FulfillmentType,
-		CouponCode:        cart.CouponCode,
-		WalletAmountUsed:  req.WalletAmountUsed,
-		TipAmount:         req.TipAmount,
-		DeviceID:          req.DeviceID,
-		GuestPhone:        req.GuestPhone,
-		GiftMessage:       req.GiftMessage,
-		RecipientName:     req.RecipientName,
-		RecipientPhone:    req.RecipientPhone,
-		IdempotencyKey:    req.IdempotencyKey,
-	}
-
-	return nil, fmt.Errorf("order service not injected")
+	return s.repo.DeleteCart(ctx, guestCart.ID)
 }

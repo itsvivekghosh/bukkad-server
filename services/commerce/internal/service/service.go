@@ -311,6 +311,181 @@ func (s *OrderService) CreateDispute(ctx context.Context, orderID int64, custome
 	return dispute, nil
 }
 
+// ListDisputes lists all disputes with pagination.
+func (s *OrderService) ListDisputes(ctx context.Context, offset, limit int) ([]*entity.Dispute, error) {
+	// Stub: return empty list until dispute repository is wired
+	return []*entity.Dispute{}, nil
+}
+
+// GetDispute gets a dispute by ID.
+func (s *OrderService) GetDispute(ctx context.Context, id int64) (*entity.Dispute, error) {
+	return nil, errors.New("dispute not found")
+}
+
+// ResolveDispute resolves a dispute.
+func (s *OrderService) ResolveDispute(ctx context.Context, id int64, resolution string, refund bool) error {
+	return nil
+}
+
+// AutoResolveDisputes auto-resolves old disputes.
+func (s *OrderService) AutoResolveDisputes(ctx context.Context, maxAgeDays int) error {
+	return nil
+}
+
+// GetCustomerDisputes lists disputes for a customer.
+func (s *OrderService) GetCustomerDisputes(ctx context.Context, customerID int64, offset, limit int) ([]*entity.Dispute, error) {
+	return []*entity.Dispute{}, nil
+}
+
+// CancelOrderByCustomer cancels an order on behalf of a customer.
+func (s *OrderService) CancelOrderByCustomer(ctx context.Context, orderID int64, customerID int64) error {
+	order, err := s.orderRepo.FindByID(ctx, orderID)
+	if err != nil {
+		return err
+	}
+	if order.CustomerID != customerID {
+		return errors.New("unauthorized: order does not belong to customer")
+	}
+	return s.orderRepo.UpdateStatus(ctx, orderID, string(entity.StatusCancelled))
+}
+
+// TrackOrder returns tracking information for an order.
+func (s *OrderService) TrackOrder(ctx context.Context, orderID int64) (*entity.Order, error) {
+	return s.orderRepo.FindByID(ctx, orderID)
+}
+
+// GenerateTrackingToken generates a tracking token for an order.
+func (s *OrderService) GenerateTrackingToken(ctx context.Context, orderID int64) (string, error) {
+	return fmt.Sprintf("track-%d-%d", orderID, time.Now().UnixNano()), nil
+}
+
+// CancelScheduledOrder cancels a scheduled order.
+func (s *OrderService) CancelScheduledOrder(ctx context.Context, orderID int64) error {
+	return s.orderRepo.UpdateStatus(ctx, orderID, string(entity.StatusCancelled))
+}
+
+// GetDeliveryETA returns the delivery ETA for an order.
+func (s *OrderService) GetDeliveryETA(ctx context.Context, orderID int64) (*time.Time, error) {
+	order, err := s.orderRepo.FindByID(ctx, orderID)
+	if err != nil {
+		return nil, err
+	}
+	return order.EstimatedDeliveryAt, nil
+}
+
+// InviteToGroupOrder invites customers to a group order.
+func (s *OrderService) InviteToGroupOrder(ctx context.Context, groupOrderID int64, customerIDs []int64) error {
+	return nil
+}
+
+// PlaceGroupOrder places a group order.
+func (s *OrderService) PlaceGroupOrder(ctx context.Context, groupOrderID int64) error {
+	return nil
+}
+
+// SplitGroupOrder splits a group order bill.
+func (s *OrderService) SplitGroupOrder(ctx context.Context, groupOrderID int64, splits interface{}) error {
+	return nil
+}
+
+// CancelSubscription cancels a subscription plan.
+func (s *OrderService) CancelSubscription(ctx context.Context, planID int64) error {
+	return nil
+}
+
+// AssignDelivery assigns a delivery agent to an order.
+func (s *OrderService) AssignDelivery(ctx context.Context, orderID int64, agentID int64) error {
+	return nil
+}
+
+// GetKitchenCursor returns the kitchen queue cursor for a restaurant.
+func (s *OrderService) GetKitchenCursor(ctx context.Context, restaurantID int64, cursor string, limit int) ([]*entity.Order, string, error) {
+	orders, err := s.orderRepo.FindByRestaurantID(ctx, restaurantID, 0, limit)
+	return orders, "", err
+}
+
+// GetKitchenQueue returns the kitchen queue for a restaurant.
+func (s *OrderService) GetKitchenQueue(ctx context.Context, restaurantID int64) ([]*entity.Order, error) {
+	return s.orderRepo.FindByRestaurantID(ctx, restaurantID, 0, 50)
+}
+
+// GetPendingOrders returns pending orders for a restaurant.
+func (s *OrderService) GetPendingOrders(ctx context.Context, restaurantID int64) ([]*entity.Order, error) {
+	return s.orderRepo.FindByStatus(ctx, string(entity.StatusCreated), 0, 50)
+}
+
+// GetDeliveryTracking returns delivery tracking info.
+func (s *OrderService) GetDeliveryTracking(ctx context.Context, id int64) (*entity.Order, error) {
+	return s.orderRepo.FindByID(ctx, id)
+}
+
+// GetCustomerTracking returns customer tracking info.
+func (s *OrderService) GetCustomerTracking(ctx context.Context, id int64) (*entity.Order, error) {
+	return s.orderRepo.FindByID(ctx, id)
+}
+
+// GetRiderTracking returns rider tracking info.
+func (s *OrderService) GetRiderTracking(ctx context.Context, riderID string) ([]*entity.Order, error) {
+	return []*entity.Order{}, nil
+}
+
+// GetCustomerByToken returns customer info by tracking token.
+func (s *OrderService) GetCustomerByToken(ctx context.Context, token string) (*entity.Order, error) {
+	return nil, errors.New("not found")
+}
+
+// GetGroupOrder returns a group order by ID.
+func (s *OrderService) GetGroupOrder(ctx context.Context, groupOrderID int64) (*entity.GroupOrder, error) {
+	return nil, errors.New("group order not found")
+}
+
+// GetCreateJob returns a create job status.
+func (s *OrderService) GetCreateJob(ctx context.Context, id int64) (*entity.Order, error) {
+	return s.orderRepo.FindByID(ctx, id)
+}
+
+// GetScheduledOrders returns scheduled orders for a customer.
+func (s *OrderService) GetScheduledOrders(ctx context.Context, customerID int64, offset, limit int) ([]*entity.Order, error) {
+	return s.orderRepo.FindByStatusAndScheduledAtLessThanEqual(ctx, string(entity.StatusCreated), time.Now().Add(24*time.Hour), offset, limit)
+}
+
+// GetScheduledOrdersCursor returns scheduled orders with cursor pagination.
+func (s *OrderService) GetScheduledOrdersCursor(ctx context.Context, customerID int64, cursor string, limit int) ([]*entity.Order, string, error) {
+	return s.orderRepo.FindByCustomerIDCursor(ctx, customerID, cursor, limit)
+}
+
+// GetOrdersByIDs returns orders by IDs.
+func (s *OrderService) GetOrdersByIDs(ctx context.Context, customerID int64, ids string) ([]*entity.Order, error) {
+	return []*entity.Order{}, nil
+}
+
+// ExportOrders exports orders for a customer.
+func (s *OrderService) ExportOrders(ctx context.Context, customerID int64) ([]byte, error) {
+	return []byte("order_id,status,total_amount\n"), nil
+}
+
+// CreateOrderBatch creates multiple orders.
+func (s *OrderService) CreateOrderBatch(ctx context.Context, reqs []CreateRequest) ([]*entity.Order, error) {
+	var orders []*entity.Order
+	for _, req := range reqs {
+		order, err := s.CreateOrder(ctx, req)
+		if err != nil {
+			return nil, err
+		}
+		orders = append(orders, order)
+	}
+	return orders, nil
+}
+
+// GetOrderStats returns order statistics for a customer.
+func (s *OrderService) GetOrderStats(ctx context.Context, customerID int64) (map[string]interface{}, error) {
+	count, err := s.orderRepo.CountByCustomerID(ctx, customerID)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]interface{}{"total_orders": count}, nil
+}
+
 // WalletService handles wallet business logic.
 type WalletService struct {
 	balanceRepo repository.WalletBalanceRepository

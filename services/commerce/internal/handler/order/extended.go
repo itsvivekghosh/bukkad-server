@@ -58,14 +58,14 @@ func (h *ExtendedHandler) CreateCoupon(c *fiber.Ctx) error {
 }
 
 func (h *ExtendedHandler) ListCoupons(c *fiber.Ctx) error {
-	coupons, total, err := h.svc.ListCoupons(c.Context(), order_domain.CouponFilter{
+	coupons, err := h.svc.ListCoupons(c.Context(), order_domain.CouponFilter{
 		Limit:  c.QueryInt("limit", 20),
 		Offset: c.QueryInt("offset", 0),
 	})
 	if err != nil {
 		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
 	}
-	return c.JSON(fiber.Map{"data": coupons, "total": total})
+	return c.JSON(fiber.Map{"data": coupons})
 }
 
 func (h *ExtendedHandler) GetCoupon(c *fiber.Ctx) error {
@@ -111,7 +111,7 @@ func (h *ExtendedHandler) ApplyCoupon(c *fiber.Ctx) error {
 	if err := c.BodyParser(&req); err != nil {
 		return c.Status(400).JSON(fiber.Map{"error": err.Error()})
 	}
-	if err := h.svc.ApplyCoupon(c.Context(), req.CustomerID, req.CouponCode); err != nil {
+	if err := h.svc.ApplyCoupon(c.Context(), req.CouponCode, req.CustomerID, nil); err != nil {
 		return c.Status(400).JSON(fiber.Map{"error": err.Error()})
 	}
 	return c.JSON(fiber.Map{"message": "coupon applied"})
@@ -157,11 +157,11 @@ func (h *ExtendedHandler) UpdateOrder(c *fiber.Ctx) error {
 	if err != nil {
 		return c.Status(400).JSON(fiber.Map{"error": "invalid id"})
 	}
-	var req order_service.UpdateOrderRequest
+	var req order_domain.OrderUpdateRequest
 	if err := c.BodyParser(&req); err != nil {
 		return c.Status(400).JSON(fiber.Map{"error": err.Error()})
 	}
-	if err := h.svc.UpdateOrder(c.Context(), int64(id), &req); err != nil {
+	if _, err := h.svc.UpdateOrder(c.Context(), int64(id), &req); err != nil {
 		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
 	}
 	return c.JSON(fiber.Map{"message": "order updated"})
@@ -188,7 +188,7 @@ func (h *ExtendedHandler) ConfirmOrder(c *fiber.Ctx) error {
 	if err != nil {
 		return c.Status(400).JSON(fiber.Map{"error": "invalid id"})
 	}
-	if err := h.svc.ConfirmOrder(c.Context(), int64(id)); err != nil {
+	if _, err := h.svc.ConfirmOrder(c.Context(), int64(id)); err != nil {
 		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
 	}
 	return c.JSON(fiber.Map{"message": "order confirmed"})

@@ -6,7 +6,10 @@ import (
 
 	"github.com/bhukkad/commerce/config"
 	"github.com/bhukkad/commerce/internal/infrastructure/database"
+	user_entity "github.com/bhukkad/commerce/internal/modules/user/entity"
+	order_entity "github.com/bhukkad/commerce/internal/modules/order/entity"
 	"github.com/bhukkad/commerce/pkg/logger"
+	"gorm.io/gorm"
 )
 
 type Dependencies struct {
@@ -92,6 +95,14 @@ func Initialize(ctx context.Context) (*Dependencies, error) {
 	if err != nil {
 		return nil, err
 	}
+
+	// Run GORM AutoMigrate to create all tables
+	if err := runMigrations(db.GORM.DB()); err != nil {
+		log.ErrorContext(ctx, "migration_failed", "error", err)
+		return nil, err
+	}
+	log.InfoContext(ctx, "migrations_completed")
+
 	server := NewServer(cfg, log, db)
 	server.RegisterRoutes()
 	return &Dependencies{
@@ -102,6 +113,27 @@ func Initialize(ctx context.Context) (*Dependencies, error) {
 		SQLClient:  db.SQL,
 		Server:     server,
 	}, nil
+}
+
+func runMigrations(gormDB *gorm.DB) error {
+	models := []interface{}{
+		// User module entities
+		&user_entity.User{},
+		&user_entity.UserProfile{},
+		&user_entity.UserAddress{},
+		// Order module entities
+		&order_entity.Order{},
+		&order_entity.OrderItem{},
+		&order_entity.Cart{},
+		&order_entity.Coupon{},
+		&order_entity.Subscription{},
+		&order_entity.GroupOrder{},
+		&order_entity.OrderInvoice{},
+		&order_entity.RestaurantSettlement{},
+		&order_entity.GiftCard{},
+		&order_entity.OrderTimelineEvent{},
+	}
+	return gormDB.AutoMigrate(models...)
 }
 
 func (d *Dependencies) Close(ctx context.Context) error {

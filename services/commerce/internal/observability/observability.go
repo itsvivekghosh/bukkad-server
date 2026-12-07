@@ -3,7 +3,9 @@ package observability
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"net/http"
+	"strconv"
 	"time"
 
 	"github.com/gofiber/fiber/v2"
@@ -11,7 +13,13 @@ import (
 	"github.com/prometheus/client_golang/prometheus/promauto"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 	"github.com/rs/zerolog"
+	segkafka "github.com/segmentio/kafka-go"
 	"github.com/valyala/fasthttp"
+
+	"github.com/bhukkad/commerce/pkg/database"
+	"github.com/bhukkad/commerce/pkg/kafka"
+	redis "github.com/bhukkad/commerce/pkg/redis"
+	goredis "github.com/redis/go-redis/v9"
 )
 
 type Metrics struct {
@@ -36,9 +44,22 @@ type Metrics struct {
 
 	// System metrics
 	ActiveConnections prometheus.Gauge
-	DatabaseConnections prometheus.Gauge
-	RedisConnections  prometheus.Gauge
-	KafkaLag          *prometheus.GaugeVec
+		DatabaseConnections prometheus.Gauge
+		RedisConnections  prometheus.Gauge
+		KafkaLag          *prometheus.GaugeVec
+
+		// Connection pool metrics
+		DBConnectionPoolActive prometheus.Gauge
+
+		// Database query metrics
+		DBQueryDuration *prometheus.HistogramVec
+
+		// Kafka metrics
+		KafkaMessagesSentTotal *prometheus.CounterVec
+
+		// Circuit breaker metrics
+		CircuitBreakerState     *prometheus.GaugeVec
+		CircuitBreakerTripsTotal *prometheus.CounterVec
 
 	// Error metrics
 	ErrorsTotal *prometheus.CounterVec
@@ -146,6 +167,32 @@ func NewMetrics() *Metrics {
 			Help: "Kafka consumer lag",
 		}, []string{"topic", "partition"}),
 
+		DBConnectionPoolActive: promauto.With(registry).NewGauge(prometheus.GaugeOpts{
+			Name: "db_connection_pool_active",
+			Help: "Number of active database connections in the pool",
+		}),
+
+		DBQueryDuration: promauto.With(registry).NewHistogramVec(prometheus.HistogramOpts{
+			Name:    "db_query_duration_seconds",
+			Help:    "Database query latency in seconds",
+			Buckets: []float64{.005, .01, .025, .05, .1, .25, .5, 1, 2.5, 5},
+		}, []string{"operation", "table"}),
+
+		KafkaMessagesSentTotal: promauto.With(registry).NewCounterVec(prometheus.CounterOpts{
+			Name: "kafka_messages_sent_total",
+			Help: "Total number of Kafka messages sent",
+		}, []string{"topic"}),
+
+		CircuitBreakerState: promauto.With(registry).NewGaugeVec(prometheus.GaugeOpts{
+			Name: "circuit_breaker_state",
+			Help: "Circuit breaker state per dependency (0=closed, 1=open, 2=half_open)",
+		}, []string{"dependency"}),
+
+		CircuitBreakerTripsTotal: promauto.With(registry).NewCounterVec(prometheus.CounterOpts{
+			Name: "circuit_breaker_trips_total",
+			Help: "Total number of circuit breaker trips",
+		}, []string{"dependency"}),
+
 		ErrorsTotal: promauto.With(registry).NewCounterVec(prometheus.CounterOpts{
 			Name: "errors_total",
 			Help: "Total number of errors",
@@ -184,7 +231,7 @@ func (m *Metrics) HTTPMetricsMiddleware() fiber.Handler {
 		status := c.Response().StatusCode()
 		duration := time.Since(start).Seconds()
 
-		m.HTTPRequestsTotal.WithLabelValues(method, path, string(rune(status))).Inc()
+		m.HTTPRequestsTotal.WithLabelValues(method, path, strconv.Itoa(status)).Inc()
 		m.HTTPRequestDuration.WithLabelValues(method, path).Observe(duration)
 
 		return err
@@ -398,4 +445,112 @@ func LogDeliveryEvent(logger *zerolog.Logger, event string, assignmentID int64, 
 	fields.Add("event", event)
 	fields.Add("assignment_id", assignmentID)
 	LogInfo(logger, "Delivery event", fields)
+}
+
+// RecordDBQuery records a database query duration metric.
+func (m *Metrics) RecordDBQuery(operation, table string, duration time.Duration) {
+	m.DBQueryDuration.WithLabelValues(operation, table).Observe(duration.Seconds())
+}
+
+// SetDBConnectionPoolActive updates the active database connection pool gauge.
+func (m *Metrics) SetDBConnectionPoolActive(n float64) {
+	m.DBConnectionPoolActive.Set(n)
+}
+
+// RecordKafkaMessageSent increments the Kafka messages sent counter for a topic.
+func (m *Metrics) RecordKafkaMessageSent(topic string) {
+	m.KafkaMessagesSentTotal.WithLabelValues(topic).Inc()
+}
+
+// SetCircuitBreakerState updates the circuit breaker state gauge for a dependency.
+// state: 0=closed, 1=open, 2=half_open.
+func (m *Metrics) SetCircuitBreakerState(dependency string, state float64) {
+	m.CircuitBreakerState.WithLabelValues(dependency).Set(state)
+}
+
+// RecordCircuitBreakerTrip increments the circuit breaker trips counter for a dependency.
+func (m *Metrics) RecordCircuitBreakerTrip(dependency string) {
+	m.CircuitBreakerTripsTotal.WithLabelValues(dependency).Inc()
+}
+
+// circuitBreakerStateValue converts a kafka/redis CircuitBreakerState to a gauge value.
+func circuitBreakerStateValue(state interface{}) float64 {
+	switch s := state.(type) {
+	case string:
+		switch s {
+		case "closed":
+			return 0
+		case "open":
+			return 1
+		case "half_open":
+			return 2
+		}
+	case kafka.CircuitBreakerState:
+		switch s {
+		case kafka.CircuitBreakerClosed:
+			return 0
+		case kafka.CircuitBreakerOpen:
+			return 1
+		case kafka.CircuitBreakerHalfOpen:
+			return 2
+		}
+	case redis.CircuitBreakerState:
+		switch s {
+		case redis.CircuitBreakerClosed:
+			return 0
+		case redis.CircuitBreakerOpen:
+			return 1
+		case redis.CircuitBreakerHalfOpen:
+			return 2
+		}
+	}
+	return -1
+}
+
+// DatabaseHealthCheckPool pings the database and reports connection pool stats.
+func DatabaseHealthCheckPool(db *database.Pool) HealthCheckFunc {
+	return func(ctx context.Context) HealthCheck {
+		if err := db.Ping(ctx); err != nil {
+			return HealthCheck{Status: "unhealthy", Message: err.Error()}
+		}
+		stats := db.Stat()
+		return HealthCheck{
+			Status:  "healthy",
+			Message: fmt.Sprintf("pool max=%d active=%d idle=%d constructing=%d",
+				stats.MaxConns(), stats.AcquiredConns(), stats.IdleConns(), stats.ConstructingConns()),
+		}
+	}
+}
+
+// RedisHealthCheckWithInfo pings Redis and reports memory info.
+func RedisHealthCheckWithInfo(rc *redis.Client) HealthCheckFunc {
+	return func(ctx context.Context) HealthCheck {
+		if err := rc.PingError(ctx); err != nil {
+			return HealthCheck{Status: "unhealthy", Message: err.Error()}
+		}
+		underlying := rc.GetUnderlyingClient().(*goredis.Client)
+		info, err := underlying.Info(ctx, "memory").Result()
+		message := "Redis connection OK"
+		if err == nil {
+			message = fmt.Sprintf("%s | memory=%s", message, info)
+		}
+		return HealthCheck{Status: "healthy", Message: message}
+	}
+}
+
+// KafkaHealthCheckProducer verifies Kafka producer connectivity by dialing the leader.
+func KafkaHealthCheckProducer(producer *kafka.Producer, brokers []string, topic string) HealthCheckFunc {
+	return func(ctx context.Context) HealthCheck {
+		if len(brokers) == 0 {
+			return HealthCheck{Status: "healthy", Message: "Kafka brokers not configured"}
+		}
+		dialCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+		conn, err := segkafka.DialLeader(dialCtx, "tcp", brokers[0], topic, 0)
+		if err != nil {
+			return HealthCheck{Status: "unhealthy", Message: err.Error()}
+		}
+		conn.Close()
+		return HealthCheck{Status: "healthy", Message: "Kafka producer connectivity OK"}
+	}
 }

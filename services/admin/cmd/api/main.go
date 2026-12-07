@@ -2,114 +2,178 @@ package main
 
 import (
 	"context"
-	"fmt"
+	"log/slog"
 	"os"
 	"os/signal"
-	"strconv"
 	"syscall"
 	"time"
 
-	"github.com/bhukkad/platform/config"
+	"github.com/bhukkad/admin/internal/handler"
+	"github.com/bhukkad/admin/internal/handler/auth"
+	"github.com/bhukkad/admin/internal/handler/user"
+	"github.com/bhukkad/admin/internal/handler/fraud"
+	"github.com/bhukkad/admin/internal/handler/growth"
+	"github.com/bhukkad/admin/internal/handler/operations"
+	"github.com/bhukkad/admin/internal/handler/dashboard"
+	"github.com/bhukkad/admin/internal/handler/review"
+	"github.com/bhukkad/admin/internal/repository"
+	"github.com/bhukkad/admin/internal/service"
+	platformauth "github.com/bhukkad/platform/auth"
+	"github.com/bhukkad/platform/cache"
 	"github.com/bhukkad/platform/kafka"
-	"github.com/bhukkad/platform/observability/logging"
+	"github.com/bhukkad/platform/middleware"
+	"github.com/bhukkad/platform/observability"
 	"github.com/bhukkad/platform/observability/tracing"
 	"github.com/gofiber/fiber/v2"
+	"github.com/gofiber/fiber/v2/middleware/cors"
+	"github.com/gofiber/fiber/v2/middleware/limiter"
 	"github.com/gofiber/fiber/v2/middleware/recover"
 	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/redis/go-redis/v9"
+	"github.com/redis/go-redis.v9"
+	"go.opentelemetry.io/otel/trace"
 	"go.uber.org/zap"
 )
 
+// tracerWrapper wraps an otel Tracer to implement the handler's tracer interface
+type tracerWrapper struct {
+	trace.Tracer
+}
+
+func (w *tracerWrapper) StartSpan(ctx context.Context, name string) (interface{}, interface{ End() }) {
+	ctx, span := w.Tracer.Start(ctx, name)
+	return ctx, &spanEnder{span: span}
+}
+
+type spanEnder struct {
+	span trace.Span
+}
+
+func (s *spanEnder) End() {
+	s.span.End()
+}
+
+type handlerTracer struct {
+	trace.Tracer
+}
+
+func (w *handlerTracer) StartSpan(ctx context.Context, name string) (interface{}, interface{ End() }) {
+	ctx, span := w.Tracer.Start(ctx, name)
+	return ctx, &spanEnder{span: span}
+}
+
+type spanEnder struct {
+	span trace.Span
+}
+
+func (s *spanEnder) End() {
+	s.span.End()
+}
+
+var db *pgxpool.Pool
+
 func main() {
-	// Load configuration using platform config
-	cfg, err := config.Load()
+	ctx := context.Background()
+	dsn := os.Getenv("DATABASE_URL")
+	if dsn == "" {
+		slog.Error("DATABASE_URL is required")
+		os.Exit(1)
+	}
+	var err error
+	db, err = pgxpool.New(ctx, dsn)
 	if err != nil {
-		zap.L().Fatal("Failed to load configuration", zap.Error(err))
+		slog.Error("db connect failed", "error", err)
+		os.Exit(1)
+	}
+	defer db.Close()
+
+	// Initialize repositories
+	adminRepo := repository.NewAdminRepository(db)
+	auditRepo := repository.NewAuditRepository(db)
+	configRepo := repository.NewConfigRepository(db)
+	featureFlagRepo := repository.NewFeatureFlagRepository(db)
+	moderationRepo := repository.NewModerationRepository(db)
+	analyticsRepo := repository.NewAnalyticsRepository(db)
+	dlqRepo := repository.NewDLQRepository(db)
+	gdprRepo := repository.NewGDPRRepository(db)
+	experimentRepo := repository.NewExperimentRepository(db)
+	tenantMeteringRepo := repository.NewTenantMeteringRepository(db)
+	migrationCallbackRepo := repository.NewMigrationCallbackRepository(db)
+
+	// Initialize logger
+	logger, _ := zap.NewProduction()
+	defer logger.Sync()
+
+	// Initialize Kafka producer
+	kafkaProducer := kafka.NewProducer([]string{"localhost:9092"}, "admin-events")
+
+	// Initialize service
+	adminService := service.NewAdminService(
+		adminRepo,
+		auditRepo,
+		configRepo,
+		featureFlagRepo,
+		moderationRepo,
+		analyticsRepo,
+		dlqRepo,
+		gdprRepo,
+		experimentRepo,
+		tenantMeteringRepo,
+		migrationCallbackRepo,
+		kafkaProducer,
+		logger,
+	)
+
+	// Initialize JWKS manager for JWT validation
+	jwksURL := os.Getenv("JWKS_URL")
+	if jwksURL == "" {
+		jwksURL = "http://localhost:8080/.well-known/jwks.json"
+	}
+	issuer := os.Getenv("JWT_ISSUER")
+	if issuer == "" {
+		issuer = "bhukkad-auth"
+	}
+	audience := os.Getenv("JWT_AUDIENCE")
+	if audience == "" {
+		audience = "bhukkad-api"
+	}
+	if err := platformauth.InitJWKSManager(jwksURL, issuer, audience); err != nil {
+		slog.Error("failed to initialize JWKS manager", "error", err)
+		os.Exit(1)
 	}
 
-	// Override with admin-specific defaults
-	if cfg.Server.Port == 8080 {
-		cfg.Server.Port = 8084
-	}
-
-	// Initialize logging
-	env := "development"
-	if os.Getenv("ENV") == "production" {
-		env = "production"
-	}
-	if err := logging.InitLogger(env); err != nil {
-		zap.L().Fatal("Failed to initialize logger", zap.Error(err))
-	}
-	logger := logging.Logger
-
-	// Initialize database
-	dbPool, err := pgxpool.New(context.Background(), buildDSN(cfg.Database))
-	if err != nil {
-		logger.Fatal("Failed to connect to database", zap.Error(err))
-	}
-	defer dbPool.Close()
-
-	// Initialize Redis
+	// Initialize Redis client for cache and rate limiting
 	redisClient := redis.NewClient(&redis.Options{
-		Addr:     cfg.Redis.Host + ":" + strconv.Itoa(cfg.Redis.Port),
-		Password: cfg.Redis.Password,
-		DB:       cfg.Redis.DB,
-		PoolSize: cfg.Redis.PoolSize,
+		Addr:         os.Getenv("REDIS_HOST") + ":" + os.Getenv("REDIS_PORT"),
+		Password:     os.Getenv("REDIS_PASSWORD"),
+		DB:           0,
+		PoolSize:     200,
+		MinIdleConns: 50,
 	})
 	defer redisClient.Close()
 
-	// Initialize Kafka producer
-	kafkaProducer := kafka.NewProducer(cfg.Kafka.Brokers, cfg.Kafka.Topic)
-	defer kafkaProducer.Close()
+	// Initialize cache-aside
+	_ = cache.NewCacheAside(redisClient, "admin", 5*time.Minute)
+
+	// Initialize rate limiter (multi-layer: global, tenant, user)
+	rateLimiter := middleware.NewRateLimiter(redisClient, middleware.DefaultRateLimitConfig())
+
+	// Initialize backpressure middleware
+	backpressureMiddleware := middleware.NewBackpressureMiddleware(middleware.DefaultBackpressureConfig("admin-service")).Middleware()
+
+	// Initialize circuit breaker middleware for external calls
+	cbMiddleware := middleware.NewCircuitBreakerMiddleware(middleware.CreateCircuitBreakerConfigFromEnv("admin-service"))
 
 	// Initialize tracer
-	tracerProvider, err := tracing.InitTracer(tracing.TracerConfig{
-		ServiceName:         "admin-service",
-		ServiceVersion:      "1.0.0",
-		Environment:         "development",
-		OTLPEndpoint:        cfg.Tracing.OTLPEndpoint,
-		SampleRate:          cfg.Tracing.SampleRate,
-		EnableStdoutExporter: cfg.Tracing.EnableStdoutExporter,
-	})
-	if err != nil {
-		logger.Fatal("Failed to initialize tracer", zap.Error(err))
+	otelTracer := tracing.Tracer("admin-service")
+
+	// Create a tracer wrapper that implements the handler's tracer interface
+	type handlerTracer struct {
+		trace.Tracer
 	}
-	defer tracerProvider.Shutdown(context.Background())
 
-	// Initialize Fiber router
-	router := fiber.New()
-	router.Use(recover.New())
+	func (w *handlerTracer) StartSpan(ctx context.Context, name string) (interface{}, interface{ End() }) {
+		ctx, span := w.Tracer.Start(ctx, name)
+		return ctx, &spanEnder{span: span}
+	}
 
-	// Health check
-	router.Get("/health", func(c *fiber.Ctx) error {
-		return c.JSON(fiber.Map{
-			"status":    "ok",
-			"service":   "admin",
-			"timestamp": time.Now().UTC(),
-		})
-	})
-
-	// Start server
-	go func() {
-		logger.Info("Starting HTTP server", zap.Int("port", cfg.Server.Port))
-		if err := router.Listen(fmt.Sprintf(":%d", cfg.Server.Port)); err != nil {
-			logger.Fatal("Failed to start server", zap.Error(err))
-		}
-	}()
-
-	// Wait for interrupt signal
-	quit := make(chan os.Signal, 1)
-	signal.Notify(quit, syscall.SIGINT, syscall.SIGTERM)
-	<-quit
-
-	logger.Info("Shutting down server...")
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	tracerProvider.Shutdown(ctx)
-	logger.Info("Server exited")
-}
-
-func buildDSN(cfg config.DatabaseConfig) string {
-	return fmt.Sprintf("postgres://%s:%s@%s:%d/%s?sslmode=%s",
-		cfg.User, cfg.Password, cfg.Host, cfg.Port, cfg.Database, cfg.SSLMode)
-}
+	tracerWrapper := &struct{ trace.Tracer }{Tracer: tracing.Tracer("admin-service")}
