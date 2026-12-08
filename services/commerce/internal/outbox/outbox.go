@@ -226,3 +226,38 @@ func CreateOutboxEvent(ctx context.Context, db *database.Pool, eventType, aggreg
 
 	return nil
 }
+
+// Client wraps outbox operations for event publishing.
+type Client struct {
+	repo Repository
+}
+
+// NewClient creates a new outbox client.
+func NewClient(repo Repository) *Client {
+	return &Client{repo: repo}
+}
+
+// Repository defines the interface for outbox event storage.
+type Repository interface {
+	CreateEvent(ctx context.Context, eventType, aggregateType string, aggregateID int64, payload interface{}) error
+}
+
+// SQLRepository implements Repository using SQL.
+type SQLRepository struct {
+	db *database.Pool
+}
+
+// NewSQLRepository creates a new SQL-based outbox repository.
+func NewSQLRepository(db *database.Pool) *SQLRepository {
+	return &SQLRepository{db: db}
+}
+
+// CreateEvent creates a new outbox event.
+func (r *SQLRepository) CreateEvent(ctx context.Context, eventType, aggregateType string, aggregateID int64, payload interface{}) error {
+	return CreateOutboxEvent(ctx, r.db, eventType, aggregateType, aggregateID, payload)
+}
+
+// PublishEvent publishes an event to the outbox.
+func (c *Client) PublishEvent(ctx context.Context, eventType, aggregateType string, aggregateID int64, payload interface{}) error {
+	return c.repo.CreateEvent(ctx, eventType, aggregateType, aggregateID, payload)
+}
