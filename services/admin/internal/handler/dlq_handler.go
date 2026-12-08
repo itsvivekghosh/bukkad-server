@@ -14,12 +14,12 @@ import (
 
 type DLQHandler struct {
 	service   *service.AdminService
-	authSvc   *auth.AuthService
+	authSvc   auth.AuthService
 	metrics   interface{}
 	tracer    trace.Tracer
 }
 
-func NewDLQHandler(svc *service.AdminService, authSvc *auth.AuthService, metrics interface{}, tracer trace.Tracer) *DLQHandler {
+func NewDLQHandler(svc *service.AdminService, authSvc auth.AuthService, metrics interface{}, tracer trace.Tracer) *DLQHandler {
 	return &DLQHandler{
 		service: svc,
 		authSvc: authSvc,

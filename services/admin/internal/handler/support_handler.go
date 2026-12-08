@@ -17,12 +17,12 @@ import (
 // SupportHandler exposes dispute resolution and support ticket endpoints.
 type SupportHandler struct {
 	svc     *service.SupportService
-	authSvc *auth.AuthService
+	authSvc auth.AuthService
 	metrics interface{}
 	tracer  trace.Tracer
 }
 
-func NewSupportHandler(svc *service.SupportService, authSvc *auth.AuthService, metrics interface{}, tracer trace.Tracer) *SupportHandler {
+func NewSupportHandler(svc *service.SupportService, authSvc auth.AuthService, metrics interface{}, tracer trace.Tracer) *SupportHandler {
 	return &SupportHandler{
 		svc:     svc,
 		authSvc: authSvc,

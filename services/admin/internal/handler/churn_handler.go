@@ -13,12 +13,12 @@ import (
 
 type ChurnHandler struct {
 	service *service.AdminService
-	authSvc *auth.AuthService
+	authSvc auth.AuthService
 	metrics interface{}
 	tracer  trace.Tracer
 }
 
-func NewChurnHandler(svc *service.AdminService, authSvc *auth.AuthService, metrics interface{}, tracer trace.Tracer) *ChurnHandler {
+func NewChurnHandler(svc *service.AdminService, authSvc auth.AuthService, metrics interface{}, tracer trace.Tracer) *ChurnHandler {
 	return &ChurnHandler{service: svc, authSvc: authSvc, metrics: metrics, tracer: tracer}
 }
 

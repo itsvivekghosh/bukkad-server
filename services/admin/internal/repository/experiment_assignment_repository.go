@@ -3,7 +3,7 @@ package repository
 import (
 	"context"
 
-	"github.com/bhukkad/admin/internal/model"
+	"github.com/bhukkad/admin/internal/entity"
 	"github.com/bhukkad/platform/database"
 	"github.com/google/uuid"
 )
@@ -18,7 +18,19 @@ func NewExperimentAssignmentRepository(db *database.Pool) *ExperimentAssignmentR
 	return &ExperimentAssignmentRepository{db: db}
 }
 
-func (r *ExperimentAssignmentRepository) CreateExperimentExposure(ctx context.Context, exposure *model.ExperimentExposure) error {
+func scanExperimentExposure(row interface{ Scan(...interface{}) error }) (*entity.ExperimentExposure, error) {
+	var exposure entity.ExperimentExposure
+	err := row.Scan(
+		&exposure.ID, &exposure.ExperimentKey, &exposure.UserID,
+		&exposure.Variant, &exposure.Bucket, &exposure.CreatedAt,
+	)
+	if err != nil {
+		return nil, err
+	}
+	return &exposure, nil
+}
+
+func (r *ExperimentAssignmentRepository) CreateExperimentExposure(ctx context.Context, exposure *entity.ExperimentExposure) error {
 	query := `
 		INSERT INTO experiment_exposures (id, experiment_key, user_id, variant, bucket, created_at)
 		VALUES ($1, $2, $3, $4, $5, $6)
@@ -31,17 +43,9 @@ func (r *ExperimentAssignmentRepository) CreateExperimentExposure(ctx context.Co
 	return err
 }
 
-func (r *ExperimentAssignmentRepository) GetExperimentExposure(ctx context.Context, experimentKey string, userID uuid.UUID) (*model.ExperimentExposure, error) {
+func (r *ExperimentAssignmentRepository) GetExperimentExposure(ctx context.Context, experimentKey string, userID uuid.UUID) (*entity.ExperimentExposure, error) {
 	query := `SELECT ` + experimentExposureColumns + ` FROM experiment_exposures WHERE experiment_key = $1 AND user_id = $2`
-	var exposure model.ExperimentExposure
-	err := r.db.QueryRow(ctx, query, experimentKey, userID).Scan(
-		&exposure.ID, &exposure.ExperimentKey, &exposure.UserID,
-		&exposure.Variant, &exposure.Bucket, &exposure.CreatedAt,
-	)
-	if err != nil {
-		return nil, err
-	}
-	return &exposure, nil
+	return scanExperimentExposure(r.db.QueryRow(ctx, query, experimentKey, userID))
 }
 
 func (r *ExperimentAssignmentRepository) GetExposureCounts(ctx context.Context, experimentKey string) (map[string]int64, error) {
@@ -62,4 +66,23 @@ func (r *ExperimentAssignmentRepository) GetExposureCounts(ctx context.Context, 
 		counts[variant] = count
 	}
 	return counts, rows.Err()
+}
+
+func (r *ExperimentAssignmentRepository) ListExperimentExposures(ctx context.Context, experimentKey string, limit, offset int) ([]*entity.ExperimentExposure, error) {
+	query := `SELECT ` + experimentExposureColumns + ` FROM experiment_exposures WHERE experiment_key = $1 ORDER BY created_at DESC LIMIT $2 OFFSET $3`
+	rows, err := r.db.Query(ctx, query, experimentKey, limit, offset)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var exposures []*entity.ExperimentExposure
+	for rows.Next() {
+		exposure, err := scanExperimentExposure(rows)
+		if err != nil {
+			return nil, err
+		}
+		exposures = append(exposures, exposure)
+	}
+	return exposures, rows.Err()
 }
