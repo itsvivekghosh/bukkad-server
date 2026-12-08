@@ -8,7 +8,6 @@ import (
 
 	"github.com/bhukkad/admin/internal/model"
 	"github.com/bhukkad/admin/internal/service"
-	"github.com/bhukkad/platform/auth"
 	"github.com/bhukkad/platform/observability/tracing"
 	"go.opentelemetry.io/otel/trace"
 	"github.com/gofiber/fiber/v2"
@@ -16,12 +15,12 @@ import (
 
 type ComplianceHandler struct {
 	service *service.AdminService
-	authSvc *auth.AuthService
+	authSvc AuthServiceInterface
 	metrics interface{}
 	tracer  trace.Tracer
 }
 
-func NewComplianceHandler(svc *service.AdminService, authSvc *auth.AuthService, metrics interface{}, tracer trace.Tracer) *ComplianceHandler {
+func NewComplianceHandler(svc *service.AdminService, authSvc AuthServiceInterface, metrics interface{}, tracer trace.Tracer) *ComplianceHandler {
 	return &ComplianceHandler{service: svc, authSvc: authSvc, metrics: metrics, tracer: tracer}
 }
 

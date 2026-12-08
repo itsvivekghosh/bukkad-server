@@ -5,7 +5,6 @@ import (
 
 	"github.com/bhukkad/admin/internal/model"
 	"github.com/bhukkad/admin/internal/service"
-	"github.com/bhukkad/platform/auth"
 	"github.com/bhukkad/platform/observability/tracing"
 	"go.opentelemetry.io/otel/trace"
 	"github.com/gofiber/fiber/v2"
@@ -14,12 +13,12 @@ import (
 
 type AdminMissingHandler struct {
 	service  *service.AdminService
-	authSvc  *auth.AuthService
+	authSvc  AuthServiceInterface
 	metrics  interface{}
 	tracer   trace.Tracer
 }
 
-func NewAdminMissingHandler(svc *service.AdminService, authSvc *auth.AuthService, metrics interface{}, tracer trace.Tracer) *AdminMissingHandler {
+func NewAdminMissingHandler(svc *service.AdminService, authSvc AuthServiceInterface, metrics interface{}, tracer trace.Tracer) *AdminMissingHandler {
 	return &AdminMissingHandler{
 		service: svc,
 		authSvc: authSvc,

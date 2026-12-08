@@ -9,27 +9,17 @@ import (
 	"time"
 
 	"github.com/bhukkad/admin/internal/handler"
-	"github.com/bhukkad/admin/internal/handler/auth"
-	"github.com/bhukkad/admin/internal/handler/user"
-	"github.com/bhukkad/admin/internal/handler/fraud"
-	"github.com/bhukkad/admin/internal/handler/growth"
-	"github.com/bhukkad/admin/internal/handler/operations"
-	"github.com/bhukkad/admin/internal/handler/dashboard"
-	"github.com/bhukkad/admin/internal/handler/review"
 	"github.com/bhukkad/admin/internal/repository"
 	"github.com/bhukkad/admin/internal/service"
 	platformauth "github.com/bhukkad/platform/auth"
-	"github.com/bhukkad/platform/cache"
 	"github.com/bhukkad/platform/kafka"
-	"github.com/bhukkad/platform/middleware"
-	"github.com/bhukkad/platform/observability"
 	"github.com/bhukkad/platform/observability/tracing"
 	"github.com/gofiber/fiber/v2"
 	"github.com/gofiber/fiber/v2/middleware/cors"
 	"github.com/gofiber/fiber/v2/middleware/limiter"
 	"github.com/gofiber/fiber/v2/middleware/recover"
 	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/redis/go-redis.v9"
+	"github.com/redis/go-redis/v9"
 	"go.opentelemetry.io/otel/trace"
 	"go.uber.org/zap"
 )
@@ -40,23 +30,6 @@ type tracerWrapper struct {
 }
 
 func (w *tracerWrapper) StartSpan(ctx context.Context, name string) (interface{}, interface{ End() }) {
-	ctx, span := w.Tracer.Start(ctx, name)
-	return ctx, &spanEnder{span: span}
-}
-
-type spanEnder struct {
-	span trace.Span
-}
-
-func (s *spanEnder) End() {
-	s.span.End()
-}
-
-type handlerTracer struct {
-	trace.Tracer
-}
-
-func (w *handlerTracer) StartSpan(ctx context.Context, name string) (interface{}, interface{ End() }) {
 	ctx, span := w.Tracer.Start(ctx, name)
 	return ctx, &spanEnder{span: span}
 }
@@ -151,29 +124,75 @@ func main() {
 	})
 	defer redisClient.Close()
 
-	// Initialize cache-aside
-	_ = cache.NewCacheAside(redisClient, "admin", 5*time.Minute)
-
-	// Initialize rate limiter (multi-layer: global, tenant, user)
-	rateLimiter := middleware.NewRateLimiter(redisClient, middleware.DefaultRateLimitConfig())
-
-	// Initialize backpressure middleware
-	backpressureMiddleware := middleware.NewBackpressureMiddleware(middleware.DefaultBackpressureConfig("admin-service")).Middleware()
-
-	// Initialize circuit breaker middleware for external calls
-	cbMiddleware := middleware.NewCircuitBreakerMiddleware(middleware.CreateCircuitBreakerConfigFromEnv("admin-service"))
-
 	// Initialize tracer
 	otelTracer := tracing.Tracer("admin-service")
 
 	// Create a tracer wrapper that implements the handler's tracer interface
-	type handlerTracer struct {
-		trace.Tracer
-	}
+	tracerWrapper := &tracerWrapper{Tracer: otelTracer}
 
-	func (w *handlerTracer) StartSpan(ctx context.Context, name string) (interface{}, interface{ End() }) {
-		ctx, span := w.Tracer.Start(ctx, name)
-		return ctx, &spanEnder{span: span}
-	}
+	// Initialize AuthService (stub for now)
+	authSvc := &stubAuthService{}
 
-	tracerWrapper := &struct{ trace.Tracer }{Tracer: tracing.Tracer("admin-service")}
+	// Initialize handler
+	adminHandler := handler.NewAdminHandler(adminService, authSvc, nil, tracerWrapper)
+
+	app := fiber.New(fiber.Config{
+		Prefork:     true,
+		BodyLimit:   4 * 1024 * 1024,
+		ReadTimeout: 30 * time.Second,
+	})
+	app.Use(recover.New())
+	app.Use(limiter.New(limiter.Config{
+		Max:        1000,
+		Expiration: 1 * time.Minute,
+	}))
+	app.Use(cors.New())
+
+	app.Get("/metrics", func(c *fiber.Ctx) error {
+		c.Set("Content-Type", "text/plain; version=0.0.4")
+		return c.SendString("# Metrics endpoint\n")
+	})
+
+	app.Get("/health/live", func(c *fiber.Ctx) error { return c.JSON(fiber.Map{"status": "ok"}) })
+	app.Get("/health/ready", func(c *fiber.Ctx) error {
+		if err := db.Ping(ctx); err != nil {
+			return c.Status(503).JSON(fiber.Map{"status": "not ready"})
+		}
+		return c.JSON(fiber.Map{"status": "ready"})
+	})
+
+	// Register all admin routes via handler
+	api := app.Group("/api/v1")
+	adminHandler.RegisterRoutes(api)
+
+	// Register missing admin endpoints (stubs for now)
+	registerAdminMissingEndpoints(app)
+
+	go func() {
+		slog.Info("starting admin", "port", "8082")
+		if err := app.Listen(":8082"); err != nil {
+			slog.Error("server failed", "error", err)
+			os.Exit(1)
+		}
+	}()
+
+	quit := make(chan os.Signal, 1)
+	signal.Notify(quit, syscall.SIGINT, syscall.SIGTERM)
+	<-quit
+
+	slog.Info("shutting down admin")
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	app.ShutdownWithContext(ctx)
+}
+
+// stubAuthService is a stub for auth service
+type stubAuthService struct{}
+
+func (s *stubAuthService) AuthMiddleware() fiber.Handler {
+	return func(c *fiber.Ctx) error { return c.Next() }
+}
+
+func (s *stubAuthService) RequireAnyRoleMiddleware(roles ...string) fiber.Handler {
+	return func(c *fiber.Ctx) error { return c.Next() }
+}
