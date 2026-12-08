@@ -1,6 +1,8 @@
 package model
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"time"
 
 	"github.com/google/uuid"
@@ -58,6 +60,12 @@ type AffiliateCodeStats struct {
 	IsActive    bool    `json:"is_active"`
 }
 
+type ReferralStats struct {
+	Code             string  `json:"code"`
+	TotalReferrals   int     `json:"total_referrals"`
+	TotalEarnings    float64 `json:"total_earnings"`
+}
+
 type User struct {
 	ID           uuid.UUID `json:"id"`
 	Email        string    `json:"email"`
@@ -71,6 +79,11 @@ type User struct {
 	Permissions  []string  `json:"permissions"`
 	CreatedAt    time.Time `json:"created_at"`
 	UpdatedAt    time.Time `json:"updated_at"`
+}
+
+type UserDetails struct {
+	User        *User   `json:"user"`
+	PasswordHash string  `json:"-"`
 }
 
 type Tenant struct {
@@ -129,3 +142,99 @@ type TenantFeature struct {
 	CreatedAt time.Time `json:"created_at"`
 	UpdatedAt time.Time `json:"updated_at"`
 }
+
+type TotpStatus struct {
+	Enabled               bool `json:"enabled"`
+	BackupCodesRemaining  int  `json:"backup_codes_remaining"`
+}
+
+type RefreshToken struct {
+	ID        uuid.UUID  `json:"id"`
+	UserID    uuid.UUID  `json:"user_id"`
+	Token     string     `json:"token"`
+	ExpiresAt time.Time  `json:"expires_at"`
+	Revoked   bool       `json:"revoked"`
+	CreatedAt time.Time  `json:"created_at"`
+	UpdatedAt time.Time  `json:"updated_at"`
+}
+
+func GenerateRefreshToken() string {
+	b := make([]byte, 32)
+	_, _ = rand.Read(b)
+	return hex.EncodeToString(b)
+}
+
+func NowUTC() time.Time {
+	return time.Now().UTC()
+}
+
+const RFC3339Milli = "2006-01-02T15:04:05.000Z07:00"
+
+type ApiKey struct {
+	ID          uuid.UUID  `json:"id"`
+	UserID      uuid.UUID  `json:"user_id"`
+	Name        string     `json:"name"`
+	KeyHash     string     `json:"-"`
+	KeyPrefix   string     `json:"key_prefix"`
+	Scopes      []string   `json:"scopes"`
+	ExpiresAt   *time.Time `json:"expires_at,omitempty"`
+	IsActive    bool       `json:"is_active"`
+	LastUsedAt  *time.Time `json:"last_used_at,omitempty"`
+	CreatedAt   time.Time  `json:"created_at"`
+	UpdatedAt   time.Time  `json:"updated_at"`
+}
+
+type CreateApiKeyRequest struct {
+	UserID    uuid.UUID  `json:"user_id" validate:"required"`
+	Name      string     `json:"name" validate:"required"`
+	Scopes    []string   `json:"scopes" validate:"required,min=1"`
+	ExpiresAt *time.Time `json:"expires_at,omitempty"`
+}
+
+type CreateAddressRequest struct {
+	AddressLine1 string `json:"address_line1" validate:"required"`
+	AddressLine2 string `json:"address_line2"`
+	City         string `json:"city" validate:"required"`
+	State        string `json:"state" validate:"required"`
+	PostalCode   string `json:"postal_code" validate:"required"`
+	Country      string `json:"country" validate:"required"`
+	IsDefault    bool   `json:"is_default"`
+	Type         string `json:"type"` // home, work, etc.
+}
+
+type UpdateAddressRequest struct {
+	AddressLine1 string  `json:"address_line1"`
+	AddressLine2 string  `json:"address_line2"`
+	City         string  `json:"city"`
+	State        string  `json:"state"`
+	PostalCode   string  `json:"postal_code"`
+	Country      string  `json:"country"`
+	IsDefault    *bool   `json:"is_default"`
+}
+
+type NotificationPreferences struct {
+	UserID           string    `json:"user_id"`
+	PushEnabled      bool      `json:"push_enabled"`
+	EmailEnabled     bool      `json:"email_enabled"`
+	SMSEnabled       bool      `json:"sms_enabled"`
+	MarketingEnabled bool      `json:"marketing_enabled"`
+	OrderUpdates     bool      `json:"order_updates"`
+	Promotions       bool      `json:"promotions"`
+	CreatedAt        time.Time `json:"created_at"`
+	UpdatedAt        time.Time `json:"updated_at"`
+}
+
+var (
+	ErrApiKeyInactive           = &Error{Code: "API_KEY_INACTIVE", Message: "API key is inactive"}
+	ErrApiKeyExpired            = &Error{Code: "API_KEY_EXPIRED", Message: "API key has expired"}
+	ErrInsufficientScopes       = &Error{Code: "INSUFFICIENT_SCOPES", Message: "API key does not have required scopes"}
+	ErrInvalidRequest           = &Error{Code: "INVALID_REQUEST", Message: "invalid request"}
+	ErrInvalidToken             = &Error{Code: "INVALID_TOKEN", Message: "invalid token"}
+	ErrTokenRevoked             = &Error{Code: "TOKEN_REVOKED", Message: "token has been revoked"}
+	ErrTokenExpired             = &Error{Code: "TOKEN_EXPIRED", Message: "token has expired"}
+	ErrEmailAlreadyRegistered   = &Error{Code: "EMAIL_ALREADY_REGISTERED", Message: "email already registered"}
+	ErrInvalidTOTPCode          = &Error{Code: "INVALID_TOTP_CODE", Message: "invalid TOTP code"}
+	ErrTOTPNotEnrolled          = &Error{Code: "TOTP_NOT_ENROLLED", Message: "TOTP not enrolled"}
+	ErrTOTPNotEnabled           = &Error{Code: "TOTP_NOT_ENABLED", Message: "TOTP not enabled"}
+	ErrUserNotFound             = &Error{Code: "USER_NOT_FOUND", Message: "user not found"}
+)

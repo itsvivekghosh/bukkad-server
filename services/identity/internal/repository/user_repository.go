@@ -94,3 +94,15 @@ func (r *UserRepository) EraseUser(ctx context.Context, id string) error {
 	_, execErr := r.db.Exec(ctx, `DELETE FROM users WHERE id = $1`, userID)
 	return execErr
 }
+
+func (r *UserRepository) GetUserByEmail(ctx context.Context, email string) (*model.User, error) {
+	var u model.User
+	queryErr := r.db.QueryRow(context.Background(),
+		`SELECT id, email, first_name, last_name, phone, is_verified, is_active, mfa_enabled, created_at, updated_at
+		 FROM users WHERE email = $1`, email).
+		Scan(&u.ID, &u.Email, &u.FirstName, &u.LastName, &u.Phone, &u.IsVerified, &u.IsActive, &u.MFAEnabled, &u.CreatedAt, &u.UpdatedAt)
+	if queryErr != nil {
+		return nil, queryErr
+	}
+	return &u, nil
+}
