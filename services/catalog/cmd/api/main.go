@@ -60,12 +60,18 @@ func main() {
 	searchRepo := repository.NewSearchRepository(db)
 
 	// Extended repositories
-	_ = repository.NewMenuCategoryRepository(db)
-	_ = repository.NewPromotionRepository(db)
-	_ = repository.NewExperimentRepository(db)
-	_ = repository.NewReservationRepository(db)
-	_ = repository.NewMenuVersionRepository(db)
-	_ = repository.NewExtendedRepository(db)
+	menuCategoryRepo := repository.NewMenuCategoryRepository(db)
+	promotionRepo := repository.NewPromotionRepository(db)
+	experimentRepo := repository.NewExperimentRepository(db)
+	reservationRepo := repository.NewReservationRepository(db)
+	menuVersionRepo := repository.NewMenuVersionRepository(db)
+	extendedRepo := repository.NewExtendedRepository(db)
+	
+	// New repositories
+	customizationChoiceRepo := repository.NewCustomizationChoiceRepository(db)
+	customizationOptionRepo := repository.NewCustomizationOptionRepository(db)
+	tenantRepo := repository.NewTenantRepository(db)
+	stockReservationRepo := repository.NewStockReservationRepository(db)
 
 	// Initialize logger
 	logger, _ := zap.NewProduction()
@@ -74,8 +80,19 @@ func main() {
 	// Initialize Kafka producer (optional)
 	kafkaProducer := kafka.NewProducer([]string{"localhost:9092"}, "catalog-events")
 
-	// Initialize service
-	catalogService := service.NewCatalogService(
+	// Initialize service with extended repositories
+	deps := service.CatalogServiceDeps{
+		MenuCategoryRepo:       menuCategoryRepo,
+		PromotionRepo:          promotionRepo,
+		ExperimentRepo:         experimentRepo,
+		ReservationRepo:        reservationRepo,
+		MenuVersionRepo:        menuVersionRepo,
+		CustomizationChoiceRepo: customizationChoiceRepo,
+		CustomizationOptionRepo: customizationOptionRepo,
+		TenantRepo:             tenantRepo,
+		StockReservationRepo:   stockReservationRepo,
+	}
+	catalogService := service.NewCatalogServiceExtended(
 		restaurantRepo,
 		categoryRepo,
 		cuisineRepo,
@@ -86,9 +103,13 @@ func main() {
 		reviewRepo,
 		promoBannerRepo,
 		searchRepo,
+		deps,
 		kafkaProducer,
 		logger,
 	)
+	
+	// Set extended repository for backward compatibility
+	catalogService.SetExtendedRepository(extendedRepo)
 
 	// Initialize auth service (stub for now)
 	authSvc := &stubAuthService{}
@@ -136,9 +157,6 @@ func main() {
 	// Register all catalog routes via handler
 	api := app.Group("/api/v1")
 	catalogHandler.RegisterRoutes(api)
-
-	// Register missing endpoints
-	registerCatalogMissingEndpoints(app, catalogService, tracer)
 
 	go func() {
 		slog.Info("starting catalog", "port", "8101")

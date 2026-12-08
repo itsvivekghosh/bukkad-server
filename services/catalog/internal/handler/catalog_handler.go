@@ -262,43 +262,6 @@ func (h *CatalogHandler) CreateCuisine(c *fiber.Ctx) error {
 	return c.Status(http.StatusCreated).JSON(cuisine)
 }
 
-// GetRestaurantMenu returns the menu for a restaurant
-func (h *CatalogHandler) GetRestaurantMenu(c *fiber.Ctx) error {
-	if h.service == nil {
-		return c.Status(http.StatusServiceUnavailable).JSON(fiber.Map{"error": "service unavailable"})
-	}
-	
-	idStr := c.Params("id")
-	id, err := uuid.Parse(idStr)
-	if err != nil {
-		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "Invalid restaurant ID"})
-	}
-
-	var filter model.MenuItemSearchFilter
-	if err := c.QueryParser(&filter); err != nil {
-		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": err.Error()})
-	}
-
-	ctx, span := h.startSpan(c.Context(), "GetRestaurantMenu")
-	defer span.End()
-
-	items, total, err := h.service.GetMenuItems(ctx, id, filter)
-	if err != nil {
-		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
-	}
-
-	categories, err := h.service.GetCategoriesByRestaurant(ctx, id)
-	if err != nil {
-		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
-	}
-
-	return c.Status(http.StatusOK).JSON(fiber.Map{
-		"categories": categories,
-		"items":      items,
-		"total":      total,
-	})
-}
-
 // CreateRestaurant creates a new restaurant
 func (h *CatalogHandler) CreateRestaurant(c *fiber.Ctx) error {
 	if h.service == nil {
@@ -528,56 +491,6 @@ func (h *CatalogHandler) UpdateInventory(c *fiber.Ctx) error {
 	}
 
 	return c.Status(http.StatusOK).JSON(req)
-}
-
-// ReserveStock reserves stock for a menu item
-func (h *CatalogHandler) ReserveStock(c *fiber.Ctx) error {
-	idStr := c.Params("menu_item_id")
-	id, err := uuid.Parse(idStr)
-	if err != nil {
-		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "Invalid menu item ID"})
-	}
-
-	var req struct {
-		Quantity int `json:"quantity" binding:"required,min=1"`
-	}
-	if err := c.BodyParser(&req); err != nil {
-		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": err.Error()})
-	}
-
-	ctx, span := h.startSpan(c.Context(), "ReserveStock")
-	defer span.End()
-
-	if err := h.service.ReserveStock(ctx, id, req.Quantity); err != nil {
-		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
-	}
-
-	return c.Status(http.StatusOK).JSON(fiber.Map{"message": "Stock reserved successfully"})
-}
-
-// ReleaseStock releases reserved stock for a menu item
-func (h *CatalogHandler) ReleaseStock(c *fiber.Ctx) error {
-	idStr := c.Params("menu_item_id")
-	id, err := uuid.Parse(idStr)
-	if err != nil {
-		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "Invalid menu item ID"})
-	}
-
-	var req struct {
-		Quantity int `json:"quantity" binding:"required,min=1"`
-	}
-	if err := c.BodyParser(&req); err != nil {
-		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": err.Error()})
-	}
-
-	ctx, span := h.startSpan(c.Context(), "ReleaseStock")
-	defer span.End()
-
-	if err := h.service.ReleaseStock(ctx, id, req.Quantity); err != nil {
-		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
-	}
-
-	return c.Status(http.StatusOK).JSON(fiber.Map{"message": "Stock released successfully"})
 }
 
 // ---------------------------------------------------------------------------
@@ -860,60 +773,6 @@ func (h *CatalogHandler) GetMenuVersionHistory(c *fiber.Ctx) error {
 	return c.Status(http.StatusOK).JSON(fiber.Map{"data": versions})
 }
 
-// GetMenuVersion returns a single menu version.
-func (h *CatalogHandler) GetMenuVersion(c *fiber.Ctx) error {
-	id, err := uuid.Parse(c.Params("id"))
-	if err != nil {
-		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "Invalid version ID"})
-	}
-
-	ctx, span := h.startSpan(c.Context(), "GetMenuVersion")
-	defer span.End()
-
-	version, err := h.service.GetMenuVersion(ctx, id)
-	if err != nil {
-		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
-	}
-	if version == nil {
-		return c.Status(http.StatusNotFound).JSON(fiber.Map{"error": "Menu version not found"})
-	}
-	return c.Status(http.StatusOK).JSON(version)
-}
-
-// PublishMenuVersion promotes a draft version to published.
-func (h *CatalogHandler) PublishMenuVersion(c *fiber.Ctx) error {
-	id, err := uuid.Parse(c.Params("id"))
-	if err != nil {
-		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "Invalid version ID"})
-	}
-
-	ctx, span := h.startSpan(c.Context(), "PublishMenuVersion")
-	defer span.End()
-
-	version, err := h.service.PublishMenuVersion(ctx, id)
-	if err != nil {
-		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
-	}
-	return c.Status(http.StatusOK).JSON(version)
-}
-
-// PreviewMenuVersion renders a version's snapshot without publishing it.
-func (h *CatalogHandler) PreviewMenuVersion(c *fiber.Ctx) error {
-	id, err := uuid.Parse(c.Params("id"))
-	if err != nil {
-		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "Invalid version ID"})
-	}
-
-	ctx, span := h.startSpan(c.Context(), "PreviewMenuVersion")
-	defer span.End()
-
-	snapshot, err := h.service.PreviewMenuVersion(ctx, id)
-	if err != nil {
-		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
-	}
-	return c.Status(http.StatusOK).JSON(snapshot)
-}
-
 // StockReservationEnabled reports whether stock reservation is enabled.
 func (h *CatalogHandler) StockReservationEnabled(c *fiber.Ctx) error {
 	return c.Status(http.StatusOK).JSON(fiber.Map{"enabled": true})
@@ -1149,46 +1008,6 @@ func (h *CatalogHandler) ListMyReviews(c *fiber.Ctx) error {
 	})
 }
 
-// ModerateReview moderates a review (admin).
-func (h *CatalogHandler) ModerateReview(c *fiber.Ctx) error {
-	id, err := uuid.Parse(c.Params("review_id"))
-	if err != nil {
-		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "Invalid review ID"})
-	}
-
-	status := c.Query("status")
-	if status != string(model.ReviewStatusApproved) && status != string(model.ReviewStatusRejected) {
-		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "Invalid status, must be APPROVED or REJECTED"})
-	}
-
-	ctx, span := h.startSpan(c.Context(), "ModerateReview")
-	defer span.End()
-
-	review, err := h.service.ModerateReview(ctx, id, model.ReviewStatus(status))
-	if err != nil {
-		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
-	}
-
-	return c.Status(http.StatusOK).JSON(toPublicReviewResponse(review, true))
-}
-
-// DeleteReview deletes a review (customer or admin).
-func (h *CatalogHandler) DeleteReview(c *fiber.Ctx) error {
-	id, err := uuid.Parse(c.Params("review_id"))
-	if err != nil {
-		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "Invalid review ID"})
-	}
-
-	ctx, span := h.startSpan(c.Context(), "DeleteReview")
-	defer span.End()
-
-	if err := h.service.DeleteReview(ctx, id); err != nil {
-		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
-	}
-
-	return c.Status(http.StatusOK).JSON(fiber.Map{"id": id, "deleted": true})
-}
-
 // ---------------------------------------------------------------------------
 // PromoBanner handlers
 // ---------------------------------------------------------------------------
@@ -1302,27 +1121,6 @@ func (h *CatalogHandler) UnifiedSearch(c *fiber.Ctx) error {
 	defer span.End()
 
 	result, err := h.service.UnifiedSearch(ctx, keyword, limit)
-	if err != nil {
-		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
-	}
-
-	return c.Status(http.StatusOK).JSON(result)
-}
-
-// SearchMenuItems searches menu items (public).
-func (h *CatalogHandler) SearchMenuItems(c *fiber.Ctx) error {
-	keyword := c.Query("q")
-	limit := 20
-	if l := c.Query("limit"); l != "" {
-		if parsed, err := strconv.Atoi(l); err == nil && parsed > 0 && parsed <= 100 {
-			limit = parsed
-		}
-	}
-
-	ctx, span := h.startSpan(c.Context(), "SearchMenuItems")
-	defer span.End()
-
-	result, err := h.service.SearchMenuItems(ctx, keyword, limit)
 	if err != nil {
 		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
 	}

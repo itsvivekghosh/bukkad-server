@@ -4,6 +4,8 @@ import (
 	"github.com/bhukkad/platform/auth/jwt"
 	"net/http"
 	"strconv"
+	"strings"
+	"time"
 
 	"github.com/bhukkad/catalog/internal/model"
 	"github.com/bhukkad/platform/observability/tracing"
@@ -22,6 +24,7 @@ func (h *CatalogHandler) registerExtendedRoutes(protected fiber.Router) {
 	pricing.Post("", h.CreatePricingRule)
 	pricing.Get("", h.ListPricingRules)
 	pricing.Delete("/:ruleId", h.DeletePricingRule)
+	pricing.Put("/:ruleId", h.UpdatePricingRule)
 
 	// Inventory alerts
 	alerts := protected.Group("/inventory/alerts")
@@ -32,6 +35,8 @@ func (h *CatalogHandler) registerExtendedRoutes(protected fiber.Router) {
 	tenants := admin.Group("/tenants")
 	tenants.Get("", h.ListTenants)
 	tenants.Post("", h.CreateTenant)
+	tenants.Get("/:id", h.GetTenantByID)
+	tenants.Get("/slug/:slug", h.GetTenantBySlug)
 	tenants.Put("/:id", h.UpdateTenant)
 	tenants.Delete("/:id", h.DeleteTenant)
 
@@ -69,6 +74,48 @@ func (h *CatalogHandler) registerExtendedRoutes(protected fiber.Router) {
 
 	// Owner settlements cursor (Java RestaurantOwnerController: /api/v1/restaurants/owner/{id}/settlements/cursor)
 	protected.Get("/restaurants/owner/:id/settlements/cursor", h.GetOwnerSettlementsCursor)
+
+	// Menu version endpoints
+	menuVersions := protected.Group("/menu-versions")
+	menuVersions.Get("/:versionId", h.GetMenuVersion)
+	menuVersions.Post("/:versionId/publish", h.PublishMenuVersion)
+	menuVersions.Get("/:versionId/preview", h.PreviewMenuVersion)
+
+	// Happy hour
+	protected.Get("/pricing/restaurants/:restaurantId/happy-hour", h.GetHappyHour)
+
+	// Inventory stock reservation (service-to-service)
+	stockReservations := protected.Group("/stock-reservations")
+	stockReservations.Post("/reserve", h.ReserveStock)
+	stockReservations.Post("/release", h.ReleaseStock)
+
+	// Customization endpoints
+	customizations := protected.Group("/customizations")
+	customizations.Post("/choices", h.CreateCustomizationChoice)
+	customizations.Get("/choices/:id", h.GetCustomizationChoice)
+	customizations.Get("/choices/menu-item/:menuItemId", h.ListCustomizationChoicesByMenuItem)
+	customizations.Put("/choices/:id", h.UpdateCustomizationChoice)
+	customizations.Delete("/choices/:id", h.DeleteCustomizationChoice)
+	customizations.Post("/options", h.CreateCustomizationOption)
+	customizations.Get("/options/:id", h.GetCustomizationOption)
+	customizations.Get("/options/choice/:choiceId", h.ListCustomizationOptionsByChoice)
+	customizations.Put("/options/:id", h.UpdateCustomizationOption)
+	customizations.Delete("/options/:id", h.DeleteCustomizationOption)
+
+	// Experiment assignment endpoints
+	experiments := protected.Group("/experiments")
+	experiments.Post("/assign", h.AssignExperimentVariant)
+	experiments.Get("/:key/assignment", h.GetExperimentAssignment)
+
+	// Stock reservation endpoints
+	stockReservationRoutes := protected.Group("/stock-reservations")
+	stockReservationRoutes.Post("", h.CreateStockReservation)
+	stockReservationRoutes.Get("/:id", h.GetStockReservation)
+	stockReservationRoutes.Get("/menu-item/:menuItemId", h.ListStockReservationsByMenuItem)
+	stockReservationRoutes.Get("/order/:orderId", h.ListStockReservationsByOrder)
+	stockReservationRoutes.Post("/:id/confirm", h.ConfirmStockReservation)
+	stockReservationRoutes.Post("/:id/release", h.ReleaseStockReservation)
+	stockReservationRoutes.Post("/expire", h.ExpireStockReservations)
 }
 
 func (h *CatalogHandler) CreatePricingRule(c *fiber.Ctx) error {
@@ -308,4 +355,466 @@ func (h *CatalogHandler) GetOwnerSettlementsCursor(c *fiber.Ctx) error {
 		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
 	}
 	return c.Status(http.StatusOK).JSON(fiber.Map{"data": settlements, "next_cursor": next})
+}
+
+// ==================== MENU VERSION ENDPOINTS ====================
+
+func (h *CatalogHandler) GetMenuVersion(c *fiber.Ctx) error {
+	id, err := uuid.Parse(c.Params("versionId"))
+	if err != nil {
+		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "invalid version ID"})
+	}
+	ctx, span := tracing.StartSpan(c.Context(), "GetMenuVersion")
+	defer span.End()
+
+	version, err := h.service.GetMenuVersion(ctx, id)
+	if err != nil {
+		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+	}
+	if version == nil {
+		return c.Status(http.StatusNotFound).JSON(fiber.Map{"error": "version not found"})
+	}
+	return c.Status(http.StatusOK).JSON(version)
+}
+
+func (h *CatalogHandler) PublishMenuVersion(c *fiber.Ctx) error {
+	id, err := uuid.Parse(c.Params("versionId"))
+	if err != nil {
+		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "invalid version ID"})
+	}
+	ctx, span := tracing.StartSpan(c.Context(), "PublishMenuVersion")
+	defer span.End()
+
+	_, err = h.service.PublishMenuVersion(ctx, id)
+	if err != nil {
+		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+	}
+	return c.Status(http.StatusOK).JSON(fiber.Map{"message": "version published"})
+}
+
+func (h *CatalogHandler) PreviewMenuVersion(c *fiber.Ctx) error {
+	id, err := uuid.Parse(c.Params("versionId"))
+	if err != nil {
+		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "invalid version ID"})
+	}
+	ctx, span := tracing.StartSpan(c.Context(), "PreviewMenuVersion")
+	defer span.End()
+
+	preview, err := h.service.PreviewMenuVersion(ctx, id)
+	if err != nil {
+		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+	}
+	return c.Status(http.StatusOK).JSON(preview)
+}
+
+// ==================== HAPPY HOUR ====================
+
+func (h *CatalogHandler) GetHappyHour(c *fiber.Ctx) error {
+	id, err := uuid.Parse(c.Params("restaurantId"))
+	if err != nil {
+		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "invalid restaurant ID"})
+	}
+	ctx, span := tracing.StartSpan(c.Context(), "GetHappyHour")
+	defer span.End()
+
+	// Get pricing rules that are happy hour type
+	rules, err := h.service.ListPricingRules(ctx, id)
+	if err != nil {
+		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+	}
+	
+	// Filter for happy hour rules by name
+	var happyHourRules []*model.DynamicPricingRule
+	for _, rule := range rules {
+		if strings.Contains(strings.ToLower(rule.Name), "happy") || strings.Contains(strings.ToLower(rule.Name), "hour") {
+			happyHourRules = append(happyHourRules, rule)
+		}
+	}
+	
+	return c.Status(http.StatusOK).JSON(fiber.Map{
+		"data":  happyHourRules,
+		"total": len(happyHourRules),
+	})
+}
+
+// ==================== INVENTORY STOCK RESERVATION ====================
+
+func (h *CatalogHandler) ReserveStock(c *fiber.Ctx) error {
+	var req struct {
+		MenuItemID uuid.UUID `json:"menu_item_id" binding:"required"`
+		Quantity   int       `json:"quantity" binding:"required,min=1"`
+		OrderID    uuid.UUID `json:"order_id"`
+	}
+	if err := c.BodyParser(&req); err != nil {
+		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": err.Error()})
+	}
+	ctx, span := tracing.StartSpan(c.Context(), "ReserveStock")
+	defer span.End()
+
+	if err := h.service.ReserveStock(ctx, req.MenuItemID, req.Quantity); err != nil {
+		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+	}
+	return c.Status(http.StatusOK).JSON(fiber.Map{"message": "stock reserved"})
+}
+
+func (h *CatalogHandler) ReleaseStock(c *fiber.Ctx) error {
+	var req struct {
+		MenuItemID uuid.UUID `json:"menu_item_id" binding:"required"`
+		Quantity   int       `json:"quantity" binding:"required,min=1"`
+		OrderID    uuid.UUID `json:"order_id"`
+	}
+	if err := c.BodyParser(&req); err != nil {
+		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": err.Error()})
+	}
+	ctx, span := tracing.StartSpan(c.Context(), "ReleaseStock")
+	defer span.End()
+
+	if err := h.service.ReleaseStock(ctx, req.MenuItemID, req.Quantity); err != nil {
+		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+	}
+	return c.Status(http.StatusOK).JSON(fiber.Map{"message": "stock released"})
+}
+
+// ==================== TENANT ENDPOINTS ====================
+
+func (h *CatalogHandler) GetTenantByID(c *fiber.Ctx) error {
+	id, err := uuid.Parse(c.Params("id"))
+	if err != nil {
+		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "invalid tenant ID"})
+	}
+	ctx, span := tracing.StartSpan(c.Context(), "GetTenantByID")
+	defer span.End()
+
+	tenant, err := h.service.GetTenantByID(ctx, id)
+	if err != nil {
+		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+	}
+	if tenant == nil {
+		return c.Status(http.StatusNotFound).JSON(fiber.Map{"error": "tenant not found"})
+	}
+	return c.Status(http.StatusOK).JSON(tenant)
+}
+
+func (h *CatalogHandler) GetTenantBySlug(c *fiber.Ctx) error {
+	slug := c.Params("slug")
+	ctx, span := tracing.StartSpan(c.Context(), "GetTenantBySlug")
+	defer span.End()
+
+	tenant, err := h.service.GetTenantBySlug(ctx, slug)
+	if err != nil {
+		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+	}
+	if tenant == nil {
+		return c.Status(http.StatusNotFound).JSON(fiber.Map{"error": "tenant not found"})
+	}
+	return c.Status(http.StatusOK).JSON(tenant)
+}
+
+// ==================== CUSTOMIZATION ENDPOINTS ====================
+
+func (h *CatalogHandler) CreateCustomizationChoice(c *fiber.Ctx) error {
+	var choice model.CustomizationChoice
+	if err := c.BodyParser(&choice); err != nil {
+		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": err.Error()})
+	}
+	ctx, span := tracing.StartSpan(c.Context(), "CreateCustomizationChoice")
+	defer span.End()
+
+	if err := h.service.CreateCustomizationChoice(ctx, &choice); err != nil {
+		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+	}
+	return c.Status(http.StatusCreated).JSON(choice)
+}
+
+func (h *CatalogHandler) GetCustomizationChoice(c *fiber.Ctx) error {
+	id, err := uuid.Parse(c.Params("id"))
+	if err != nil {
+		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "invalid choice ID"})
+	}
+	ctx, span := tracing.StartSpan(c.Context(), "GetCustomizationChoice")
+	defer span.End()
+
+	choice, err := h.service.GetCustomizationChoice(ctx, id)
+	if err != nil {
+		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+	}
+	if choice == nil {
+		return c.Status(http.StatusNotFound).JSON(fiber.Map{"error": "choice not found"})
+	}
+	return c.Status(http.StatusOK).JSON(choice)
+}
+
+func (h *CatalogHandler) ListCustomizationChoicesByMenuItem(c *fiber.Ctx) error {
+	menuItemID, err := uuid.Parse(c.Params("menuItemId"))
+	if err != nil {
+		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "invalid menu item ID"})
+	}
+	ctx, span := tracing.StartSpan(c.Context(), "ListCustomizationChoicesByMenuItem")
+	defer span.End()
+
+	choices, err := h.service.ListCustomizationChoicesByMenuItem(ctx, menuItemID)
+	if err != nil {
+		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+	}
+	return c.Status(http.StatusOK).JSON(fiber.Map{"data": choices})
+}
+
+func (h *CatalogHandler) UpdateCustomizationChoice(c *fiber.Ctx) error {
+	id, err := uuid.Parse(c.Params("id"))
+	if err != nil {
+		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "invalid choice ID"})
+	}
+	var choice model.CustomizationChoice
+	if err := c.BodyParser(&choice); err != nil {
+		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": err.Error()})
+	}
+	choice.ID = id
+	ctx, span := tracing.StartSpan(c.Context(), "UpdateCustomizationChoice")
+	defer span.End()
+
+	if err := h.service.UpdateCustomizationChoice(ctx, &choice); err != nil {
+		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+	}
+	return c.Status(http.StatusOK).JSON(choice)
+}
+
+func (h *CatalogHandler) DeleteCustomizationChoice(c *fiber.Ctx) error {
+	id, err := uuid.Parse(c.Params("id"))
+	if err != nil {
+		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "invalid choice ID"})
+	}
+	ctx, span := tracing.StartSpan(c.Context(), "DeleteCustomizationChoice")
+	defer span.End()
+
+	if err := h.service.DeleteCustomizationChoice(ctx, id); err != nil {
+		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+	}
+	return c.Status(http.StatusOK).JSON(fiber.Map{"message": "customization choice deleted"})
+}
+
+func (h *CatalogHandler) CreateCustomizationOption(c *fiber.Ctx) error {
+	var option model.CustomizationOption
+	if err := c.BodyParser(&option); err != nil {
+		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": err.Error()})
+	}
+	ctx, span := tracing.StartSpan(c.Context(), "CreateCustomizationOption")
+	defer span.End()
+
+	if err := h.service.CreateCustomizationOption(ctx, &option); err != nil {
+		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+	}
+	return c.Status(http.StatusCreated).JSON(option)
+}
+
+func (h *CatalogHandler) GetCustomizationOption(c *fiber.Ctx) error {
+	id, err := uuid.Parse(c.Params("id"))
+	if err != nil {
+		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "invalid option ID"})
+	}
+	ctx, span := tracing.StartSpan(c.Context(), "GetCustomizationOption")
+	defer span.End()
+
+	option, err := h.service.GetCustomizationOption(ctx, id)
+	if err != nil {
+		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+	}
+	if option == nil {
+		return c.Status(http.StatusNotFound).JSON(fiber.Map{"error": "option not found"})
+	}
+	return c.Status(http.StatusOK).JSON(option)
+}
+
+func (h *CatalogHandler) ListCustomizationOptionsByChoice(c *fiber.Ctx) error {
+	choiceID, err := uuid.Parse(c.Params("choiceId"))
+	if err != nil {
+		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "invalid choice ID"})
+	}
+	ctx, span := tracing.StartSpan(c.Context(), "ListCustomizationOptionsByChoice")
+	defer span.End()
+
+	options, err := h.service.ListCustomizationOptionsByChoice(ctx, choiceID)
+	if err != nil {
+		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+	}
+	return c.Status(http.StatusOK).JSON(fiber.Map{"data": options})
+}
+
+func (h *CatalogHandler) UpdateCustomizationOption(c *fiber.Ctx) error {
+	id, err := uuid.Parse(c.Params("id"))
+	if err != nil {
+		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "invalid option ID"})
+	}
+	var option model.CustomizationOption
+	if err := c.BodyParser(&option); err != nil {
+		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": err.Error()})
+	}
+	option.ID = id
+	ctx, span := tracing.StartSpan(c.Context(), "UpdateCustomizationOption")
+	defer span.End()
+
+	if err := h.service.UpdateCustomizationOption(ctx, &option); err != nil {
+		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+	}
+	return c.Status(http.StatusOK).JSON(option)
+}
+
+func (h *CatalogHandler) DeleteCustomizationOption(c *fiber.Ctx) error {
+	id, err := uuid.Parse(c.Params("id"))
+	if err != nil {
+		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "invalid option ID"})
+	}
+	ctx, span := tracing.StartSpan(c.Context(), "DeleteCustomizationOption")
+	defer span.End()
+
+	if err := h.service.DeleteCustomizationOption(ctx, id); err != nil {
+		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+	}
+	return c.Status(http.StatusOK).JSON(fiber.Map{"message": "customization option deleted"})
+}
+
+// ==================== EXPERIMENT ASSIGNMENT ENDPOINTS ====================
+
+func (h *CatalogHandler) AssignExperimentVariant(c *fiber.Ctx) error {
+	var req struct {
+		ExperimentKey string    `json:"experiment_key" binding:"required"`
+		UserID        uuid.UUID `json:"user_id" binding:"required"`
+	}
+	if err := c.BodyParser(&req); err != nil {
+		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": err.Error()})
+	}
+	ctx, span := tracing.StartSpan(c.Context(), "AssignExperimentVariant")
+	defer span.End()
+
+	variant, err := h.service.AssignExperimentVariant(ctx, req.ExperimentKey, req.UserID)
+	if err != nil {
+		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+	}
+	return c.Status(http.StatusOK).JSON(fiber.Map{
+		"experiment_key": req.ExperimentKey,
+		"user_id":        req.UserID,
+		"variant":        variant,
+	})
+}
+
+func (h *CatalogHandler) GetExperimentAssignment(c *fiber.Ctx) error {
+	experimentKey := c.Params("key")
+	userIDStr := c.Query("user_id")
+	if userIDStr == "" {
+		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "user_id required"})
+	}
+	userID, err := uuid.Parse(userIDStr)
+	if err != nil {
+		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "invalid user ID"})
+	}
+	ctx, span := tracing.StartSpan(c.Context(), "GetExperimentAssignment")
+	defer span.End()
+
+	assignment, err := h.service.GetExperimentAssignment(ctx, experimentKey, userID)
+	if err != nil {
+		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+	}
+	return c.Status(http.StatusOK).JSON(assignment)
+}
+
+// ==================== STOCK RESERVATION ENDPOINTS ====================
+
+func (h *CatalogHandler) CreateStockReservation(c *fiber.Ctx) error {
+	var reservation model.StockReservation
+	if err := c.BodyParser(&reservation); err != nil {
+		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": err.Error()})
+	}
+	ctx, span := tracing.StartSpan(c.Context(), "CreateStockReservation")
+	defer span.End()
+
+	if err := h.service.CreateStockReservation(ctx, &reservation); err != nil {
+		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+	}
+	return c.Status(http.StatusCreated).JSON(reservation)
+}
+
+func (h *CatalogHandler) GetStockReservation(c *fiber.Ctx) error {
+	id, err := uuid.Parse(c.Params("id"))
+	if err != nil {
+		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "invalid reservation ID"})
+	}
+	ctx, span := tracing.StartSpan(c.Context(), "GetStockReservation")
+	defer span.End()
+
+	reservation, err := h.service.GetStockReservation(ctx, id)
+	if err != nil {
+		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+	}
+	if reservation == nil {
+		return c.Status(http.StatusNotFound).JSON(fiber.Map{"error": "reservation not found"})
+	}
+	return c.Status(http.StatusOK).JSON(reservation)
+}
+
+func (h *CatalogHandler) ListStockReservationsByMenuItem(c *fiber.Ctx) error {
+	menuItemID, err := uuid.Parse(c.Params("menuItemId"))
+	if err != nil {
+		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "invalid menu item ID"})
+	}
+	ctx, span := tracing.StartSpan(c.Context(), "ListStockReservationsByMenuItem")
+	defer span.End()
+
+	reservations, err := h.service.ListStockReservationsByMenuItem(ctx, menuItemID)
+	if err != nil {
+		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+	}
+	return c.Status(http.StatusOK).JSON(fiber.Map{"data": reservations})
+}
+
+func (h *CatalogHandler) ListStockReservationsByOrder(c *fiber.Ctx) error {
+	orderID, err := uuid.Parse(c.Params("orderId"))
+	if err != nil {
+		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "invalid order ID"})
+	}
+	ctx, span := tracing.StartSpan(c.Context(), "ListStockReservationsByOrder")
+	defer span.End()
+
+	reservations, err := h.service.ListStockReservationsByOrder(ctx, orderID)
+	if err != nil {
+		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+	}
+	return c.Status(http.StatusOK).JSON(fiber.Map{"data": reservations})
+}
+
+func (h *CatalogHandler) ConfirmStockReservation(c *fiber.Ctx) error {
+	id, err := uuid.Parse(c.Params("id"))
+	if err != nil {
+		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "invalid reservation ID"})
+	}
+	ctx, span := tracing.StartSpan(c.Context(), "ConfirmStockReservation")
+	defer span.End()
+
+	if err := h.service.ConfirmStockReservation(ctx, id); err != nil {
+		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+	}
+	return c.Status(http.StatusOK).JSON(fiber.Map{"message": "reservation confirmed"})
+}
+
+func (h *CatalogHandler) ReleaseStockReservation(c *fiber.Ctx) error {
+	id, err := uuid.Parse(c.Params("id"))
+	if err != nil {
+		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "invalid reservation ID"})
+	}
+	ctx, span := tracing.StartSpan(c.Context(), "ReleaseStockReservation")
+	defer span.End()
+
+	if err := h.service.ReleaseStockReservation(ctx, id); err != nil {
+		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+	}
+	return c.Status(http.StatusOK).JSON(fiber.Map{"message": "reservation released"})
+}
+
+func (h *CatalogHandler) ExpireStockReservations(c *fiber.Ctx) error {
+	ctx, span := tracing.StartSpan(c.Context(), "ExpireStockReservations")
+	defer span.End()
+
+	count, err := h.service.ExpireStockReservations(ctx, time.Now())
+	if err != nil {
+		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+	}
+	return c.Status(http.StatusOK).JSON(fiber.Map{"expired": count})
 }
