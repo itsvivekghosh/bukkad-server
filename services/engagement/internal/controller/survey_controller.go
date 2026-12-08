@@ -1,0 +1,70 @@
+package controller
+
+import (
+	"github.com/bhukkad/engagement/internal/service"
+	"github.com/gofiber/fiber/v2"
+)
+
+type SurveyController struct {
+	service *service.EngagementService
+}
+
+func NewSurveyController(s *service.EngagementService) *SurveyController {
+	return &SurveyController{service: s}
+}
+
+func (c *SurveyController) RegisterRoutes(api fiber.Router) {
+	surveys := api.Group("/surveys")
+	
+	surveys.Get("/trending", c.GetTrending)
+	surveys.Get("/restaurants/:restaurantId/ratings", c.GetSurveyRatings)
+	surveys.Post("/submit", c.SubmitSurvey)
+	surveys.Get("/restaurants/:restaurantId/surveys", c.GetRestaurantSurveys)
+	surveys.Get("/user/:userId/responses", c.GetUserResponses)
+}
+
+func (c *SurveyController) GetTrending(ctx *fiber.Ctx) error {
+	posts, err := c.service.GetTrending(ctx.Context())
+	if err != nil {
+		return ctx.Status(500).JSON(fiber.Map{"error": err.Error()})
+	}
+	return ctx.JSON(fiber.Map{"trending": posts})
+}
+
+func (c *SurveyController) GetSurveyRatings(ctx *fiber.Ctx) error {
+	restaurantID := ctx.Params("restaurantId")
+	ratings, err := c.service.GetSurveyRatings(ctx.Context(), restaurantID)
+	if err != nil {
+		return ctx.Status(500).JSON(fiber.Map{"error": err.Error()})
+	}
+	return ctx.JSON(ratings)
+}
+
+func (c *SurveyController) SubmitSurvey(ctx *fiber.Ctx) error {
+	var req struct {
+		UserID   string                 `json:"user_id" validate:"required"`
+		SurveyID string                 `json:"survey_id" validate:"required"`
+		Answers  map[string]interface{} `json:"answers" validate:"required"`
+	}
+	if err := ctx.BodyParser(&req); err != nil {
+		return ctx.Status(400).JSON(fiber.Map{"error": err.Error()})
+	}
+	
+	response, err := c.service.SubmitSurvey(ctx.Context(), req.UserID, req.SurveyID, req.Answers)
+	if err != nil {
+		return ctx.Status(500).JSON(fiber.Map{"error": err.Error()})
+	}
+	return ctx.Status(201).JSON(response)
+}
+
+func (c *SurveyController) GetRestaurantSurveys(ctx *fiber.Ctx) error {
+	_ = ctx.Params("restaurantId")
+	// Would need a service method
+	return ctx.JSON(fiber.Map{"surveys": []interface{}{}, "message": "not implemented"})
+}
+
+func (c *SurveyController) GetUserResponses(ctx *fiber.Ctx) error {
+	_ = ctx.Params("userId")
+	// Would need a service method
+	return ctx.JSON(fiber.Map{"responses": []interface{}{}, "message": "not implemented"})
+}
