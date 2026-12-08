@@ -5,7 +5,6 @@ import (
 
 	"github.com/bhukkad/admin/internal/model"
 	"github.com/bhukkad/admin/internal/service"
-	"github.com/bhukkad/platform/auth"
 	"github.com/bhukkad/platform/observability/tracing"
 	"go.opentelemetry.io/otel/trace"
 	"github.com/gofiber/fiber/v2"
@@ -13,12 +12,12 @@ import (
 
 type AnalyticsExportHandler struct {
 	service *service.AdminService
-	authSvc *auth.AuthService
+	authSvc AuthServiceInterface
 	metrics interface{}
 	tracer  trace.Tracer
 }
 
-func NewAnalyticsExportHandler(svc *service.AdminService, authSvc *auth.AuthService, metrics interface{}, tracer trace.Tracer) *AnalyticsExportHandler {
+func NewAnalyticsExportHandler(svc *service.AdminService, authSvc AuthServiceInterface, metrics interface{}, tracer trace.Tracer) *AnalyticsExportHandler {
 	return &AnalyticsExportHandler{service: svc, authSvc: authSvc, metrics: metrics, tracer: tracer}
 }
 
