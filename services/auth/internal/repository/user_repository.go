@@ -106,6 +106,12 @@ func (r *UserRepository) ExistsByEmail(ctx context.Context, email string, exclud
 	return exists, err
 }
 
+func (r *UserRepository) ExistsByPhone(ctx context.Context, phone string) (bool, error) {
+	var exists bool
+	err := r.db.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM users WHERE phone = $1)`, phone).Scan(&exists)
+	return exists, err
+}
+
 func (r *UserRepository) SetTOTPSecret(ctx context.Context, userID, secret string) error {
 	_, err := r.db.Exec(ctx, `
 		UPDATE users SET totp_secret = $1, totp_enabled = true WHERE id = $2`,

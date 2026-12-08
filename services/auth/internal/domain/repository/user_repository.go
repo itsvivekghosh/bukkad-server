@@ -96,6 +96,12 @@ func (r *userRepository) ExistsByEmail(ctx context.Context, email string, exclud
 	return count > 0, err
 }
 
+func (r *userRepository) ExistsByPhone(ctx context.Context, phone string) (bool, error) {
+	var count int64
+	err := r.db.WithContext(ctx).Model(&entity.User{}).Where("phone = ?", phone).Count(&count).Error
+	return count > 0, err
+}
+
 func (r *userRepository) UpdateLastLogin(ctx context.Context, userID uuid.UUID) error {
 	return r.db.WithContext(ctx).
 		Model(&entity.User{}).

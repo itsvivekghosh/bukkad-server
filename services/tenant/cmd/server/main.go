@@ -5,6 +5,7 @@ import (
 	"net"
 	"os"
 	"os/signal"
+	"strconv"
 	"syscall"
 	"time"
 
@@ -12,11 +13,15 @@ import (
 	"github.com/bhukkad/tenant/internal/domain/repository"
 	"github.com/bhukkad/tenant/internal/domain/service"
 	"github.com/bhukkad/tenant/internal/handler/grpc"
+	"github.com/bhukkad/tenant/internal/handler/http"
 	"github.com/bhukkad/tenant/internal/infrastructure/database"
 	"github.com/bhukkad/tenant/internal/infrastructure/cache"
 	"github.com/bhukkad/tenant/internal/infrastructure/messaging"
 	"github.com/bhukkad/platform/metering"
 	"github.com/bhukkad/platform/observability/tracing"
+	"github.com/gofiber/fiber/v2"
+	"github.com/gofiber/fiber/v2/middleware/cors"
+	"github.com/gofiber/fiber/v2/middleware/recover"
 	"go.uber.org/zap"
 	grpcgo "google.golang.org/grpc"
 	"google.golang.org/grpc/health"
@@ -132,12 +137,51 @@ func main() {
 		}
 	}()
 
+	// Initialize HTTP server (Fiber)
+	httpApp := fiber.New(fiber.Config{
+		ReadTimeout:  30 * time.Second,
+		WriteTimeout: 30 * time.Second,
+	})
+	httpApp.Use(recover.New())
+	httpApp.Use(cors.New())
+
+	// Register health endpoints
+	httpApp.Get("/health/live", func(c *fiber.Ctx) error {
+		return c.SendString("OK")
+	})
+	httpApp.Get("/health/ready", func(c *fiber.Ctx) error {
+		return c.SendString("OK")
+	})
+
+	// Initialize HTTP handler and register routes
+	tenantHandler := http.NewTenantHandler(tenantService, logger)
+	tenantHandler.RegisterRoutes(httpApp)
+
+	// Start HTTP server
+	go func() {
+		port := cfg.Server.Port
+		if port == 0 {
+			port = 8081
+		}
+		addr := ":" + strconv.Itoa(port)
+		if err := httpApp.Listen(addr); err != nil {
+			logger.Fatal("Failed to start HTTP server", zap.Error(err))
+		}
+	}()
+
 	// Wait for interrupt signal
 	quit := make(chan os.Signal, 1)
 	signal.Notify(quit, syscall.SIGINT, syscall.SIGTERM)
 	<-quit
 
 	logger.Info("Shutting down server...")
+
+	// Graceful stop HTTP server
+	httpCtx, httpCancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer httpCancel()
+	if err := httpApp.ShutdownWithContext(httpCtx); err != nil {
+		logger.Error("HTTP server shutdown error", zap.Error(err))
+	}
 
 	// Graceful stop gRPC server with timeout
 	done := make(chan struct{})
