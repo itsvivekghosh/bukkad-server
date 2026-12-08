@@ -7,6 +7,7 @@ import (
 
 	"github.com/bhukkad/admin/internal/model"
 	"github.com/bhukkad/admin/internal/service"
+	"github.com/bhukkad/platform/auth"
 	"github.com/bhukkad/platform/auth/jwt"
 	"github.com/bhukkad/platform/observability/tracing"
 	"go.opentelemetry.io/otel/trace"
@@ -16,12 +17,12 @@ import (
 
 type AdminHandler struct {
 	service           *service.AdminService
-	authSvc            AuthServiceInterface
+	authSvc            auth.AuthService
 	metrics            interface{}
 	tracer             trace.Tracer
 }
 
-func NewAdminHandler(svc *service.AdminService, authSvc AuthServiceInterface, metrics interface{}, tracer trace.Tracer) *AdminHandler {
+func NewAdminHandler(svc *service.AdminService, authSvc auth.AuthService, metrics interface{}, tracer trace.Tracer) *AdminHandler {
 	handler := &AdminHandler{
 		service: svc,
 		authSvc: authSvc,
