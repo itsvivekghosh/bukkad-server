@@ -1,0 +1,351 @@
+_format_version: "3.0"
+_transform: true
+
+services:
+  # Auth Service
+  - name: auth-service
+    url: http://auth-service:8080
+    routes:
+      - name: auth-routes
+        paths:
+          - /api/v1/auth
+        strip_path: false
+    plugins:
+      - name: rate-limiting
+        config:
+          minute: 1000
+          policy: redis
+          redis_host: redis-cluster
+          redis_port: 6379
+      - name: correlation-id
+      - name: request-transformer
+        config:
+          add:
+            headers:
+              - "X-Service-Name:auth-service"
+      - name: prometheus
+
+  # Tenant Service (gRPC via Kong)
+  - name: tenant-service
+    url: grpc://tenant-service:9090
+    routes:
+      - name: tenant-grpc
+        paths:
+          - /tenant
+        strip_path: false
+    protocols:
+      - grpc
+    plugins:
+      - name: rate-limiting
+        config:
+          minute: 5000
+          policy: redis
+          redis_host: redis-cluster
+          redis_port: 6379
+
+  # Catalog Service
+  - name: catalog-service
+    url: http://catalog-service:8080
+    routes:
+      - name: catalog-routes
+        paths:
+          - /api/v1/catalog
+        strip_path: false
+    plugins:
+      - name: rate-limiting
+        config:
+          minute: 2000
+          policy: redis
+          redis_host: redis-cluster
+          redis_port: 6379
+      - name: correlation-id
+      - name: request-transformer
+        config:
+          add:
+            headers:
+              - "X-Service-Name:catalog-service"
+      - name: prometheus
+
+  # Commerce Service
+  - name: commerce-service
+    url: http://commerce-service:8103
+    routes:
+      - name: commerce-routes
+        paths:
+          - /api/v1
+        strip_path: false
+    plugins:
+      - name: rate-limiting
+        config:
+          minute: 5000
+          policy: redis
+          redis_host: redis-cluster
+          redis_port: 6379
+      - name: correlation-id
+      - name: request-transformer
+        config:
+          add:
+            headers:
+              - "X-Service-Name:commerce-service"
+      - name: prometheus
+
+  # Admin Service
+  - name: admin-service
+    url: http://admin-service:8102
+    routes:
+      - name: admin-routes
+        paths:
+          - /api/v1/admin
+        strip_path: false
+    plugins:
+      - name: rate-limiting
+        config:
+          minute: 1000
+          policy: redis
+          redis_host: redis-cluster
+          redis_port: 6379
+      - name: correlation-id
+      - name: request-transformer
+        config:
+          add:
+            headers:
+              - "X-Service-Name:admin-service"
+      - name: prometheus
+      - name: jwt
+        config:
+          key_claim_name: iss
+          claims_to_verify:
+            - exp
+            - iss
+
+  # Engagement Service
+  - name: engagement-service
+    url: http://engagement-service:8104
+    routes:
+      - name: engagement-routes
+        paths:
+          - /api/v1
+        strip_path: false
+    plugins:
+      - name: rate-limiting
+        config:
+          minute: 2000
+          policy: redis
+          redis_host: redis-cluster
+          redis_port: 6379
+      - name: correlation-id
+      - name: request-transformer
+        config:
+          add:
+            headers:
+              - "X-Service-Name:engagement-service"
+      - name: prometheus
+
+  # Identity Service
+  - name: identity-service
+    url: http://identity-service:8080
+    routes:
+      - name: identity-routes
+        paths:
+          - /api/v1
+        strip_path: false
+    plugins:
+      - name: rate-limiting
+        config:
+          minute: 2000
+          policy: redis
+          redis_host: redis-cluster
+          redis_port: 6379
+      - name: correlation-id
+      - name: request-transformer
+        config:
+          add:
+            headers:
+              - "X-Service-Name:identity-service"
+      - name: prometheus
+
+  # Notification Service
+  - name: notification-service
+    url: http://notification-service:8105
+    routes:
+      - name: notification-routes
+        paths:
+          - /api/v1/notifications
+        strip_path: false
+    plugins:
+      - name: rate-limiting
+        config:
+          minute: 1000
+          policy: redis
+          redis_host: redis-cluster
+          redis_port: 6379
+      - name: correlation-id
+      - name: prometheus
+
+consumers:
+  - username: admin-service
+    custom_id: admin-service
+  - username: commerce-service
+    custom_id: commerce-service
+  - username: engagement-service
+    custom_id: engagement-service
+
+plugins:
+  - name: prometheus
+  - name: correlation-id
+  - name: request-transformer
+  - name: rate-limiting
+  - name: jwt
+
+# Upstreams for load balancing
+upstreams:
+  - name: auth-service
+    targets:
+      - target: auth-service-1:8080
+        weight: 100
+      - target: auth-service-2:8080
+        weight: 100
+    healthchecks:
+      active:
+        type: http
+        http_path: /health/live
+        healthy:
+          interval: 10
+          successes: 2
+        passive:
+          healthy:
+            successes: 2
+      - target: auth-service-3:8080
+        weight: 100
+
+  - name: catalog-service
+    targets:
+      - target: catalog-service-1:8080
+        weight: 100
+      - target: catalog-service-2:8080
+        weight: 100
+    healthchecks:
+      active:
+        type: http
+        http_path: /health/live
+        healthy:
+          interval: 10
+          successes: 2
+
+  - name: commerce-service
+    targets:
+      - target: commerce-service-1:8103
+        weight: 100
+      - target: commerce-service-2:8103
+        weight: 100
+    healthchecks:
+      active:
+        type: http
+        http_path: /health/live
+        healthy:
+          interval: 10
+          successes: 2
+
+  - name: admin-service
+    targets:
+      - target: admin-service-1:8102
+        weight: 100
+      - target: admin-service-2:8102
+        weight: 100
+    healthchecks:
+      active:
+        type: http
+        http_path: /health/live
+        healthy:
+          interval: 10
+          successes: 2
+
+  - name: engagement-service
+    targets:
+      - target: engagement-service-1:8104
+        weight: 100
+      - target: engagement-service-2:8104
+        weight: 100
+    healthchecks:
+      active:
+        type: http
+        http_path: /health/live
+        healthy:
+          interval: 10
+          successes: 2
+
+  - name: identity-service
+    targets:
+      - target: identity-service-1:8080
+        weight: 100
+      - target: identity-service-2:8080
+        weight: 100
+    healthchecks:
+      active:
+        type: http
+        http_path: /health/live
+        healthy:
+          interval: 10
+          successes: 2
+
+  - name: engagement-service
+    targets:
+      - target: engagement-service-1:8104
+        weight: 100
+      - target: engagement-service-2:8104
+        weight: 100
+    healthchecks:
+      active:
+        type: http
+        http_path: /health/live
+        healthy:
+          interval: 10
+          successes: 2
+
+  - name: identity-service
+    targets:
+      - target: identity-service-1:8080
+        weight: 100
+      - target: identity-service-2:8080
+        weight: 100
+    healthchecks:
+      active:
+        type: http
+        http_path: /health/live
+        healthy:
+          interval: 10
+          successes: 2
+
+  - name: notification-service
+    targets:
+      - target: notification-service-1:8105
+        weight: 100
+      - target: notification-service-2:8105
+        weight: 100
+    healthchecks:
+      active:
+        type: http
+        http_path: /health/live
+        healthy:
+          interval: 10
+          successes: 2
+
+  - name: tenant-service
+    targets:
+      - target: tenant-service-1:9090
+        weight: 100
+      - target: tenant-service-2:9090
+        weight: 100
+    healthchecks:
+      active:
+        type: grpc
+        healthy:
+          interval: 10
+          successes: 2
+
+certificates:
+  - cert: /etc/kong/certs/kong.crt
+    key: /etc/kong/certs/kong.key
+    snis:
+      - api.bhukkad.com
+      - "*.bhukkad.com"

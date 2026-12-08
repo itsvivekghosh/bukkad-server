@@ -1,0 +1,188 @@
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: postgres-primary-pdb
+  namespace: bhukkad-platform
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app: postgres
+      role: primary
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: postgres-replica-pdb
+  namespace: bhukkad-platform
+spec:
+  minAvailable: 2
+  selector:
+    matchLabels:
+      app: postgres
+      role: replica
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: pgbouncer-pdb
+  namespace: bhukkad-platform
+spec:
+  minAvailable: 2
+  selector:
+    matchLabels:
+      app: pgbouncer
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: redis-cluster-pdb
+  namespace: bhukkad-platform
+spec:
+  minAvailable: 4
+  selector:
+    matchLabels:
+      app: redis-cluster
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: kafka-pdb
+  namespace: bhukkad-platform
+spec:
+  minAvailable: 4
+  selector:
+    matchLabels:
+      app: kafka
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: auth-service-pdb
+  namespace: bhukkad-platform
+spec:
+  minAvailable: 4
+  selector:
+    matchLabels:
+      app: auth-service
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: catalog-service-pdb
+  namespace: bhukkad-platform
+spec:
+  minAvailable: 4
+  selector:
+    matchLabels:
+      app: catalog-service
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: commerce-service-pdb
+  namespace: bhukkad-platform
+spec:
+  minAvailable: 6
+  selector:
+    matchLabels:
+      app: commerce-service
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: identity-service-pdb
+  namespace: bhukkad-platform
+spec:
+  minAvailable: 4
+  selector:
+    matchLabels:
+      app: identity-service
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: engagement-service-pdb
+  namespace: bhukkad-platform
+spec:
+  minAvailable: 4
+  selector:
+    matchLabels:
+      app: engagement-service
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: notification-service-pdb
+  namespace: bhukkad-platform
+spec:
+  minAvailable: 2
+  selector:
+    matchLabels:
+      app: notification-service
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: tenant-service-pdb
+  namespace: bhukkad-platform
+spec:
+  minAvailable: 2
+  selector:
+    matchLabels:
+      app: tenant-service
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: gateway-pdb
+  namespace: bhukkad-platform
+spec:
+  minAvailable: 2
+  selector:
+    matchLabels:
+      app: gateway
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: admin-service-pdb
+  namespace: bhukkad-platform
+spec:
+  minAvailable: 2
+  selector:
+    matchLabels:
+      app: admin-service
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: pgbouncer-pdb
+  namespace: bhukkad-platform
+spec:
+  minAvailable: 2
+  selector:
+    matchLabels:
+      app: pgbouncer
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: kafka-pdb
+  namespace: bhukkad-platform
+spec:
+  minAvailable: 4
+  selector:
+    matchLabels:
+      app: kafka
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: identity-service-pdb
+  namespace: bhukkad-platform
+spec:
+  minAvailable: 4
+  selector:
+    matchLabels:
+      app: identity-service
