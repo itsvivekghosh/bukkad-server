@@ -10,14 +10,6 @@ import (
 	"github.com/hashicorp/vault/api"
 )
 
-type VaultConfig struct {
-	Address  string
-	RoleID   string
-	SecretID string
-	MountPath string
-	AuthPath string
-}
-
 type Client struct {
 	client      *api.Client
 	mountPath   string
