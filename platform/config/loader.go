@@ -77,6 +77,8 @@ type JWTConfig struct {
 	Audience    string        `mapstructure:"audience"`
 	AccessTTL   time.Duration `mapstructure:"access_ttl"`
 	RefreshTTL  time.Duration `mapstructure:"refresh_ttl"`
+	PrivateKey  string        `mapstructure:"private_key"`
+	KeyID       string        `mapstructure:"key_id"`
 }
 
 type VaultConfig struct {
@@ -399,6 +401,11 @@ func GetEnv(key, fallback string) string {
 		return value
 	}
 	return fallback
+}
+
+func GetDatabaseDSN(cfg DatabaseConfig) string {
+	return fmt.Sprintf("postgres://%s:%s@%s:%d/%s?sslmode=%s",
+		cfg.User, cfg.Password, cfg.Host, cfg.Port, cfg.Database, cfg.SSLMode)
 }
 
 // LoadInto loads configuration into an existing struct
