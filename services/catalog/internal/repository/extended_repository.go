@@ -20,6 +20,16 @@ func (r *ExtendedRepository) CreatePricingRule(ctx context.Context, p *model.Dyn
 	return err
 }
 
+func (r *ExtendedRepository) GetPricingRule(ctx context.Context, id uuid.UUID) (*model.DynamicPricingRule, error) {
+	q := `SELECT id, restaurant_id, name, multiplier, is_active, created_at, updated_at FROM dynamic_pricing_rules WHERE id=$1`
+	var p model.DynamicPricingRule
+	err := r.db.GetPool().QueryRow(ctx, q, id).Scan(&p.ID, &p.RestaurantID, &p.Name, &p.Multiplier, &p.IsActive, &p.CreatedAt, &p.UpdatedAt)
+	if err != nil {
+		return nil, err
+	}
+	return &p, nil
+}
+
 func (r *ExtendedRepository) ListPricingRules(ctx context.Context, restaurantID uuid.UUID) ([]*model.DynamicPricingRule, error) {
 	q := `SELECT id, restaurant_id, name, multiplier, is_active, created_at, updated_at FROM dynamic_pricing_rules WHERE restaurant_id=$1 AND is_active=true`
 	rows, err := r.db.GetPool().Query(ctx, q, restaurantID)
@@ -32,6 +42,12 @@ func (r *ExtendedRepository) ListPricingRules(ctx context.Context, restaurantID 
 		out = append(out, &p)
 	}
 	return out, rows.Err()
+}
+
+func (r *ExtendedRepository) UpdatePricingRule(ctx context.Context, p *model.DynamicPricingRule) error {
+	p.UpdatedAt = time.Now()
+	_, err := r.db.GetPool().Exec(ctx, `UPDATE dynamic_pricing_rules SET name=$2, multiplier=$3, is_active=$4, updated_at=$5 WHERE id=$1`, p.ID, p.Name, p.Multiplier, p.IsActive, p.UpdatedAt)
+	return err
 }
 
 func (r *ExtendedRepository) DeletePricingRule(ctx context.Context, id uuid.UUID) error {
@@ -59,10 +75,35 @@ func (r *ExtendedRepository) ListInventoryAlerts(ctx context.Context, menuItemID
 	return out, rows.Err()
 }
 
+func (r *ExtendedRepository) AcknowledgeInventoryAlert(ctx context.Context, id uuid.UUID) error {
+	_, err := r.db.GetPool().Exec(ctx, `UPDATE inventory_alerts SET acknowledged=true WHERE id=$1`, id)
+	return err
+}
+
 func (r *ExtendedRepository) CreateTenant(ctx context.Context, t *model.Tenant) error {
 	q := `INSERT INTO tenants (id, name, slug, is_active, created_at, updated_at) VALUES ($1,$2,$3,$4,$5,$6)`
 	_, err := r.db.GetPool().Exec(ctx, q, t.ID, t.Name, t.Slug, t.IsActive, t.CreatedAt, t.UpdatedAt)
 	return err
+}
+
+func (r *ExtendedRepository) GetTenantByID(ctx context.Context, id uuid.UUID) (*model.Tenant, error) {
+	q := `SELECT id, name, slug, is_active, created_at, updated_at FROM tenants WHERE id=$1`
+	var t model.Tenant
+	err := r.db.GetPool().QueryRow(ctx, q, id).Scan(&t.ID, &t.Name, &t.Slug, &t.IsActive, &t.CreatedAt, &t.UpdatedAt)
+	if err != nil {
+		return nil, err
+	}
+	return &t, nil
+}
+
+func (r *ExtendedRepository) GetTenantBySlug(ctx context.Context, slug string) (*model.Tenant, error) {
+	q := `SELECT id, name, slug, is_active, created_at, updated_at FROM tenants WHERE slug=$1`
+	var t model.Tenant
+	err := r.db.GetPool().QueryRow(ctx, q, slug).Scan(&t.ID, &t.Name, &t.Slug, &t.IsActive, &t.CreatedAt, &t.UpdatedAt)
+	if err != nil {
+		return nil, err
+	}
+	return &t, nil
 }
 
 func (r *ExtendedRepository) ListTenants(ctx context.Context) ([]*model.Tenant, error) {
