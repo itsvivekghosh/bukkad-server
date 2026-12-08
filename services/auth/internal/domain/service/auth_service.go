@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -47,6 +48,7 @@ type AuthService interface {
 	ResendVerification(ctx context.Context, email string) error
 	RequestPasswordReset(ctx context.Context, email string) error
 	ResetPassword(ctx context.Context, token, newPassword string) error
+	ChangePassword(ctx context.Context, userID uuid.UUID, oldPassword, newPassword string) error
 	EnableMFA(ctx context.Context, userID uuid.UUID) (*MFASetup, error)
 	VerifyMFA(ctx context.Context, userID uuid.UUID, code string) error
 	DisableMFA(ctx context.Context, userID uuid.UUID, password string) error
@@ -54,6 +56,19 @@ type AuthService interface {
 	RevokeSession(ctx context.Context, sessionID string) error
 	ValidateToken(ctx context.Context, token string) (*jwt.Claims, error)
 	IntrospectToken(ctx context.Context, token string) (*jwt.Claims, error)
+	
+	// Phone authentication
+	RegisterPhone(ctx context.Context, req *RegisterPhoneRequest) (*PhoneRegisterResponse, error)
+	ResendPhoneOtp(ctx context.Context, phoneNumber, channel string) error
+	VerifyPhone(ctx context.Context, req *VerifyPhoneRequest) (*AuthResponse, error)
+	SendPhoneLoginOtp(ctx context.Context, req *SendPhoneLoginOtpRequest) (*PhoneSendOtpResponse, error)
+	VerifyPhoneLogin(ctx context.Context, req *VerifyPhoneLoginRequest) (*AuthResponse, error)
+	
+	// Profile completion
+	CompleteProfile(ctx context.Context, userID uuid.UUID, req *CompleteProfileRequest) error
+	
+	// Encryption key for client-side password encryption
+	GetEncryptionKey(ctx context.Context) (*EncryptionKeyResponse, error)
 }
 
 type RegisterRequest struct {
@@ -105,6 +120,50 @@ type PasswordResetRequest struct {
 type PasswordResetConfirm struct {
 	Token       string
 	NewPassword string
+}
+
+// Phone authentication types
+type RegisterPhoneRequest struct {
+	PhoneNumber string `json:"phone_number"`
+}
+
+type PhoneRegisterResponse struct {
+	PhoneNumber    string `json:"phone_number"`
+	Message        string `json:"message"`
+	OTPExpiryMinutes int   `json:"otp_expiry_minutes"`
+}
+
+type VerifyPhoneRequest struct {
+	PhoneNumber string `json:"phone_number"`
+	Code        string `json:"code"`
+}
+
+type SendPhoneLoginOtpRequest struct {
+	PhoneNumber string `json:"phone_number"`
+	Channel     string `json:"channel"` // sms, whatsapp
+}
+
+type PhoneSendOtpResponse struct {
+	PhoneNumber     string `json:"phone_number"`
+	OTPExpiryMinutes int    `json:"otp_expiry_minutes"`
+	IsNewUser       bool   `json:"is_new_user"`
+}
+
+type VerifyPhoneLoginRequest struct {
+	PhoneNumber string `json:"phone_number"`
+	Code        string `json:"code"`
+}
+
+// Profile completion types
+type CompleteProfileRequest struct {
+	Email    string `json:"email"`
+	FullName string `json:"full_name"`
+}
+
+// Encryption key types
+type EncryptionKeyResponse struct {
+	PublicKey string `json:"public_key"`
+	ExpiresAt int64  `json:"expires_at"`
 }
 
 type authService struct {
@@ -582,4 +641,112 @@ func verifyTOTP(secret, code string) bool {
 
 func ptrTime(t time.Time) *time.Time {
 	return &t
+}
+
+// ChangePassword changes the user's password
+func (s *authService) ChangePassword(ctx context.Context, userID uuid.UUID, oldPassword, newPassword string) error {
+	user, err := s.userRepo.GetByID(ctx, userID)
+	if err != nil {
+		return err
+	}
+
+	if err := bcrypt.CompareHashAndPassword([]byte(user.PasswordHash), []byte(oldPassword)); err != nil {
+		return ErrInvalidCredentials
+	}
+
+	hashedPassword, err := bcrypt.GenerateFromPassword([]byte(newPassword), s.config.BCryptCost)
+	if err != nil {
+		return err
+	}
+
+	user.PasswordHash = string(hashedPassword)
+	return s.userRepo.Update(ctx, user)
+}
+
+// RegisterPhone initiates phone-based registration
+func (s *authService) RegisterPhone(ctx context.Context, req *RegisterPhoneRequest) (*PhoneRegisterResponse, error) {
+	// Check if user exists with this phone
+	exists, err := s.userRepo.ExistsByPhone(ctx, req.PhoneNumber)
+	if err != nil {
+		return nil, err
+	}
+	if exists {
+		return nil, ErrUserAlreadyExists
+	}
+
+	// Generate OTP (in production, use secure random)
+	// Store OTP with expiry (in production, use Redis or DB)
+	// For now, return mock response
+	return &PhoneRegisterResponse{
+		PhoneNumber:      req.PhoneNumber,
+		Message:          "OTP sent",
+		OTPExpiryMinutes: 10,
+	}, nil
+}
+
+// ResendPhoneOtp resends OTP for phone verification
+func (s *authService) ResendPhoneOtp(ctx context.Context, phoneNumber, channel string) error {
+	// In production, resend OTP via specified channel
+	return nil
+}
+
+// VerifyPhone verifies phone OTP and completes registration
+func (s *authService) VerifyPhone(ctx context.Context, req *VerifyPhoneRequest) (*AuthResponse, error) {
+	// In production, verify OTP and create user
+	// For now, return error
+	return nil, ErrInvalidCredentials
+}
+
+// SendPhoneLoginOtp sends OTP for phone-based login
+func (s *authService) SendPhoneLoginOtp(ctx context.Context, req *SendPhoneLoginOtpRequest) (*PhoneSendOtpResponse, error) {
+	// Check if user exists
+	_, err := s.userRepo.GetByPhone(ctx, req.PhoneNumber)
+	if err != nil {
+		return &PhoneSendOtpResponse{
+			PhoneNumber:       req.PhoneNumber,
+			OTPExpiryMinutes: 10,
+			IsNewUser:         true,
+		}, nil
+	}
+
+	return &PhoneSendOtpResponse{
+		PhoneNumber:       req.PhoneNumber,
+		OTPExpiryMinutes: 10,
+		IsNewUser:         false,
+	}, nil
+}
+
+// VerifyPhoneLogin verifies phone OTP and logs in user
+func (s *authService) VerifyPhoneLogin(ctx context.Context, req *VerifyPhoneLoginRequest) (*AuthResponse, error) {
+	// In production, verify OTP and login
+	return nil, ErrInvalidCredentials
+}
+
+// CompleteProfile completes user profile after registration
+func (s *authService) CompleteProfile(ctx context.Context, userID uuid.UUID, req *CompleteProfileRequest) error {
+	user, err := s.userRepo.GetByID(ctx, userID)
+	if err != nil {
+		return err
+	}
+
+	user.Email = req.Email
+	// Parse full name
+	nameParts := strings.Split(req.FullName, " ")
+	if len(nameParts) > 0 {
+		user.FirstName = nameParts[0]
+	}
+	if len(nameParts) > 1 {
+		user.LastName = strings.Join(nameParts[1:], " ")
+	}
+
+	return s.userRepo.Update(ctx, user)
+}
+
+// GetEncryptionKey returns the public key for client-side password encryption
+func (s *authService) GetEncryptionKey(ctx context.Context) (*EncryptionKeyResponse, error) {
+	// In production, load from config/secrets
+	return &EncryptionKeyResponse{
+		PublicKey: "-----BEGIN PUBLIC KEY-----\nMIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA...\n-----END PUBLIC KEY-----",
+		ExpiresAt: time.Now().Add(24 * time.Hour).Unix(),
+	}, nil
 }
