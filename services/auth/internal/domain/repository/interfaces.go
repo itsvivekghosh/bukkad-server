@@ -18,6 +18,7 @@ type UserRepository interface {
 	Delete(ctx context.Context, id uuid.UUID) error
 	FindByTenant(ctx context.Context, tenantID uuid.UUID, limit, offset int) ([]*entity.User, error)
 	ExistsByEmail(ctx context.Context, email string, excludeID *uuid.UUID) (bool, error)
+	ExistsByPhone(ctx context.Context, phone string) (bool, error)
 	UpdateLastLogin(ctx context.Context, userID uuid.UUID) error
 	FindWithRoles(ctx context.Context, id uuid.UUID) (*entity.User, error)
 	AssignRole(ctx context.Context, userID uuid.UUID, role string) error
