@@ -6,7 +6,6 @@ import (
 
 	"github.com/bhukkad/admin/internal/model"
 	"github.com/bhukkad/admin/internal/service"
-	"github.com/bhukkad/platform/auth"
 	"github.com/bhukkad/platform/auth/jwt"
 	"github.com/bhukkad/platform/observability/tracing"
 	"go.opentelemetry.io/otel/trace"
@@ -17,12 +16,12 @@ import (
 // SupportHandler exposes dispute resolution and support ticket endpoints.
 type SupportHandler struct {
 	svc     *service.SupportService
-	authSvc *auth.AuthService
+	authSvc AuthServiceInterface
 	metrics interface{}
 	tracer  trace.Tracer
 }
 
-func NewSupportHandler(svc *service.SupportService, authSvc *auth.AuthService, metrics interface{}, tracer trace.Tracer) *SupportHandler {
+func NewSupportHandler(svc *service.SupportService, authSvc AuthServiceInterface, metrics interface{}, tracer trace.Tracer) *SupportHandler {
 	return &SupportHandler{
 		svc:     svc,
 		authSvc: authSvc,
