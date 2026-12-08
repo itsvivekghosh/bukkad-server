@@ -17,7 +17,7 @@ import (
 
 // TestExperimentHandler tests the ExperimentHandler methods directly
 func TestExperimentHandler_CreateExperiment(t *testing.T) {
-	var authSvc *auth.AuthService = nil
+	var authSvc auth.AuthService = nil
 	tracer := trace.NewNoopTracerProvider().Tracer("test")
 	
 	app := fiber.New()
@@ -40,7 +40,7 @@ func TestExperimentHandler_CreateExperiment(t *testing.T) {
 }
 
 func TestExperimentHandler_CreateExperiment_ValidJSON(t *testing.T) {
-	var authSvc *auth.AuthService = nil
+	var authSvc auth.AuthService = nil
 	tracer := trace.NewNoopTracerProvider().Tracer("test")
 	
 	app := fiber.New()
@@ -76,7 +76,7 @@ func TestExperimentHandler_CreateExperiment_ValidJSON(t *testing.T) {
 }
 
 func TestExperimentHandler_ListExperiments_QueryParams(t *testing.T) {
-	var authSvc *auth.AuthService = nil
+	var authSvc auth.AuthService = nil
 	tracer := trace.NewNoopTracerProvider().Tracer("test")
 	
 	app := fiber.New()
@@ -98,7 +98,7 @@ func TestExperimentHandler_ListExperiments_QueryParams(t *testing.T) {
 }
 
 func TestExperimentHandler_GetExperimentByID(t *testing.T) {
-	var authSvc *auth.AuthService = nil
+	var authSvc auth.AuthService = nil
 	tracer := trace.NewNoopTracerProvider().Tracer("test")
 	
 	app := fiber.New()
@@ -126,7 +126,7 @@ func TestExperimentHandler_GetExperimentByID(t *testing.T) {
 }
 
 func TestExperimentHandler_UpdateExperiment(t *testing.T) {
-	var authSvc *auth.AuthService = nil
+	var authSvc auth.AuthService = nil
 	tracer := trace.NewNoopTracerProvider().Tracer("test")
 	
 	app := fiber.New()
@@ -167,7 +167,7 @@ func TestExperimentHandler_UpdateExperiment(t *testing.T) {
 }
 
 func TestExperimentHandler_DeleteExperiment(t *testing.T) {
-	var authSvc *auth.AuthService = nil
+	var authSvc auth.AuthService = nil
 	tracer := trace.NewNoopTracerProvider().Tracer("test")
 	
 	app := fiber.New()
@@ -195,7 +195,7 @@ func TestExperimentHandler_DeleteExperiment(t *testing.T) {
 }
 
 func TestExperimentHandler_ListExposures(t *testing.T) {
-	var authSvc *auth.AuthService = nil
+	var authSvc auth.AuthService = nil
 	tracer := trace.NewNoopTracerProvider().Tracer("test")
 	
 	app := fiber.New()
@@ -220,7 +220,7 @@ func strPtr(s string) *string {
 
 // TestExperimentHandler_MissingRequiredFields tests validation
 func TestExperimentHandler_CreateExperiment_MissingRequiredFields(t *testing.T) {
-	var authSvc *auth.AuthService = nil
+	var authSvc auth.AuthService = nil
 	tracer := trace.NewNoopTracerProvider().Tracer("test")
 	
 	app := fiber.New()
@@ -251,7 +251,7 @@ func TestExperimentHandler_CreateExperiment_MissingRequiredFields(t *testing.T) 
 
 // TestExperimentHandler_EdgeCases tests edge cases
 func TestExperimentHandler_EdgeCases(t *testing.T) {
-	var authSvc *auth.AuthService = nil
+	var authSvc auth.AuthService = nil
 	tracer := trace.NewNoopTracerProvider().Tracer("test")
 	
 	app := fiber.New()

@@ -15,12 +15,12 @@ import (
 
 type GDPRHandler struct {
 	service  *service.AdminService
-	authSvc  *auth.AuthService
+	authSvc  auth.AuthService
 	metrics  interface{}
 	tracer   trace.Tracer
 }
 
-func NewGDPRHandler(svc *service.AdminService, authSvc *auth.AuthService, metrics interface{}, tracer trace.Tracer) *GDPRHandler {
+func NewGDPRHandler(svc *service.AdminService, authSvc auth.AuthService, metrics interface{}, tracer trace.Tracer) *GDPRHandler {
 	return &GDPRHandler{
 		service: svc,
 		authSvc: authSvc,

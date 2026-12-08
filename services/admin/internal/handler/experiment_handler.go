@@ -15,12 +15,12 @@ import (
 
 type ExperimentHandler struct {
 	service  *service.AdminService
-	authSvc  *auth.AuthService
+	authSvc  auth.AuthService
 	metrics  interface{}
 	tracer   trace.Tracer
 }
 
-func NewExperimentHandler(svc *service.AdminService, authSvc *auth.AuthService, metrics interface{}, tracer trace.Tracer) *ExperimentHandler {
+func NewExperimentHandler(svc *service.AdminService, authSvc auth.AuthService, metrics interface{}, tracer trace.Tracer) *ExperimentHandler {
 	return &ExperimentHandler{service: svc, authSvc: authSvc, metrics: metrics, tracer: tracer}
 }
 
