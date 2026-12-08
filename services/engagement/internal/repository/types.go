@@ -145,3 +145,74 @@ type SurveyResponse struct {
 	Answers   JSONB
 	CreatedAt time.Time
 }
+
+type OrderFromPost struct {
+	ID          string
+	PostID      string
+	UserID      string
+	OrderID     string
+	IdempotencyKey string
+	Status      string
+	CreatedAt   time.Time
+	UpdatedAt   time.Time
+}
+
+type LoyaltyReconciliation struct {
+	ID            string
+	UserID        string
+	ExpectedPoints int
+	ActualPoints   int
+	Difference     int
+	Status         string
+	CreatedAt      time.Time
+	ResolvedAt     *time.Time
+}
+
+type ReferralTracking struct {
+	ID              string
+	ReferrerUserID  string
+	ReferredUserID  string
+	ReferralCode    string
+	Status          string
+	BonusAwarded    int
+	CreatedAt       time.Time
+	CompletedAt     *time.Time
+}
+
+type TrendingDish struct {
+	ID              string
+	RestaurantID    string
+	MenuItemID      string
+	DishName        string
+	Score           float64
+	OrderCount      int
+	ViewCount       int
+	PeriodStart     time.Time
+	PeriodEnd       time.Time
+	CreatedAt       time.Time
+	UpdatedAt       time.Time
+}
+
+type Attachment struct {
+	ID            string
+	EntityType    string
+	EntityID      string
+	URL           string
+	FileName      string
+	FileSize      int64
+	MimeType      string
+	UploadedBy    string
+	CreatedAt     time.Time
+}
+
+type SupportTicket struct {
+	ID          int64
+	UserID      *int64
+	Subject     string
+	Status      string
+	Priority    string
+	AssignedTo  *string
+	CreatedAt   time.Time
+	UpdatedAt   time.Time
+	ClosedAt    *time.Time
+}
