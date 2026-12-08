@@ -75,7 +75,7 @@ func main() {
 	templateRepo := repository.NewTemplateRepository(db)
 
 	// Initialize notification service
-	notificationSvc := service.NewNotificationService(notificationRepo, templateRepo)
+	notificationSvc := service.NewNotificationService(notificationRepo, templateRepo, db)
 
 	// Register notification channels (configured via environment variables)
 	// Email channel
