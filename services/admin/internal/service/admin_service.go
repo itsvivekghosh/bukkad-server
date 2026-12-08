@@ -26,6 +26,7 @@ type AdminService struct {
 	experimentRepo        *repository.ExperimentRepository
 	tenantMeteringRepo    *repository.TenantMeteringRepository
 	migrationCallbackRepo *repository.MigrationCallbackRepository
+	promotionRepo         *repository.PromotionRepository
 	kafkaProducer         *kafka.Producer
 	logger                *zap.Logger
 	configCache           map[string]*model.SystemConfig
@@ -44,6 +45,7 @@ func NewAdminService(
 	experimentRepo *repository.ExperimentRepository,
 	tenantMeteringRepo *repository.TenantMeteringRepository,
 	migrationCallbackRepo *repository.MigrationCallbackRepository,
+	promotionRepo *repository.PromotionRepository,
 	kafkaProducer *kafka.Producer,
 	logger *zap.Logger,
 ) *AdminService {
@@ -59,6 +61,7 @@ func NewAdminService(
 		experimentRepo:        experimentRepo,
 		tenantMeteringRepo:    tenantMeteringRepo,
 		migrationCallbackRepo: migrationCallbackRepo,
+		promotionRepo:         promotionRepo,
 		kafkaProducer:         kafkaProducer,
 		logger:                logger,
 		configCache:           make(map[string]*model.SystemConfig),
@@ -581,37 +584,38 @@ func (s *AdminService) UpdateSupportTicket(ctx context.Context, ticketID uuid.UU
 // ==================== PROMOTION SERVICE METHODS ====================
 
 // ListPromotions returns all promotions
-func (s *AdminService) ListPromotions(ctx context.Context) ([]*model.Promotion, error) {
-	return []*model.Promotion{}, nil
+func (s *AdminService) ListPromotions(ctx context.Context, page, pageSize int, status string) ([]*model.Promotion, int64, error) {
+	return s.promotionRepo.ListPromotions(ctx, page, pageSize, status)
 }
 
 // CreatePromotion creates a promotion
-func (s *AdminService) CreatePromotion(ctx context.Context, req *model.PromotionRequest) (*model.Promotion, error) {
-	return &model.Promotion{ID: uuid.New(), Name: req.Name, Type: req.Type, Value: req.Value, Status: "active", CreatedAt: time.Now(), UpdatedAt: time.Now()}, nil
+func (s *AdminService) CreatePromotion(ctx context.Context, p *model.Promotion) error {
+	return s.promotionRepo.CreatePromotion(ctx, p)
 }
 
 // GetPromotion returns a promotion by ID
 func (s *AdminService) GetPromotion(ctx context.Context, id uuid.UUID) (*model.Promotion, error) {
-	return &model.Promotion{ID: id}, nil
+	return s.promotionRepo.GetPromotionByID(ctx, id)
 }
 
 // UpdatePromotion updates a promotion
-func (s *AdminService) UpdatePromotion(ctx context.Context, id uuid.UUID, req *model.PromotionRequest) error {
-	return nil
+func (s *AdminService) UpdatePromotion(ctx context.Context, p *model.Promotion) error {
+	return s.promotionRepo.UpdatePromotion(ctx, p)
 }
 
 // DeletePromotion deletes a promotion
 func (s *AdminService) DeletePromotion(ctx context.Context, id uuid.UUID) error {
-	return nil
+	return s.promotionRepo.DeletePromotion(ctx, id)
 }
 
 // SetPromotionStatus sets a promotion's status
 func (s *AdminService) SetPromotionStatus(ctx context.Context, id uuid.UUID, status string) error {
-	return nil
+	return s.promotionRepo.SetPromotionStatus(ctx, id, status)
 }
 
 // GetPromotionAnalytics returns analytics for a promotion
 func (s *AdminService) GetPromotionAnalytics(ctx context.Context, id uuid.UUID) (map[string]interface{}, error) {
+	// Basic analytics - can be extended
 	return map[string]interface{}{"redemptions": 0, "revenue": 0, "conversion": 0}, nil
 }
 

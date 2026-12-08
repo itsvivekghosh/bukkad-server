@@ -5,6 +5,7 @@ import (
 
 	"github.com/bhukkad/admin/internal/model"
 	"github.com/bhukkad/admin/internal/service"
+	"github.com/bhukkad/platform/auth"
 	"github.com/bhukkad/platform/auth/jwt"
 	"github.com/bhukkad/platform/observability/tracing"
 	"go.opentelemetry.io/otel/trace"
@@ -14,12 +15,12 @@ import (
 
 type CustomerComplianceHandler struct {
 	service *service.AdminService
-	authSvc AuthServiceInterface
+	authSvc auth.AuthService
 	metrics interface{}
 	tracer  trace.Tracer
 }
 
-func NewCustomerComplianceHandler(svc *service.AdminService, authSvc AuthServiceInterface, metrics interface{}, tracer trace.Tracer) *CustomerComplianceHandler {
+func NewCustomerComplianceHandler(svc *service.AdminService, authSvc auth.AuthService, metrics interface{}, tracer trace.Tracer) *CustomerComplianceHandler {
 	return &CustomerComplianceHandler{service: svc, authSvc: authSvc, metrics: metrics, tracer: tracer}
 }
 
