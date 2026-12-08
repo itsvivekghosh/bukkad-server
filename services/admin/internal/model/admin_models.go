@@ -192,6 +192,14 @@ type FeatureFlagRules struct {
 	EmailDomains []string `json:"email_domains,omitempty"`
 }
 
+// FeatureFlagRolloutStatus represents the rollout status of a feature flag
+type FeatureFlagRolloutStatus struct {
+	Key            string         `json:"key"`
+	Enabled        bool           `json:"enabled"`
+	RolloutPct     int            `json:"rollout_pct"`
+	ExposureCounts map[string]int64 `json:"exposure_counts"`
+}
+
 // DisputeRequest is the payload to file a new dispute.
 type DisputeRequest struct {
 	Type             string `json:"type" binding:"required"`
@@ -813,6 +821,8 @@ type ExportRequest struct {
 	DateTo      *time.Time `json:"date_to,omitempty"`
 	Format      string     `json:"format,omitempty"` // csv, json
 	Email       string     `json:"email,omitempty"`  // send to email when complete
+	Page        int        `json:"page,omitempty"`
+	PageSize    int        `json:"page_size,omitempty"`
 }
 
 // FraudReviewActionRequest represents a request to review a fraud event
@@ -938,9 +948,20 @@ type ChurnUser struct {
 	UserID      uuid.UUID  `json:"user_id"`
 	Email       string     `json:"email"`
 	RiskScore   float64    `json:"risk_score"`
+	RiskLevel   string     `json:"risk_level"`
 	LastOrderAt *time.Time `json:"last_order_at,omitempty"`
 	TotalOrders int64      `json:"total_orders"`
 	TotalSpent  float64    `json:"total_spent"`
+}
+
+// ChurnSummary represents a summary of churn metrics
+type ChurnSummary struct {
+	CriticalCount int64   `json:"critical_count"`
+	HighCount     int64   `json:"high_count"`
+	MediumCount   int64   `json:"medium_count"`
+	LowCount      int64   `json:"low_count"`
+	AvgScore      float64 `json:"avg_score"`
+	TotalUsers    int64   `json:"total_users"`
 }
 
 // ExperimentExposuresResponse represents experiment exposures response
@@ -952,11 +973,40 @@ type ExperimentExposuresResponse struct {
 
 // FraudScore represents a fraud score
 type FraudScore struct {
-	UserID      uuid.UUID `json:"user_id"`
-	Score       float64   `json:"score"`
-	RiskLevel   string    `json:"risk_level"`
-	Factors     []string  `json:"factors"`
+	UserID       uuid.UUID `json:"user_id"`
+	Score        float64   `json:"score"`
+	RiskLevel    string    `json:"risk_level"`
+	Factors      []string  `json:"factors"`
 	CalculatedAt time.Time `json:"calculated_at"`
+}
+
+// FraudTrends represents fraud trends over time
+type FraudTrends struct {
+	Points []FraudTrendPoint `json:"points"`
+}
+
+type FraudTrendPoint struct {
+	Date         string  `json:"date"`
+	TotalEvents  int64   `json:"total_events"`
+	Pending      int64   `json:"pending"`
+	Resolved     int64   `json:"resolved"`
+	Rejected     int64   `json:"rejected"`
+	TotalAmount  float64 `json:"total_amount"`
+}
+
+// CustomerFraudSummary represents fraud summary per customer
+type CustomerFraudSummary struct {
+	CustomerID   uuid.UUID  `json:"customer_id"`
+	TotalEvents  int64      `json:"total_events"`
+	Pending      int64      `json:"pending"`
+	Resolved     int64      `json:"resolved"`
+	TotalAmount  float64    `json:"total_amount"`
+	LastEvent    time.Time  `json:"last_event"`
+}
+
+// FraudHeatmap represents fraud heatmap by hour and day
+type FraudHeatmap struct {
+	Data map[string]map[int]int64 `json:"data"`
 }
 
 // ComplianceAuditLog represents a compliance audit log
@@ -982,6 +1032,14 @@ type UserConsent struct {
 	LegalBasis   string     `json:"legal_basis,omitempty" db:"legal_basis"`
 	CreatedAt    time.Time  `json:"created_at" db:"created_at"`
 	UpdatedAt    time.Time  `json:"updated_at" db:"updated_at"`
+}
+
+// RetentionStats represents data retention statistics
+type RetentionStats struct {
+	EntityType    string    `json:"entity_type"`
+	TotalRecords  int64     `json:"total_records"`
+	OldestRecord  time.Time `json:"oldest_record"`
+	NewestRecord  time.Time `json:"newest_record"`
 }
 
 // ==================== PROMOTION MODELS ====================

@@ -5,6 +5,7 @@ import (
 
 	"github.com/bhukkad/admin/internal/model"
 	"github.com/bhukkad/admin/internal/service"
+	"github.com/bhukkad/platform/auth"
 	"github.com/bhukkad/platform/observability/tracing"
 	"go.opentelemetry.io/otel/trace"
 	"github.com/gofiber/fiber/v2"
@@ -13,12 +14,12 @@ import (
 
 type DLQHandler struct {
 	service   *service.AdminService
-	authSvc   AuthServiceInterface
+	authSvc   auth.AuthService
 	metrics   interface{}
 	tracer    trace.Tracer
 }
 
-func NewDLQHandler(svc *service.AdminService, authSvc AuthServiceInterface, metrics interface{}, tracer trace.Tracer) *DLQHandler {
+func NewDLQHandler(svc *service.AdminService, authSvc auth.AuthService, metrics interface{}, tracer trace.Tracer) *DLQHandler {
 	return &DLQHandler{
 		service: svc,
 		authSvc: authSvc,
