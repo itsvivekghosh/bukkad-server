@@ -1,0 +1,56 @@
+# PodDisruptionBudgets keep at least 4 replicas of each service available
+# during voluntary disruptions (node drains, upgrades).
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: auth
+  namespace: bhukkad
+spec:
+  minAvailable: 4
+  selector:
+    matchLabels:
+      app: auth
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: catalog
+  namespace: bhukkad
+spec:
+  minAvailable: 4
+  selector:
+    matchLabels:
+      app: catalog
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: commerce
+  namespace: bhukkad
+spec:
+  minAvailable: 4
+  selector:
+    matchLabels:
+      app: commerce
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: admin
+  namespace: bhukkad
+spec:
+  minAvailable: 4
+  selector:
+    matchLabels:
+      app: admin
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: engagement
+  namespace: bhukkad
+spec:
+  minAvailable: 4
+  selector:
+    matchLabels:
+      app: engagement

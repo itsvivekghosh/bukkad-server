@@ -3,5 +3,5 @@ kind: Namespace
 metadata:
   name: bhukkad
   labels:
-    app: bhukkad
-    env: production
+    app.kubernetes.io/name: bhukkad
+    app.kubernetes.io/part-of: bhukkad

@@ -1,0 +1,107 @@
+{
+  "info": {
+    "name": "Bhukkad Admin Service API",
+    "_postman_id": "admin-service-collection",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json",
+    "description": "Admin service API collection for analytics, audit, fraud, and feature flags"
+  },
+  "item": [
+    {
+      "name": "Feature Flags",
+      "item": [
+        {
+          "name": "Get Feature Flags",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{access_token}}"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/api/v1/admin/feature-flags",
+              "host": ["{{base_url}}"],
+              "path": ["api", "v1", "admin", "feature-flags"]
+            }
+          }
+        },
+        {
+          "name": "Create Feature Flag",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{access_token}}"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"key\": \"new_feature\",\n  \"value\": true,\n  \"description\": \"New feature flag\"\n}"
+            },
+            "url": {
+              "raw": "{{base_url}}/api/v1/admin/feature-flags",
+              "host": ["{{base_url}}"],
+              "path": ["api", "v1", "admin", "feature-flags"]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "Audit",
+      "item": [
+        {
+          "name": "Get Audit Events",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{access_token}}"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/api/v1/admin/audit",
+              "host": ["{{base_url}}"],
+              "path": ["api", "v1", "admin", "audit"]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "Health",
+      "item": [
+        {
+          "name": "Health Check",
+          "request": {
+            "method": "GET",
+            "url": {
+              "raw": "{{base_url}}/health",
+              "host": ["{{base_url}}"],
+              "path": ["health"]
+            }
+          }
+        }
+      ]
+    }
+  ],
+  "variable": [
+    {
+      "key": "base_url",
+      "value": "http://localhost:8084",
+      "type": "string"
+    },
+    {
+      "key": "access_token",
+      "value": "",
+      "type": "string"
+    }
+  ]
+}

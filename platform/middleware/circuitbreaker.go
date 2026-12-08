@@ -1,0 +1,300 @@
+package middleware
+
+import (
+	"errors"
+	"net/http"
+	"strconv"
+	"time"
+
+	"github.com/gofiber/fiber/v2"
+	"github.com/sony/gobreaker"
+	"github.com/bhukkad/platform/config"
+	"github.com/bhukkad/platform/observability/metrics"
+	"github.com/prometheus/client_golang/prometheus"
+)
+
+// State represents the circuit breaker state (alias for gobreaker.State)
+type State = gobreaker.State
+
+// Counts represents the circuit breaker counts (alias for gobreaker.Counts)
+type Counts = gobreaker.Counts
+
+const (
+	// StateClosed indicates the circuit breaker is closed (normal operation)
+	StateClosed State = gobreaker.StateClosed
+	// StateOpen indicates the circuit breaker is open (failing fast)
+	StateOpen State = gobreaker.StateOpen
+	// StateHalfOpen indicates the circuit breaker is half-open (testing recovery)
+	StateHalfOpen State = gobreaker.StateHalfOpen
+)
+
+// CircuitBreakerConfig holds circuit breaker configuration per downstream service
+type CircuitBreakerConfig struct {
+	Enabled       bool
+	Name          string
+	MaxRequests   uint32
+	Interval      time.Duration
+	Timeout       time.Duration
+	FailureRatio  float64
+	MinRequests   uint32
+	OnStateChange func(name string, from, to gobreaker.State)
+}
+
+// DefaultCircuitBreakerConfig returns default circuit breaker configuration
+func DefaultCircuitBreakerConfig(serviceName string) CircuitBreakerConfig {
+	return CircuitBreakerConfig{
+		Enabled:       true,
+		Name:          serviceName,
+		MaxRequests:   3,
+		Interval:      10 * time.Second,
+		Timeout:       30 * time.Second,
+		FailureRatio:  0.5,
+		MinRequests:   10,
+		OnStateChange: defaultStateChangeCallback,
+	}
+}
+
+func defaultStateChangeCallback(name string, from, to gobreaker.State) {
+	// Emit metrics for state changes
+	stateValue := float64(to)
+	metrics.RecordGauge("circuit_breaker_state", stateValue, prometheus.Labels{"service": name})
+
+	if from == gobreaker.StateClosed && to == gobreaker.StateOpen {
+		metrics.IncrementCounter("circuit_breaker_trips_total", 1, prometheus.Labels{"service": name})
+	}
+}
+
+// CircuitBreakerHTTPClient wraps an http.Client with circuit breaker protection
+type CircuitBreakerHTTPClient struct {
+	client       *http.Client
+	breaker      *gobreaker.CircuitBreaker
+	config       CircuitBreakerConfig
+	fallback     func(*http.Request) (*http.Response, error)
+}
+
+// NewCircuitBreakerHTTPClient creates a new HTTP client with circuit breaker
+func NewCircuitBreakerHTTPClient(baseClient *http.Client, cfg CircuitBreakerConfig) *CircuitBreakerHTTPClient {
+	if baseClient == nil {
+		baseClient = &http.Client{Timeout: 30 * time.Second}
+	}
+
+	if !cfg.Enabled {
+		return &CircuitBreakerHTTPClient{
+			client: baseClient,
+			config: cfg,
+		}
+	}
+
+	breaker := gobreaker.NewCircuitBreaker(gobreaker.Settings{
+		Name:        cfg.Name,
+		MaxRequests: cfg.MaxRequests,
+		Interval:    cfg.Interval,
+		Timeout:     cfg.Timeout,
+		ReadyToTrip: func(counts gobreaker.Counts) bool {
+			if counts.Requests < cfg.MinRequests {
+				return false
+			}
+			failureRatio := float64(counts.TotalFailures) / float64(counts.Requests)
+			return failureRatio >= cfg.FailureRatio
+		},
+		OnStateChange: cfg.OnStateChange,
+	})
+
+	cbClient := &CircuitBreakerHTTPClient{
+		client:  baseClient,
+		breaker: breaker,
+		config:  cfg,
+	}
+
+	// Start metrics emitter goroutine
+	go cbClient.emitMetrics()
+
+	return cbClient
+}
+
+// Do executes the request with circuit breaker protection
+func (c *CircuitBreakerHTTPClient) Do(req *http.Request) (*http.Response, error) {
+	if c.breaker == nil {
+		return c.client.Do(req)
+	}
+
+	result, err := c.breaker.Execute(func() (interface{}, error) {
+		resp, err := c.client.Do(req)
+		if err != nil {
+			return nil, err
+		}
+		// Treat 5xx responses as failures for circuit breaker
+		if resp.StatusCode >= 500 {
+			return nil, &httpError{resp: resp, msg: "server error"}
+		}
+		return resp, nil
+	})
+
+	if err != nil {
+		if errors.Is(err, gobreaker.ErrOpenState) {
+			// Circuit is open - return 503 immediately (fail fast)
+			return &http.Response{
+				StatusCode: http.StatusServiceUnavailable,
+				Status:     "503 Service Unavailable",
+				Body:       http.NoBody,
+				Header:     make(http.Header),
+				Request:    req,
+			}, nil
+		}
+		// If the error is from our 5xx check, return the actual response
+		var httpErr *httpError
+		if errors.As(err, &httpErr) {
+			return httpErr.resp, nil
+		}
+		return nil, err
+	}
+
+	resp, ok := result.(*http.Response)
+	if !ok {
+		return nil, errors.New("unexpected response type from circuit breaker")
+	}
+
+	return resp, nil
+}
+
+// httpError wraps an HTTP response to signal a 5xx error to the circuit breaker
+type httpError struct {
+	resp *http.Response
+	msg  string
+}
+
+func (e *httpError) Error() string {
+	return e.msg
+}
+
+// SetFallback sets a fallback function to call when circuit is open
+func (c *CircuitBreakerHTTPClient) SetFallback(fallback func(*http.Request) (*http.Response, error)) {
+	c.fallback = fallback
+}
+
+// GetState returns the current circuit breaker state
+func (c *CircuitBreakerHTTPClient) GetState() gobreaker.State {
+	if c.breaker == nil {
+		return gobreaker.StateClosed
+	}
+	return c.breaker.State()
+}
+
+// GetCounts returns the circuit breaker counts
+func (c *CircuitBreakerHTTPClient) GetCounts() gobreaker.Counts {
+	if c.breaker == nil {
+		return gobreaker.Counts{}
+	}
+	return c.breaker.Counts()
+}
+
+// emitMetrics periodically emits circuit breaker metrics
+func (c *CircuitBreakerHTTPClient) emitMetrics() {
+	ticker := time.NewTicker(10 * time.Second)
+	defer ticker.Stop()
+
+	for range ticker.C {
+		if c.breaker == nil {
+			continue
+		}
+
+		state := c.breaker.State()
+		counts := c.breaker.Counts()
+
+		labels := prometheus.Labels{"service": c.config.Name}
+		metrics.RecordGauge("circuit_breaker_state", float64(state), labels)
+		metrics.RecordGauge("circuit_breaker_consecutive_failures", float64(counts.ConsecutiveFailures), labels)
+		metrics.RecordGauge("circuit_breaker_consecutive_successes", float64(counts.ConsecutiveSuccesses), labels)
+	}
+}
+
+// CircuitBreakerMiddleware provides circuit breaker as Fiber middleware for inbound requests
+type CircuitBreakerMiddleware struct {
+	breaker *gobreaker.CircuitBreaker
+	config  CircuitBreakerConfig
+}
+
+// NewCircuitBreakerMiddleware creates a new circuit breaker middleware
+func NewCircuitBreakerMiddleware(cfg CircuitBreakerConfig) *CircuitBreakerMiddleware {
+	breaker := gobreaker.NewCircuitBreaker(gobreaker.Settings{
+		Name:        cfg.Name,
+		MaxRequests: cfg.MaxRequests,
+		Interval:    cfg.Interval,
+		Timeout:     cfg.Timeout,
+		ReadyToTrip: func(counts gobreaker.Counts) bool {
+			if counts.Requests < cfg.MinRequests {
+				return false
+			}
+			failureRatio := float64(counts.TotalFailures) / float64(counts.Requests)
+			return failureRatio >= cfg.FailureRatio
+		},
+		OnStateChange: cfg.OnStateChange,
+	})
+
+	return &CircuitBreakerMiddleware{
+		breaker: breaker,
+		config:  cfg,
+	}
+}
+
+// Middleware returns the Fiber middleware handler
+func (m *CircuitBreakerMiddleware) Middleware() fiber.Handler {
+	return func(c *fiber.Ctx) error {
+		// Execute the downstream handler chain inside the breaker so real
+		// failures are counted and the breaker can actually trip open.
+		_, err := m.breaker.Execute(func() (interface{}, error) {
+			if err := c.Next(); err != nil {
+				return nil, err
+			}
+			return nil, nil
+		})
+
+		if err != nil {
+			if errors.Is(err, gobreaker.ErrOpenState) {
+				// Return 503 Service Unavailable when circuit is open
+				return c.Status(http.StatusServiceUnavailable).JSON(fiber.Map{
+					"error": "service temporarily unavailable",
+				})
+			}
+			return err
+		}
+
+		return nil
+	}
+}
+
+// CreateCircuitBreakerConfigFromEnv creates circuit breaker config from environment variables
+func CreateCircuitBreakerConfigFromEnv(serviceName string) CircuitBreakerConfig {
+	cfg := DefaultCircuitBreakerConfig(serviceName)
+
+	if enabled := config.GetEnv("CB_ENABLED", "true"); enabled != "" {
+		cfg.Enabled = enabled == "true"
+	}
+	if maxRequests := config.GetEnv("CB_MAX_REQUESTS", ""); maxRequests != "" {
+		if v, err := strconv.ParseUint(maxRequests, 10, 32); err == nil {
+			cfg.MaxRequests = uint32(v)
+		}
+	}
+	if interval := config.GetEnv("CB_INTERVAL", ""); interval != "" {
+		if d, err := time.ParseDuration(interval); err == nil {
+			cfg.Interval = d
+		}
+	}
+	if timeout := config.GetEnv("CB_TIMEOUT", ""); timeout != "" {
+		if d, err := time.ParseDuration(timeout); err == nil {
+			cfg.Timeout = d
+		}
+	}
+	if failureRatio := config.GetEnv("CB_FAILURE_RATIO", ""); failureRatio != "" {
+		if f, err := strconv.ParseFloat(failureRatio, 64); err == nil {
+			cfg.FailureRatio = f
+		}
+	}
+	if minRequests := config.GetEnv("CB_MIN_REQUESTS", ""); minRequests != "" {
+		if v, err := strconv.ParseUint(minRequests, 10, 32); err == nil {
+			cfg.MinRequests = uint32(v)
+		}
+	}
+
+	return cfg
+}

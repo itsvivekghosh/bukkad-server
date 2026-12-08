@@ -1,45 +1,43 @@
+# TLS 1.3 enforced at the ingress controller (nginx ingress).
+# mTLS termination at Kong gateway via gateway-tls secret.
+# Backend services use mTLS with certs from tls-certs secret.
 apiVersion: networking.k8s.io/v1
 kind: Ingress
 metadata:
-  name: bhukkad-ingress
+  name: bhukkad
   namespace: bhukkad
-  labels:
-    app: bhukkad
   annotations:
-    cert-manager.io/cluster-issuer: "bhukkad-internal-ca"
+    nginx.ingress.kubernetes.io/ssl-protocols: "TLSv1.3"
     nginx.ingress.kubernetes.io/ssl-redirect: "true"
-    nginx.ingress.kubernetes.io/force-ssl-redirect: "true"
-    nginx.ingress.kubernetes.io/proxy-body-size: "10m"
-    nginx.ingress.kubernetes.io/proxy-connect-timeout: "30"
-    nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
-    nginx.ingress.kubernetes.io/proxy-send-timeout: "3600"
-    nginx.ingress.kubernetes.io/proxy-buffering: "off"
-    nginx.ingress.kubernetes.io/upstream-keepalive-connections: "64"
-    nginx.ingress.kubernetes.io/limit-rps: "1000"
+    nginx.ingress.kubernetes.io/backend-protocol: "HTTPS"
+    nginx.ingress.kubernetes.io/proxy-ssl-verify: "on"
+    nginx.ingress.kubernetes.io/proxy-ssl-secret: "tls-certs"
+    nginx.ingress.kubernetes.io/proxy-ssl-verify-depth: "3"
 spec:
   ingressClassName: nginx
   tls:
     - hosts:
-        - api.bhukkad.com
-      secretName: bhukkad-tls
+        - api.bhukkad.in
+        - admin.bhukkad.in
+      secretName: gateway-tls
   rules:
-    - host: api.bhukkad.com
+    - host: api.bhukkad.in
       http:
         paths:
           - path: /
             pathType: Prefix
             backend:
               service:
-                name: bhukkad-gateway
+                name: gateway
                 port:
-                  number: 80
-    - host: localhost
+                  number: 443
+    - host: admin.bhukkad.in
       http:
         paths:
           - path: /
             pathType: Prefix
             backend:
               service:
-                name: bhukkad-gateway
+                name: gateway
                 port:
-                  number: 80
+                  number: 443
