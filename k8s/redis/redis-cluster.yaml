@@ -1,37 +1,289 @@
-apiVersion: redis.redis.opstreelabs.in/v1beta1
-kind: RedisCluster
+apiVersion: v1
+kind: ConfigMap
 metadata:
-  name: bhukkad-redis-cluster
-  namespace: bhukkad
+  name: redis-cluster-config
+  namespace: bhukkad-platform
+data:
+  redis.conf: |
+    # Redis Cluster Configuration
+    cluster-enabled yes
+    cluster-config-file nodes.conf
+    cluster-node-timeout 15000
+    cluster-require-full-coverage no
+    cluster-replica-validity-factor 10
+    cluster-migration-barrier 1
+    
+    # Network
+    bind 0.0.0.0
+    port 6379
+    cluster-announce-port 6379
+    cluster-announce-bus-port 16379
+    
+    # Persistence
+    appendonly yes
+    appendfilename "appendonly.aof"
+    appendfsync everysec
+    auto-aof-rewrite-percentage 100
+    auto-aof-rewrite-min-size 64mb
+    aof-load-truncated yes
+    aof-use-rdb-preamble yes
+    
+    # RDB
+    save 900 1
+    save 300 10
+    save 60 10000
+    rdbcompression yes
+    rdbchecksum yes
+    rdb-del-sync-files no
+    
+    # Memory
+    maxmemory 4gb
+    maxmemory-policy allkeys-lru
+    maxmemory-samples 5
+    
+    # Network
+    tcp-backlog 511
+    timeout 0
+    tcp-keepalive 300
+    
+    # Clients
+    maxclients 10000
+    
+    # Lua
+    lua-time-limit 5000
+    
+    # Slow log
+    slowlog-log-slower-than 10000
+    slowlog-max-len 128
+    
+    # Latency monitoring
+    latency-monitor-threshold 100
+    
+    # Security
+    # requirepass ${REDIS_PASSWORD}
+    # masterauth ${REDIS_PASSWORD}
+    
+    # Replication
+    # replica-read-only yes
+    # repl-diskless-sync yes
+    # repl-diskless-sync-delay 5
+    
+    # Modules
+    # loadmodule /usr/lib/redis/modules/redisearch.so
+    # loadmodule /usr/lib/redis/modules/rejson.so
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: redis-cluster-secret
+  namespace: bhukkad-platform
+stringData:
+  password: "changeme-in-production"
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: redis-cluster
+  namespace: bhukkad-platform
+  labels:
+    app: redis-cluster
 spec:
-  socketsEnabled: true
-  clusterSize: 6
-  replicasPerMaster: 1
-  topologySpreadConstraints:
-  - maxSkew: 1
-    topologyKey: topology.kubernetes.io/zone
-    whenUnsatisfiable: DoNotSchedule
-  redis:
-    version: "7.2.6"
-    resources:
-      limits:
-        cpu: "2"
-        memory: "8Gi"
-      requests:
-        cpu: "1"
-        memory: "4Gi"
-    persistentVolumeClaim:
-      storageClassName: gp3
-      accessModes:
-      - ReadWriteOnce
+  ports:
+    - port: 6379
+      targetPort: 6379
+      name: client
+    - port: 16379
+      targetPort: 16379
+      name: gossip
+  clusterIP: None
+  selector:
+    app: redis-cluster
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: redis-cluster-headless
+  namespace: bhukkad-platform
+  labels:
+    app: redis-cluster
+spec:
+  ports:
+    - port: 6379
+      targetPort: 6379
+      name: client
+    - port: 16379
+      targetPort: 16379
+      name: gossip
+  clusterIP: None
+  selector:
+    app: redis-cluster
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: redis-cluster
+  namespace: bhukkad-platform
+  labels:
+    app: redis-cluster
+spec:
+  serviceName: redis-cluster
+  replicas: 6
+  podManagementPolicy: Parallel
+  selector:
+    matchLabels:
+      app: redis-cluster
+  template:
+    metadata:
+      labels:
+        app: redis-cluster
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "9121"
+        prometheus.io/path: "/metrics"
+    spec:
+      serviceAccountName: redis-cluster
+      securityContext:
+        runAsUser: 999
+        runAsGroup: 999
+        fsGroup: 999
+      initContainers:
+      - name: init-sysctl
+        image: busybox:1.36
+        command:
+        - sysctl
+        - -w
+        - net.core.somaxconn=1024
+        - net.ipv4.tcp_max_syn_backlog=1024
+        securityContext:
+          privileged: true
+      containers:
+      - name: redis
+        image: redis:7.2-alpine
+        ports:
+        - containerPort: 6379
+          name: client
+        - containerPort: 16379
+          name: gossip
+        command:
+        - redis-server
+        - /etc/redis/redis.conf
+        - --requirepass
+        - $(REDIS_PASSWORD)
+        - --masterauth
+        - $(REDIS_PASSWORD)
+        - --cluster-enabled
+        - "yes"
+        - --cluster-config-file
+        - /data/nodes.conf
+        - --cluster-node-timeout
+        - "15000"
+        - --cluster-require-full-coverage
+        - "no"
+        - --appendonly
+        - "yes"
+        - --appendfsync
+        - everysec
+        - --maxmemory
+        - 4gb
+        - --maxmemory-policy
+        - allkeys-lru
+        env:
+        - name: REDIS_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: redis-cluster-secret
+              key: password
+        ports:
+        - containerPort: 6379
+          name: client
+        - containerPort: 16379
+          name: gossip
+        volumeMounts:
+        - name: data
+          mountPath: /data
+        - name: config
+          mountPath: /etc/redis
+        resources:
+          requests:
+            memory: "2Gi"
+            cpu: "1000m"
+          limits:
+            memory: "4Gi"
+            cpu: "2000m"
+        livenessProbe:
+          exec:
+            command:
+            - redis-cli
+            - -a
+            - $(REDIS_PASSWORD)
+            - ping
+          initialDelaySeconds: 30
+          periodSeconds: 10
+          timeoutSeconds: 5
+          failureThreshold: 3
+        readinessProbe:
+          exec:
+            command:
+            - redis-cli
+            - -a
+            - $(REDIS_PASSWORD)
+            - ping
+          initialDelaySeconds: 10
+          periodSeconds: 5
+          timeoutSeconds: 3
+          failureThreshold: 3
+        resources:
+          requests:
+            memory: "2Gi"
+            cpu: "1000m"
+          limits:
+            memory: "4Gi"
+            cpu: "2000m"
+      - name: redis-exporter
+        image: oliver006/redis_exporter:v1.58.0
+        ports:
+        - containerPort: 9121
+          name: metrics
+        env:
+        - name: REDIS_ADDR
+          value: redis://:$(REDIS_PASSWORD)@localhost:6379
+        - name: REDIS_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: redis-cluster-secret
+              key: password
+        resources:
+          requests:
+            memory: "64Mi"
+            cpu: "100m"
+          limits:
+            memory: "128Mi"
+            cpu: "200m"
+      volumes:
+      - name: config
+        configMap:
+          name: redis-cluster-config
+      - name: data
+        emptyDir: {}
+  volumeClaimTemplates:
+  - metadata:
+      name: data
+    spec:
+      accessModes: ["ReadWriteOnce"]
+      storageClassName: "fast-ssd"
       resources:
         requests:
-          storage: 50Gi
-  proxy:
-    resources:
-      limits:
-        cpu: "0.5"
-        memory: "512Mi"
-      requests:
-        cpu: "200m"
-        memory: "256Mi"
+          storage: 20Gi
+---
+apiVersion: v1
+kind: ServiceMonitor
+metadata:
+  name: redis-cluster-monitor
+  namespace: bhukkad-platform
+spec:
+  selector:
+    matchLabels:
+      app: redis-cluster
+  endpoints:
+  - port: metrics
+    interval: 30s

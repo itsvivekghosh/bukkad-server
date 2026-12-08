@@ -1,0 +1,427 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: kafka-config
+  namespace: bhukkad-platform
+data:
+  server.properties: |
+    # Kafka Cluster Configuration - 6 Brokers, RF=3
+    
+    # Broker basics
+    broker.id={{ .Values.brokerId }}
+    listeners=PLAINTEXT://0.0.0.0:9092,SSL://0.0.0.0:9093
+    advertised.listeners=PLAINTEXT://kafka-{{ .Values.brokerId }}.kafka-headless.bhukkad-platform.svc.cluster.local:9092,SSL://kafka-{{ .Values.brokerId }}.kafka-headless.bhukkad-platform.svc.cluster.local:9093
+    listener.security.protocol.map=PLAINTEXT:PLAINTEXT,SSL:SSL
+    inter.broker.listener.name=PLAINTEXT
+    
+    # Cluster
+    broker.id={{ .Values.brokerId }}
+    zookeeper.connect=zookeeper:2181
+    zookeeper.connection.timeout.ms=6000
+    
+    # Topic defaults
+    num.partitions=12
+    default.replication.factor=3
+    min.insync.replicas=2
+    unclean.leader.election.enable=false
+    auto.create.topics.enable=false
+    
+    # Log settings
+    log.dirs=/var/lib/kafka/data
+    log.dirs=/var/lib/kafka/data
+    num.partitions=12
+    num.recovery.threads.per.data.dir=4
+    log.retention.hours=168
+    log.retention.bytes=10737418240
+    log.segment.bytes=1073741824
+    log.retention.check.interval.ms=300000
+    log.segment.bytes=1073741824
+    log.retention.check.interval.ms=300000
+    log.roll.hours=168
+    log.roll.jitter.hours=0
+    log.cleaner.enable=true
+    log.cleaner.min.cleanable.ratio=0.5
+    log.cleaner.threads=2
+    log.cleaner.io.max.bytes.per.second=10485760
+    log.cleaner.dedupe.buffer.size=134217728
+    log.cleaner.io.buffer.load.factor=0.9
+    log.cleaner.io.buffer.size=524288
+    log.cleaner.io.max.bytes.per.second=10485760
+    
+    # Replication
+    default.replication.factor=3
+    min.insync.replicas=2
+    unclean.leader.election.enable=false
+    auto.leader.rebalance.enable=true
+    leader.imbalance.check.interval.seconds=300
+    leader.imbalance.per.broker.percentage=10
+    controller.socket.timeout.ms=30000
+    controller.socket.receive.buffer.bytes=65536
+    controlled.shutdown.enable=true
+    controlled.shutdown.max.retries=3
+    controlled.shutdown.retry.backoff.ms=5000
+    
+    # Network
+    listeners=PLAINTEXT://0.0.0.0:9092,SSL://0.0.0.0:9093
+    advertised.listeners=PLAINTEXT://kafka-{{ .Values.brokerId }}.kafka-headless.bhukkad-platform.svc.cluster.local:9092,SSL://kafka-{{ .Values.brokerId }}.kafka-headless.bhukkad-platform.svc.cluster.local:9093
+    listener.security.protocol.map=PLAINTEXT:PLAINTEXT,SSL:SSL
+    inter.broker.listener.name=PLAINTEXT
+    advertised.host.name=kafka-{{ .Values.brokerId }}.kafka-headless.bhukkad-platform.svc.cluster.local
+    num.network.threads=8
+    num.io.threads=16
+    socket.send.buffer.bytes=102400
+    socket.receive.buffer.bytes=102400
+    socket.request.max.bytes=104857600
+    max.connections.per.ip=1000
+    max.connections.per.ip.overrides=
+    socket.request.max.bytes=104857600
+    
+    # SSL
+    ssl.keystore.location=/etc/kafka/secrets/kafka.keystore.jks
+    ssl.keystore.password=${SSL_KEYSTORE_PASSWORD}
+    ssl.key.password=${SSL_KEY_PASSWORD}
+    ssl.truststore.location=/etc/kafka/secrets/kafka.truststore.jks
+    ssl.truststore.password=${SSL_TRUSTSTORE_PASSWORD}
+    ssl.client.auth=required
+    ssl.enabled.protocols=TLSv1.2,TLSv1.3
+    ssl.protocol=TLSv1.3
+    ssl.endpoint.identification.algorithm=https
+    
+    # Compression
+    compression.type=snappy
+    
+    # Metrics
+    metric.reporters=io.prometheus.jmx.JavaAgent
+    jmx.port=9999
+    
+    # Security
+    authorizer.class.name=kafka.security.authorizer.AclAuthorizer
+    super.users=User:admin
+    allow.everyone.if.no.acl.found=false
+    
+    # Quotas
+    quota.window.size.seconds=3600
+    quota.window.num=10
+    
+    # Log compaction
+    log.cleaner.enable=true
+    log.cleaner.min.cleanable.ratio=0.5
+    log.cleaner.threads=2
+    log.cleaner.io.max.bytes.per.second=10485760
+    log.cleaner.io.buffer.load.factor=0.9
+    log.cleaner.io.buffer.size=524288
+    log.cleaner.io.max.bytes.per.second=10485760
+    log.cleaner.dedupe.buffer.size=134217728
+    log.cleaner.io.buffer.size=524288
+    log.cleaner.io.max.bytes.per.second=10485760
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: kafka-secrets
+  namespace: bhukkad-platform
+stringData:
+  SSL_KEYSTORE_PASSWORD: "changeme-in-production"
+  SSL_KEY_PASSWORD: "changeme-in-production"
+  SSL_TRUSTSTORE_PASSWORD: "changeme-in-production"
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: kafka-certs
+  namespace: bhukkad-platform
+stringData:
+  ca.crt: |
+    # CA certificate here
+  server.crt: |
+    # Server certificate here
+  server.key: |
+    # Server private key here
+  ca.key: |
+    # CA private key here
+  kafka.keystore.jks: |
+    # Base64 encoded keystore
+  kafka.truststore.jks: |
+    # Base64 encoded truststore
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: kafka-headless
+  namespace: bhukkad-platform
+  labels:
+    app: kafka
+spec:
+  ports:
+    - port: 9092
+      targetPort: 9092
+      name: plaintext
+    - port: 9093
+      targetPort: 9093
+      name: ssl
+    - port: 9999
+      targetPort: 9999
+      name: jmx
+  clusterIP: None
+  selector:
+    app: kafka
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: kafka
+  namespace: bhukkad-platform
+  labels:
+    app: kafka
+spec:
+  ports:
+    - port: 9092
+      targetPort: 9092
+      name: plaintext
+    - port: 9093
+      targetPort: 9093
+      name: ssl
+  selector:
+    app: kafka
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: kafka
+  namespace: bhukkad-platform
+  labels:
+    app: kafka
+spec:
+  serviceName: kafka-headless
+  replicas: 6
+  podManagementPolicy: Parallel
+  selector:
+    matchLabels:
+      app: kafka
+  template:
+    metadata:
+      labels:
+        app: kafka
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "9999"
+        prometheus.io/path: "/metrics"
+    spec:
+      serviceAccountName: kafka
+      securityContext:
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+      terminationGracePeriodSeconds: 60
+      containers:
+      - name: kafka
+        image: confluentinc/cp-kafka:7.5.0
+        ports:
+        - containerPort: 9092
+          name: plaintext
+        - containerPort: 9093
+          name: ssl
+        - containerPort: 9999
+          name: jmx
+        env:
+        - name: KAFKA_BROKER_ID
+          valueFrom:
+            fieldRef:
+              fieldPath: metadata.name
+        - name: KAFKA_ZOOKEEPER_CONNECT
+          value: zookeeper:2181
+        - name: KAFKA_LISTENERS
+          value: "PLAINTEXT://0.0.0.0:9092,SSL://0.0.0.0:9093"
+        - name: KAFKA_ADVERTISED_LISTENERS
+          value: "PLAINTEXT://kafka-$(hostname).kafka-headless.bhukkad-platform.svc.cluster.local:9092,SSL://kafka-$(hostname).kafka-headless.bhukkad-platform.svc.cluster.local:9093"
+        - name: KAFKA_LISTENER_SECURITY_PROTOCOL_MAP
+          value: "PLAINTEXT:PLAINTEXT,SSL:SSL"
+        - name: KAFKA_INTER_BROKER_LISTENER_NAME
+          value: "PLAINTEXT"
+        - name: KAFKA_ZOOKEEPER_CONNECT
+          value: "zookeeper:2181"
+        - name: KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR
+          value: "3"
+        - name: KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR
+          value: "3"
+        - name: KAFKA_TRANSACTION_STATE_LOG_MIN_ISR
+          value: "2"
+        - name: KAFKA_LOG_DIRS
+          value: "/var/lib/kafka/data"
+        - name: KAFKA_NUM_PARTITIONS
+          value: "12"
+        - name: KAFKA_DEFAULT_REPLICATION_FACTOR
+          value: "3"
+        - name: KAFKA_MIN_INSYNC_REPLICAS
+          value: "2"
+        - name: KAFKA_UNCLEAN_LEADER_ELECTION_ENABLE
+          value: "false"
+        - name: KAFKA_AUTO_CREATE_TOPICS_ENABLE
+          value: "false"
+        - name: KAFKA_NUM_PARTITIONS
+          value: "12"
+        - name: KAFKA_DEFAULT_REPLICATION_FACTOR
+          value: "3"
+        - name: KAFKA_MIN_INSYNC_REPLICAS
+          value: "2"
+        - name: KAFKA_UNCLEAN_LEADER_ELECTION_ENABLE
+          value: "false"
+        - name: KAFKA_LOG_RETENTION_HOURS
+          value: "168"
+        - name: KAFKA_LOG_RETENTION_BYTES
+          value: "10737418240"
+        - name: KAFKA_LOG_SEGMENT_BYTES
+          value: "1073741824"
+        - name: KAFKA_LOG_RETENTION_CHECK_INTERVAL_MS
+          value: "300000"
+        - name: KAFKA_LOG_SEGMENT_BYTES
+          value: "1073741824"
+        - name: KAFKA_LOG_CLEANER_ENABLE
+          value: "true"
+        - name: KAFKA_LOG_CLEANER_MIN_CLEAN_RATIO
+          value: "0.5"
+        - name: KAFKA_LOG_CLEANER_THREADS
+          value: "2"
+        - name: KAFKA_LOG_CLEANER_IO_MAX_BYTES_PER_SECOND
+          value: "10485760"
+        - name: KAFKA_LOG_CLEANER_DEDUPE_BUFFER_SIZE
+          value: "134217728"
+        - name: KAFKA_LOG_CLEANER_IO_BUFFER_LOAD_FACTOR
+          value: "0.9"
+        - name: KAFKA_LOG_CLEANER_IO_BUFFER_SIZE
+          value: "524288"
+        - name: KAFKA_LOG_CLEANER_IO_MAX_BYTES_PER_SECOND
+          value: "10485760"
+        - name: KAFKA_LOG_CLEANER_DEDUPE_BUFFER_SIZE
+          value: "134217728"
+        - name: KAFKA_LOG_CLEANER_IO_BUFFER_SIZE
+          value: "524288"
+        - name: KAFKA_LOG_CLEANER_IO_MAX_BYTES_PER_SECOND
+          value: "10485760"
+        - name: KAFKA_JMX_PORT
+          value: "9999"
+        - name: KAFKA_JMX_HOSTNAME
+          valueFrom:
+            fieldRef:
+              fieldPath: metadata.name
+        - name: KAFKA_JMX_OPTS
+          value: "-Dcom.sun.management.jmxremote -Dcom.sun.management.jmxremote.authenticate=false -Dcom.sun.management.jmxremote.ssl=false -Dcom.sun.management.jmxremote.rmi.port=9999 -Djava.rmi.server.hostname=$(hostname)"
+        - name: KAFKA_SSL_KEYSTORE_LOCATION
+          value: "/etc/kafka/secrets/kafka.keystore.jks"
+        - name: KAFKA_SSL_KEYSTORE_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: kafka-secrets
+              key: SSL_KEYSTORE_PASSWORD
+        - name: KAFKA_SSL_KEY_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: kafka-secrets
+              key: SSL_KEY_PASSWORD
+        - name: KAFKA_SSL_TRUSTSTORE_LOCATION
+          value: "/etc/kafka/secrets/kafka.truststore.jks"
+        - name: KAFKA_SSL_TRUSTSTORE_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: kafka-secrets
+              key: SSL_TRUSTSTORE_PASSWORD
+        - name: KAFKA_SSL_KEY_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: kafka-secrets
+              key: SSL_KEY_PASSWORD
+        - name: KAFKA_SSL_CLIENT_AUTH
+          value: "required"
+        - name: KAFKA_SSL_ENABLED_PROTOCOLS
+          value: "TLSv1.2,TLSv1.3"
+        - name: KAFKA_SSL_PROTOCOL
+          value: "TLSv1.3"
+        - name: KAFKA_SSL_ENDPOINT_IDENTIFICATION_ALGORITHM
+          value: "https"
+        - name: KAFKA_COMPRESSION_TYPE
+          value: "snappy"
+        - name: KAFKA_METRIC_REPORTERS
+          value: "io.prometheus.jmx.JavaAgent"
+        - name: KAFKA_JMX_PORT
+          value: "9999"
+        - name: KAFKA_AUTHORIZER_CLASS_NAME
+          value: "kafka.security.authorizer.AclAuthorizer"
+        - name: KAFKA_SUPER_USERS
+          value: "User:admin"
+        - name: KAFKA_ALLOW_EVERYONE_IF_NO_ACL_FOUND
+          value: "false"
+        - name: KAFKA_QUOTA_WINDOW_SIZE_SECONDS
+          value: "3600"
+        - name: KAFKA_QUOTA_WINDOW_NUM
+          value: "10"
+        volumeMounts:
+        - name: data
+          mountPath: /var/lib/kafka/data
+        - name: kafka-secrets
+          mountPath: /etc/kafka/secrets
+          readOnly: true
+        resources:
+          requests:
+            memory: "4Gi"
+            cpu: "2000m"
+          limits:
+            memory: "8Gi"
+            cpu: "4000m"
+        livenessProbe:
+          exec:
+            command:
+            - /bin/bash
+            - -c
+            - "kafka-broker-api-versions --bootstrap-server localhost:9092"
+          initialDelaySeconds: 30
+          periodSeconds: 10
+          timeoutSeconds: 10
+          failureThreshold: 3
+        readinessProbe:
+          exec:
+            command:
+            - /bin/bash
+            - -c
+            - "kafka-broker-api-versions --bootstrap-server localhost:9092"
+          initialDelaySeconds: 20
+          periodSeconds: 10
+          timeoutSeconds: 5
+          failureThreshold: 3
+        startupProbe:
+          exec:
+            command:
+            - /bin/bash
+            - -c
+            - "kafka-broker-api-versions --bootstrap-server localhost:9092"
+          initialDelaySeconds: 30
+          periodSeconds: 10
+          timeoutSeconds: 10
+          failureThreshold: 10
+      volumes:
+      - name: data
+        emptyDir: {}
+      - name: kafka-secrets
+        secret:
+          secretName: kafka-secrets
+  volumeClaimTemplates:
+  - metadata:
+      name: data
+    spec:
+      accessModes: ["ReadWriteOnce"]
+      storageClassName: "fast-ssd"
+      resources:
+        requests:
+          storage: 100Gi
+---
+apiVersion: v1
+kind: ServiceMonitor
+metadata:
+  name: kafka-monitor
+  namespace: bhukkad-platform
+spec:
+  selector:
+    matchLabels:
+      app: kafka
+  endpoints:
+  - port: jmx
+    interval: 30s

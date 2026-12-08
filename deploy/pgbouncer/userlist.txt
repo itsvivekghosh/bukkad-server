@@ -1,0 +1,4 @@
+"bhukkad" "md5{{VAULT_DB_PASSWORD_HASH}}"
+"bhukkad_admin" "md5{{VAULT_ADMIN_PASSWORD_HASH}}"
+"replicator" "md5{{VAULT_REPLICATOR_PASSWORD_HASH}}"
+"maxwell" "md5{{VAULT_MAXWELL_PASSWORD_HASH}}"

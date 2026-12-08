@@ -1,0 +1,455 @@
+apiVersion: chaos-mesh.org/v1alpha1
+kind: PodChaos
+metadata:
+  name: service-pod-failure
+  namespace: bhukkad-platform
+spec:
+  action: pod-failure
+  mode: one
+  selector:
+    namespaces:
+      - bhukkad-platform
+    labelSelectors:
+      app: commerce-service
+  duration: "30s"
+  scheduler:
+    cron: "@every 1h"
+---
+apiVersion: chaos-mesh.org/v1alpha1
+kind: PodChaos
+metadata:
+  name: auth-service-pod-failure
+  namespace: bhukkad-platform
+spec:
+  action: pod-failure
+  mode: one
+  selector:
+    namespaces:
+      - bhukkad-platform
+    labelSelectors:
+      app: auth-service
+  duration: "30s"
+  scheduler:
+    cron: "@every 2h"
+---
+apiVersion: chaos-mesh.org/v1alpha1
+kind: PodChaos
+metadata:
+  name: catalog-service-pod-failure
+  namespace: bhukkad-platform
+spec:
+  action: pod-failure
+  mode: one
+  selector:
+    namespaces:
+      - bhukkad-platform
+    labelSelectors:
+      app: catalog-service
+  duration: "30s"
+  scheduler:
+    cron: "@every 2h"
+---
+apiVersion: chaos-mesh.org/v1alpha1
+kind: PodChaos
+metadata:
+  name: pgbouncer-pod-failure
+  namespace: bhukkad-platform
+spec:
+  action: pod-failure
+  mode: one
+  selector:
+    namespaces:
+      - bhukkad-platform
+    labelSelectors:
+      app: pgbouncer
+  duration: "30s"
+  scheduler:
+    cron: "@every 4h"
+---
+apiVersion: chaos-mesh.org/v1alpha1
+kind: PodChaos
+metadata:
+  name: redis-pod-failure
+  namespace: bhukkad-platform
+spec:
+  action: pod-failure
+  mode: one
+  selector:
+    namespaces:
+      - bhukkad-platform
+    labelSelectors:
+      app: redis-cluster
+  duration: "30s"
+  scheduler:
+    cron: "@every 4h"
+---
+apiVersion: chaos-mesh.org/v1alpha1
+kind: PodChaos
+metadata:
+  name: kafka-pod-failure
+  namespace: bhukkad-platform
+spec:
+  action: pod-failure
+  mode: one
+  selector:
+    namespaces:
+      - bhukkad-platform
+    labelSelectors:
+      app: kafka
+  duration: "30s"
+  scheduler:
+    cron: "@every 4h"
+---
+apiVersion: chaos-mesh.org/v1alpha1
+kind: PodChaos
+metadata:
+  name: pgbouncer-pod-failure
+  namespace: bhukkad-platform
+spec:
+  action: pod-failure
+  mode: one
+  selector:
+    namespaces:
+      - bhukkad-platform
+    labelSelectors:
+      app: pgbouncer
+  duration: "30s"
+  scheduler:
+    cron: "@every 4h"
+---
+apiVersion: chaos-mesh.org/v1alpha1
+kind: PodChaos
+metadata:
+  name: notification-service-pod-failure
+  namespace: bhukkad-platform
+spec:
+  action: pod-failure
+  mode: one
+  selector:
+    namespaces:
+      - bhukkad-platform
+    labelSelectors:
+      app: notification-service
+  duration: "30s"
+  scheduler:
+    cron: "@every 2h"
+---
+apiVersion: chaos-mesh.org/v1alpha1
+kind: NetworkChaos
+metadata:
+  name: commerce-db-latency
+  namespace: bhukkad-platform
+spec:
+  action: delay
+  mode: one
+  selector:
+    namespaces:
+      - bhukkad-platform
+    labelSelectors:
+      app: commerce-service
+  delay:
+    latency: "500ms"
+    correlation: "25"
+    jitter: "100ms"
+  duration: "2m"
+  scheduler:
+    cron: "@every 2h"
+---
+apiVersion: chaos-mesh.org/v1alpha1
+kind: NetworkChaos
+metadata:
+  name: commerce-db-packet-loss
+  namespace: bhukkad-platform
+spec:
+  action: loss
+  mode: one
+  selector:
+    namespaces:
+      - bhukkad-platform
+    labelSelectors:
+      app: commerce-service
+  loss:
+    loss: "5%"
+    correlation: "25"
+  duration: "2m"
+  scheduler:
+    cron: "@every 4h"
+---
+apiVersion: chaos-mesh.org/v1alpha1
+kind: NetworkChaos
+metadata:
+  name: commerce-db-corruption
+  namespace: bhukkad-platform
+spec:
+  action: corrupt
+  mode: one
+  selector:
+    namespaces:
+      - bhukkad-platform
+    labelSelectors:
+      app: commerce-service
+  corrupt:
+    corruption: "10%"
+  duration: "2m"
+  scheduler:
+    cron: "@every 4h"
+---
+apiVersion: chaos-mesh.org/v1alpha1
+kind: NetworkChaos
+metadata:
+  name: commerce-redis-latency
+  namespace: bhukkad-platform
+spec:
+  action: delay
+  mode: one
+  selector:
+    namespaces:
+      - bhukkad-platform
+    labelSelectors:
+      app: commerce-service
+  delay:
+    latency: "200ms"
+    correlation: "25"
+    jitter: "50ms"
+  duration: "2m"
+  scheduler:
+    cron: "@every 2h"
+---
+apiVersion: chaos-mesh.org/v1alpha1
+kind: NetworkChaos
+metadata:
+  name: auth-db-latency
+  namespace: bhukkad-platform
+spec:
+  action: delay
+  mode: one
+  selector:
+    namespaces:
+      - bhukkad-platform
+    labelSelectors:
+      app: auth-service
+  delay:
+    latency: "500ms"
+    correlation: "25"
+    jitter: "100ms"
+  duration: "2m"
+  scheduler:
+    cron: "@every 2h"
+---
+apiVersion: chaos-mesh.org/v1alpha1
+kind: NetworkChaos
+metadata:
+  name: catalog-db-latency
+  namespace: bhukkad-platform
+spec:
+  action: delay
+  mode: one
+  selector:
+    namespaces:
+      - bhukkad-platform
+    labelSelectors:
+      app: catalog-service
+  delay:
+    latency: "300ms"
+    correlation: "25"
+    jitter: "100ms"
+  duration: "2m"
+  scheduler:
+    cron: "@every 2h"
+---
+apiVersion: chaos-mesh.org/v1alpha1
+kind: NetworkChaos
+metadata:
+  name: kafka-partition
+  namespace: bhukkad-platform
+spec:
+  action: partition
+  mode: one
+  selector:
+    namespaces:
+      - bhukkad-platform
+    labelSelectors:
+      app: kafka
+  direction: both
+  duration: "5m"
+  scheduler:
+    cron: "@weekly"
+---
+apiVersion: chaos-mesh.org/v1alpha1
+kind: PodChaos
+metadata:
+  name: db-primary-failover
+  namespace: bhukkad-platform
+spec:
+  action: pod-kill
+  mode: one
+  selector:
+    namespaces:
+      - bhukkad-platform
+    labelSelectors:
+      app: postgres
+      role: primary
+  duration: "10s"
+  scheduler:
+    cron: "@weekly"
+---
+apiVersion: chaos-mesh.org/v1alpha1
+kind: IOChaos
+metadata:
+  name: commerce-db-io-latency
+  namespace: bhukkad-platform
+spec:
+  action: latency
+  mode: one
+  selector:
+    namespaces:
+      - bhukkad-platform
+    labelSelectors:
+      app: postgres
+      role: primary
+  delay:
+    latency: "100ms"
+    correlation: "25"
+  volumeMountPath: /var/lib/postgresql/data
+  duration: "2m"
+  scheduler:
+    cron: "@every 4h"
+---
+apiVersion: chaos-mesh.org/v1alpha1
+kind: IOChaos
+metadata:
+  name: commerce-db-io-attr
+  namespace: bhukkad-platform
+spec:
+  action: attrOverride
+  mode: one
+  selector:
+    namespaces:
+      - bhukkad-platform
+    labelSelectors:
+      app: postgres
+      role: primary
+  attr:
+    mode: "ro"
+  volumeMountPath: /var/lib/postgresql/data
+  duration: "1m"
+  scheduler:
+    cron: "@monthly"
+---
+apiVersion: chaos-mesh.org/v1alpha1
+kind: TimeChaos
+metadata:
+  name: time-skew-commerce
+  namespace: bhukkad-platform
+spec:
+  mode: one
+  selector:
+    namespaces:
+      - bhukkad-platform
+    labelSelectors:
+      app: commerce-service
+  timeOffset: "30s"
+  clockIds:
+    - 0
+  duration: "2m"
+  scheduler:
+    cron: "@every 4h"
+---
+apiVersion: chaos-mesh.org/v1alpha1
+kind: StressChaos
+metadata:
+  name: commerce-cpu-stress
+  namespace: bhukkad-platform
+spec:
+  mode: one
+  selector:
+    namespaces:
+      - bhukkad-platform
+    labelSelectors:
+      app: commerce-service
+  stressors:
+    cpu:
+      workers: 2
+      load: 80
+  duration: "2m"
+  scheduler:
+    cron: "@every 4h"
+---
+apiVersion: chaos-mesh.org/v1alpha1
+kind: StressChaos
+metadata:
+  name: commerce-memory-stress
+  namespace: bhukkad-platform
+spec:
+  mode: one
+  selector:
+    namespaces:
+      - bhukkad-platform
+    labelSelectors:
+      app: commerce-service
+  stressors:
+    memory:
+      workers: 1
+      size: "2GB"
+  duration: "2m"
+  scheduler:
+    cron: "@every 4h"
+---
+apiVersion: chaos-mesh.org/v1alpha1
+kind: PodChaos
+metadata:
+  name: notification-service-pod-failure
+  namespace: bhukkad-platform
+spec:
+  action: pod-failure
+  mode: one
+  selector:
+    namespaces:
+      - bhukkad-platform
+    labelSelectors:
+      app: notification-service
+  duration: "30s"
+  scheduler:
+    cron: "@every 2h"
+---
+apiVersion: chaos-mesh.org/v1alpha1
+kind: NetworkChaos
+metadata:
+  name: notification-email-latency
+  namespace: bhukkad-platform
+spec:
+  action: delay
+  mode: one
+  selector:
+    namespaces:
+      - bhukkad-platform
+    labelSelectors:
+      app: notification-service
+  delay:
+    latency: "5000ms"
+    correlation: "50"
+    jitter: "1000ms"
+  duration: "1m"
+  scheduler:
+    cron: "@every 4h"
+---
+apiVersion: chaos-mesh.org/v1alpha1
+kind: NetworkChaos
+metadata:
+  name: gateway-auth-latency
+  namespace: bhukkad-platform
+spec:
+  action: delay
+  mode: one
+  selector:
+    namespaces:
+      - bhukkad-platform
+    labelSelectors:
+      app: gateway
+  delay:
+    latency: "100ms"
+    correlation: "50"
+    jitter: "50ms"
+  duration: "2m"
+  scheduler:
+    cron: "@every 4h"
