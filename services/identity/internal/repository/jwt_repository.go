@@ -4,7 +4,9 @@ import (
 	"context"
 	"crypto/rsa"
 	"crypto/x509"
+	"encoding/base64"
 	"encoding/pem"
+	"math/big"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -43,6 +45,12 @@ func (r *JWTRepository) GetKeyID() string {
 	return r.keyID
 }
 
+func (r *JWTRepository) InitializeKeys(privateKey *rsa.PrivateKey, publicKey *rsa.PublicKey, keyID string) {
+	r.privateKey = privateKey
+	r.publicKey = publicKey
+	r.keyID = keyID
+}
+
 func (r *JWTRepository) GetPublicKeyPEM() (string, error) {
 	pubKeyBytes, err := x509.MarshalPKIXPublicKey(r.publicKey)
 	if err != nil {
@@ -60,6 +68,10 @@ func (r *JWTRepository) RotateKeys(ctx context.Context) error {
 }
 
 func (r *JWTRepository) GetJWKS(ctx context.Context) (map[string]interface{}, error) {
+	if r.publicKey == nil {
+		return nil, nil
+	}
+
 	pubKeyBytes, err := x509.MarshalPKIXPublicKey(r.publicKey)
 	if err != nil {
 		return nil, err
@@ -70,6 +82,9 @@ func (r *JWTRepository) GetJWKS(ctx context.Context) (map[string]interface{}, er
 	}
 	pemStr := string(pem.EncodeToMemory(pemBlock))
 
+	n := r.publicKey.N
+	e := r.publicKey.E
+
 	jwks := map[string]interface{}{
 		"keys": []map[string]interface{}{
 			{
@@ -77,8 +92,8 @@ func (r *JWTRepository) GetJWKS(ctx context.Context) (map[string]interface{}, er
 				"use": "sig",
 				"kid": r.keyID,
 				"alg": "RS256",
-				"n":   "", // Would need base64url encoding of modulus
-				"e":   "AQAB",
+				"n":   base64.RawURLEncoding.EncodeToString(n.Bytes()),
+				"e":   base64.RawURLEncoding.EncodeToString(big.NewInt(int64(e)).Bytes()),
 				"x5c": []string{pemStr},
 			},
 		},
