@@ -509,3 +509,154 @@ type RestaurantCommission struct {
 	TotalEarnings  float64   `json:"total_earnings"`
 	PendingPayout  float64   `json:"pending_payout"`
 }
+
+// ============================================================================
+// Missing Entities for Search, Customizations, Experiments
+// ============================================================================
+
+// MenuItemSearchEntity represents a menu item in search index
+type MenuItemSearchEntity struct {
+	ID              uuid.UUID        `json:"id" db:"id"`
+	RestaurantID    uuid.UUID        `json:"restaurant_id" db:"restaurant_id"`
+	Name            string           `json:"name" db:"name"`
+	Description     *string          `json:"description,omitempty" db:"description"`
+	CategoryID      uuid.UUID        `json:"category_id" db:"category_id"`
+	CategoryName    string           `json:"category_name" db:"category_name"`
+	Price           decimal.Decimal  `json:"price" db:"price"`
+	OriginalPrice   *decimal.Decimal `json:"original_price,omitempty" db:"original_price"`
+	IsVeg           bool             `json:"is_veg" db:"is_veg"`
+	IsAvailable     bool             `json:"is_available" db:"is_available"`
+	ImageURL        *string          `json:"image_url,omitempty" db:"image_url"`
+	Rating          *decimal.Decimal `json:"rating,omitempty" db:"rating"`
+	ReviewCount     int              `json:"review_count" db:"review_count"`
+	PreparationTime int              `json:"preparation_time" db:"preparation_time"`
+	Tags            []string         `json:"tags,omitempty" db:"tags"`
+	CreatedAt       time.Time        `json:"created_at" db:"created_at"`
+	UpdatedAt       time.Time        `json:"updated_at" db:"updated_at"`
+}
+
+// RestaurantSearchEntity represents a restaurant in search index
+type RestaurantSearchEntity struct {
+	ID             uuid.UUID        `json:"id" db:"id"`
+	Name           string           `json:"name" db:"name"`
+	Description    *string          `json:"description,omitempty" db:"description"`
+	Address        string           `json:"address" db:"address"`
+	City           string           `json:"city" db:"city"`
+	State          string           `json:"state" db:"state"`
+	Pincode        *string          `json:"pincode,omitempty" db:"pincode"`
+	Latitude       *decimal.Decimal `json:"latitude,omitempty" db:"latitude"`
+	Longitude      *decimal.Decimal `json:"longitude,omitempty" db:"longitude"`
+	Phone          *string          `json:"phone,omitempty" db:"phone"`
+	Email          *string          `json:"email,omitempty" db:"email"`
+	ImageURL       *string          `json:"image_url,omitempty" db:"image_url"`
+	IsActive       bool             `json:"is_active" db:"is_active"`
+	IsOpen         bool             `json:"is_open" db:"is_open"`
+	Rating         *decimal.Decimal `json:"rating,omitempty" db:"rating"`
+	ReviewCount    *int             `json:"review_count,omitempty" db:"review_count"`
+	MinOrder       *decimal.Decimal `json:"min_order,omitempty" db:"min_order"`
+	DeliveryFee    *decimal.Decimal `json:"delivery_fee,omitempty" db:"delivery_fee"`
+	DeliveryTime   *int             `json:"delivery_time,omitempty" db:"delivery_time"`
+	Cuisines       []string         `json:"cuisines,omitempty" db:"cuisines"`
+	Tags           []string         `json:"tags,omitempty" db:"tags"`
+	OpeningHours   *string          `json:"opening_hours,omitempty" db:"opening_hours"`
+	CreatedAt      time.Time        `json:"created_at" db:"created_at"`
+	UpdatedAt      time.Time        `json:"updated_at" db:"updated_at"`
+}
+
+// RestaurantDocument represents a restaurant document for search (e.g., Elasticsearch)
+type RestaurantDocument struct {
+	ID            uuid.UUID        `json:"id"`
+	Name          string           `json:"name"`
+	Description   string           `json:"description,omitempty"`
+	Address       string           `json:"address"`
+	City          string           `json:"city"`
+	State         string           `json:"state"`
+	Pincode       string           `json:"pincode,omitempty"`
+	Latitude      float64          `json:"latitude,omitempty"`
+	Longitude     float64          `json:"longitude,omitempty"`
+	Phone         string           `json:"phone,omitempty"`
+	Email         string           `json:"email,omitempty"`
+	ImageURL      string           `json:"image_url,omitempty"`
+	IsActive      bool             `json:"is_active"`
+	IsOpen        bool             `json:"is_open"`
+	Rating        float64          `json:"rating,omitempty"`
+	ReviewCount   int              `json:"review_count,omitempty"`
+	MinOrder      float64          `json:"min_order,omitempty"`
+	DeliveryFee   float64          `json:"delivery_fee,omitempty"`
+	DeliveryTime  int              `json:"delivery_time,omitempty"`
+	Cuisines      []string         `json:"cuisines,omitempty"`
+	Tags          []string         `json:"tags,omitempty"`
+	OpeningHours  string           `json:"opening_hours,omitempty"`
+	CreatedAt     time.Time        `json:"created_at"`
+	UpdatedAt     time.Time        `json:"updated_at"`
+	Location      GeoLocation      `json:"location,omitempty"`
+}
+
+// GeoLocation represents a geographic location
+type GeoLocation struct {
+	Lat float64 `json:"lat"`
+	Lon float64 `json:"lon"`
+}
+
+// CustomizationChoice represents a customization choice for a menu item
+type CustomizationChoice struct {
+	ID          uuid.UUID `json:"id" db:"id"`
+	MenuItemID  uuid.UUID `json:"menu_item_id" db:"menu_item_id"`
+	Name        string    `json:"name" db:"name"`
+	IsRequired  bool      `json:"is_required" db:"is_required"`
+	MinChoices  int       `json:"min_choices" db:"min_choices"`
+	MaxChoices  int       `json:"max_choices" db:"max_choices"`
+	DisplayOrder int      `json:"display_order" db:"display_order"`
+	CreatedAt   time.Time `json:"created_at" db:"created_at"`
+	UpdatedAt   time.Time `json:"updated_at" db:"updated_at"`
+}
+
+// CustomizationOption represents a customization option within a choice
+type CustomizationOption struct {
+	ID          uuid.UUID       `json:"id" db:"id"`
+	ChoiceID    uuid.UUID       `json:"choice_id" db:"choice_id"`
+	Label       string          `json:"label" db:"label"`
+	PriceDelta  decimal.Decimal `json:"price_delta" db:"price_delta"`
+	IsDefault   bool            `json:"is_default" db:"is_default"`
+	DisplayOrder int            `json:"display_order" db:"display_order"`
+	CreatedAt   time.Time       `json:"created_at" db:"created_at"`
+	UpdatedAt   time.Time       `json:"updated_at" db:"updated_at"`
+}
+
+// Experiment represents an A/B experiment configuration
+type Experiment struct {
+	ID           uuid.UUID `json:"id" db:"id"`
+	Key          string    `json:"key" db:"experiment_key"`
+	Name         string    `json:"name" db:"name"`
+	Description  string    `json:"description,omitempty" db:"description"`
+	Variants     []string  `json:"variants" db:"variants"`
+	TrafficSplit []int     `json:"traffic_split" db:"traffic_split"`
+	IsActive     bool      `json:"is_active" db:"is_active"`
+	StartDate    *time.Time `json:"start_date,omitempty" db:"start_date"`
+	EndDate      *time.Time `json:"end_date,omitempty" db:"end_date"`
+	CreatedAt    time.Time `json:"created_at" db:"created_at"`
+	UpdatedAt    time.Time `json:"updated_at" db:"updated_at"`
+}
+
+// ExperimentAssignment represents a user's assignment to an experiment variant
+type ExperimentAssignment struct {
+	ID            uuid.UUID `json:"id" db:"id"`
+	ExperimentKey string    `json:"experiment_key" db:"experiment_key"`
+	UserID        uuid.UUID `json:"user_id" db:"user_id"`
+	Variant       string    `json:"variant" db:"variant"`
+	Bucket        int       `json:"bucket" db:"bucket"`
+	AssignedAt    time.Time `json:"assigned_at" db:"assigned_at"`
+	CreatedAt     time.Time `json:"created_at" db:"created_at"`
+}
+
+// StockReservation represents a stock reservation with Redis mirror
+type StockReservation struct {
+	ID          uuid.UUID  `json:"id" db:"id"`
+	MenuItemID  uuid.UUID  `json:"menu_item_id" db:"menu_item_id"`
+	Quantity    int        `json:"quantity" db:"quantity"`
+	OrderID     *uuid.UUID `json:"order_id,omitempty" db:"order_id"`
+	Status      string     `json:"status" db:"status"` // pending, confirmed, released, expired
+	ExpiresAt   *time.Time `json:"expires_at,omitempty" db:"expires_at"`
+	CreatedAt   time.Time  `json:"created_at" db:"created_at"`
+	UpdatedAt   time.Time  `json:"updated_at" db:"updated_at"`
+}
