@@ -28,13 +28,18 @@ func (h *AuthHandler) RegisterRoutes(router fiber.Router) {
 	auth.Post("/refresh", h.RefreshToken)
 	auth.Post("/logout", h.Logout)
 
+	// Encryption key for client-side password encryption
+	auth.Get("/encryption-key", h.GetEncryptionKey)
+
 	// Email verification
+	auth.Get("/verify-email", h.VerifyEmail)
 	auth.Post("/verify-email", h.VerifyEmail)
 	auth.Post("/resend-verification", h.ResendVerification)
 
 	// Password reset
 	auth.Post("/forgot-password", h.RequestPasswordReset)
 	auth.Post("/reset-password", h.ResetPassword)
+	auth.Post("/change-password", h.ChangePassword)
 
 	// MFA
 	auth.Post("/mfa/enable", h.EnableMFA)
@@ -46,13 +51,15 @@ func (h *AuthHandler) RegisterRoutes(router fiber.Router) {
 	auth.Delete("/sessions/:session_id", h.RevokeSession)
 	auth.Delete("/sessions", h.RevokeAllSessions)
 
-	// Password reset
-	auth.Post("/forgot-password", h.RequestPasswordReset)
-	auth.Post("/reset-password", h.ResetPassword)
+	// Phone authentication
+	auth.Post("/register/phone", h.RegisterPhone)
+	auth.Post("/resend-phone-otp", h.ResendPhoneOtp)
+	auth.Post("/verify-phone", h.VerifyPhone)
+	auth.Post("/send-phone-login-otp", h.SendPhoneLoginOtp)
+	auth.Post("/verify-phone-login", h.VerifyPhoneLogin)
 
-	// Email verification
-	auth.Get("/verify-email", h.VerifyEmail)
-	auth.Post("/resend-verification", h.ResendVerification)
+	// Profile completion
+	auth.Post("/complete-profile", h.CompleteProfile)
 }
 
 func (h *AuthHandler) Register(c *fiber.Ctx) error {
@@ -258,6 +265,130 @@ func (h *AuthHandler) RevokeAllSessions(c *fiber.Ctx) error {
 	return c.SendStatus(204)
 }
 
+func (h *AuthHandler) GetEncryptionKey(c *fiber.Ctx) error {
+	resp, err := h.authSvc.GetEncryptionKey(c.Context())
+	if err != nil {
+		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+	}
+	return c.JSON(resp)
+}
+
+func (h *AuthHandler) ChangePassword(c *fiber.Ctx) error {
+	userID := c.Locals("user_id").(uuid.UUID)
+
+	var req ChangePasswordRequest
+	if err := c.BodyParser(&req); err != nil {
+		return c.Status(400).JSON(fiber.Map{"error": err.Error()})
+	}
+
+	err := h.authSvc.ChangePassword(c.Context(), userID, req.OldPassword, req.NewPassword)
+	if err != nil {
+		return c.Status(400).JSON(fiber.Map{"error": err.Error()})
+	}
+
+	return c.JSON(fiber.Map{"message": "Password changed successfully"})
+}
+
+func (h *AuthHandler) RegisterPhone(c *fiber.Ctx) error {
+	var req RegisterPhoneRequest
+	if err := c.BodyParser(&req); err != nil {
+		return c.Status(400).JSON(fiber.Map{"error": err.Error()})
+	}
+
+	resp, err := h.authSvc.RegisterPhone(c.Context(), &service.RegisterPhoneRequest{
+		PhoneNumber: req.PhoneNumber,
+	})
+	if err != nil {
+		return c.Status(400).JSON(fiber.Map{"error": err.Error()})
+	}
+
+	return c.Status(201).JSON(resp)
+}
+
+func (h *AuthHandler) ResendPhoneOtp(c *fiber.Ctx) error {
+	var req ResendPhoneOtpRequest
+	if err := c.BodyParser(&req); err != nil {
+		return c.Status(400).JSON(fiber.Map{"error": err.Error()})
+	}
+
+	err := h.authSvc.ResendPhoneOtp(c.Context(), req.PhoneNumber, req.Channel)
+	if err != nil {
+		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+	}
+
+	return c.JSON(fiber.Map{"message": "OTP resent"})
+}
+
+func (h *AuthHandler) VerifyPhone(c *fiber.Ctx) error {
+	var req VerifyPhoneRequest
+	if err := c.BodyParser(&req); err != nil {
+		return c.Status(400).JSON(fiber.Map{"error": err.Error()})
+	}
+
+	resp, err := h.authSvc.VerifyPhone(c.Context(), &service.VerifyPhoneRequest{
+		PhoneNumber: req.PhoneNumber,
+		Code:        req.Code,
+	})
+	if err != nil {
+		return c.Status(401).JSON(fiber.Map{"error": err.Error()})
+	}
+
+	return c.JSON(resp)
+}
+
+func (h *AuthHandler) SendPhoneLoginOtp(c *fiber.Ctx) error {
+	var req SendPhoneLoginOtpRequest
+	if err := c.BodyParser(&req); err != nil {
+		return c.Status(400).JSON(fiber.Map{"error": err.Error()})
+	}
+
+	resp, err := h.authSvc.SendPhoneLoginOtp(c.Context(), &service.SendPhoneLoginOtpRequest{
+		PhoneNumber: req.PhoneNumber,
+		Channel:     req.Channel,
+	})
+	if err != nil {
+		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+	}
+
+	return c.JSON(resp)
+}
+
+func (h *AuthHandler) VerifyPhoneLogin(c *fiber.Ctx) error {
+	var req VerifyPhoneLoginRequest
+	if err := c.BodyParser(&req); err != nil {
+		return c.Status(400).JSON(fiber.Map{"error": err.Error()})
+	}
+
+	resp, err := h.authSvc.VerifyPhoneLogin(c.Context(), &service.VerifyPhoneLoginRequest{
+		PhoneNumber: req.PhoneNumber,
+		Code:        req.Code,
+	})
+	if err != nil {
+		return c.Status(401).JSON(fiber.Map{"error": err.Error()})
+	}
+
+	return c.JSON(resp)
+}
+
+func (h *AuthHandler) CompleteProfile(c *fiber.Ctx) error {
+	userID := c.Locals("user_id").(uuid.UUID)
+
+	var req CompleteProfileRequest
+	if err := c.BodyParser(&req); err != nil {
+		return c.Status(400).JSON(fiber.Map{"error": err.Error()})
+	}
+
+	err := h.authSvc.CompleteProfile(c.Context(), userID, &service.CompleteProfileRequest{
+		Email:    req.Email,
+		FullName: req.FullName,
+	})
+	if err != nil {
+		return c.Status(400).JSON(fiber.Map{"error": err.Error()})
+	}
+
+	return c.JSON(fiber.Map{"message": "Profile completed successfully"})
+}
+
 type RegisterRequest struct {
 	Email      string `json:"email"`
 	Password   string `json:"password"`
@@ -298,5 +429,39 @@ type DisableMFARequest struct {
 
 type ResendVerificationRequest struct {
 	Email string `json:"email"`
+}
+
+type ChangePasswordRequest struct {
+	OldPassword string `json:"old_password"`
+	NewPassword string `json:"new_password"`
+}
+
+type RegisterPhoneRequest struct {
+	PhoneNumber string `json:"phone_number"`
+}
+
+type ResendPhoneOtpRequest struct {
+	PhoneNumber string `json:"phone_number"`
+	Channel     string `json:"channel"`
+}
+
+type VerifyPhoneRequest struct {
+	PhoneNumber string `json:"phone_number"`
+	Code        string `json:"code"`
+}
+
+type SendPhoneLoginOtpRequest struct {
+	PhoneNumber string `json:"phone_number"`
+	Channel     string `json:"channel"`
+}
+
+type VerifyPhoneLoginRequest struct {
+	PhoneNumber string `json:"phone_number"`
+	Code        string `json:"code"`
+}
+
+type CompleteProfileRequest struct {
+	Email    string `json:"email"`
+	FullName string `json:"full_name"`
 }
 
