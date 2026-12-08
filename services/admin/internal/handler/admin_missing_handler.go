@@ -14,12 +14,12 @@ import (
 
 type AdminMissingHandler struct {
 	service  *service.AdminService
-	authSvc  *auth.AuthService
+	authSvc  auth.AuthService
 	metrics  interface{}
 	tracer   trace.Tracer
 }
 
-func NewAdminMissingHandler(svc *service.AdminService, authSvc *auth.AuthService, metrics interface{}, tracer trace.Tracer) *AdminMissingHandler {
+func NewAdminMissingHandler(svc *service.AdminService, authSvc auth.AuthService, metrics interface{}, tracer trace.Tracer) *AdminMissingHandler {
 	return &AdminMissingHandler{
 		service: svc,
 		authSvc: authSvc,

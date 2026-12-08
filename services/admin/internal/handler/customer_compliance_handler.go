@@ -15,12 +15,12 @@ import (
 
 type CustomerComplianceHandler struct {
 	service *service.AdminService
-	authSvc *auth.AuthService
+	authSvc auth.AuthService
 	metrics interface{}
 	tracer  trace.Tracer
 }
 
-func NewCustomerComplianceHandler(svc *service.AdminService, authSvc *auth.AuthService, metrics interface{}, tracer trace.Tracer) *CustomerComplianceHandler {
+func NewCustomerComplianceHandler(svc *service.AdminService, authSvc auth.AuthService, metrics interface{}, tracer trace.Tracer) *CustomerComplianceHandler {
 	return &CustomerComplianceHandler{service: svc, authSvc: authSvc, metrics: metrics, tracer: tracer}
 }
 

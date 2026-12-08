@@ -13,12 +13,12 @@ import (
 
 type AnalyticsExportHandler struct {
 	service *service.AdminService
-	authSvc *auth.AuthService
+	authSvc auth.AuthService
 	metrics interface{}
 	tracer  trace.Tracer
 }
 
-func NewAnalyticsExportHandler(svc *service.AdminService, authSvc *auth.AuthService, metrics interface{}, tracer trace.Tracer) *AnalyticsExportHandler {
+func NewAnalyticsExportHandler(svc *service.AdminService, authSvc auth.AuthService, metrics interface{}, tracer trace.Tracer) *AnalyticsExportHandler {
 	return &AnalyticsExportHandler{service: svc, authSvc: authSvc, metrics: metrics, tracer: tracer}
 }
 

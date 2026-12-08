@@ -17,12 +17,12 @@ import (
 
 type AdminHandler struct {
 	service           *service.AdminService
-	authSvc            *auth.AuthService
+	authSvc            auth.AuthService
 	metrics            interface{}
 	tracer             trace.Tracer
 }
 
-func NewAdminHandler(svc *service.AdminService, authSvc *auth.AuthService, metrics interface{}, tracer trace.Tracer) *AdminHandler {
+func NewAdminHandler(svc *service.AdminService, authSvc auth.AuthService, metrics interface{}, tracer trace.Tracer) *AdminHandler {
 	handler := &AdminHandler{
 		service: svc,
 		authSvc: authSvc,
