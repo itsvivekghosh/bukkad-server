@@ -101,6 +101,20 @@ func DefaultRetryConfig() RetryConfig {
 func Retry(ctx context.Context, cfg RetryConfig, fn func() error) error {
 	var lastErr error
 
+	retryable := cfg.Retryable
+	if retryable == nil {
+		retryable = func(err error) bool {
+			if err == nil {
+				return false
+			}
+			// Don't retry on context cancellation
+			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+				return false
+			}
+			return true
+		}
+	}
+
 	for attempt := 0; attempt <= cfg.MaxRetries; attempt++ {
 		err := fn()
 		if err == nil {
@@ -110,7 +124,7 @@ func Retry(ctx context.Context, cfg RetryConfig, fn func() error) error {
 		lastErr = err
 
 		// Check if error is retryable
-		if !cfg.Retryable(err) {
+		if !retryable(err) {
 			return err
 		}
 
