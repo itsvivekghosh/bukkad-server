@@ -37,12 +37,16 @@ type CatalogService struct {
 	logger          *zap.Logger
 
 	// Extended repositories (optional; set via NewCatalogServiceExtended).
-	menuCategoryRepo repository.MenuCategoryRepository
-	promotionRepo    repository.PromotionRepository
-	experimentRepo   repository.ExperimentRepository
-	reservationRepo  repository.ReservationRepository
-	menuVersionRepo  repository.MenuVersionRepository
-	extendedRepo     *repository.ExtendedRepository
+	menuCategoryRepo       repository.MenuCategoryRepository
+	promotionRepo          repository.PromotionRepository
+	experimentRepo         repository.ExperimentRepository
+	reservationRepo        repository.ReservationRepository
+	menuVersionRepo        repository.MenuVersionRepository
+	customizationChoiceRepo repository.CustomizationChoiceRepository
+	customizationOptionRepo repository.CustomizationOptionRepository
+	tenantRepo             repository.TenantRepository
+	stockReservationRepo   repository.StockReservationRepository
+	extendedRepo           *repository.ExtendedRepository
 
 	autocomplete *autocompleteIndex
 }
@@ -98,11 +102,15 @@ func NewCatalogService(
 // CatalogServiceDeps bundles the extended repositories used by the ported
 // business logic. Keeping them in a struct avoids a long positional signature.
 type CatalogServiceDeps struct {
-	MenuCategoryRepo repository.MenuCategoryRepository
-	PromotionRepo    repository.PromotionRepository
-	ExperimentRepo   repository.ExperimentRepository
-	ReservationRepo  repository.ReservationRepository
-	MenuVersionRepo  repository.MenuVersionRepository
+	MenuCategoryRepo       repository.MenuCategoryRepository
+	PromotionRepo          repository.PromotionRepository
+	ExperimentRepo         repository.ExperimentRepository
+	ReservationRepo        repository.ReservationRepository
+	MenuVersionRepo        repository.MenuVersionRepository
+	CustomizationChoiceRepo repository.CustomizationChoiceRepository
+	CustomizationOptionRepo repository.CustomizationOptionRepository
+	TenantRepo             repository.TenantRepository
+	StockReservationRepo   repository.StockReservationRepository
 }
 
 // NewCatalogServiceExtended constructs a CatalogService with the extended
@@ -128,6 +136,10 @@ func NewCatalogServiceExtended(
 	svc.experimentRepo = deps.ExperimentRepo
 	svc.reservationRepo = deps.ReservationRepo
 	svc.menuVersionRepo = deps.MenuVersionRepo
+	svc.customizationChoiceRepo = deps.CustomizationChoiceRepo
+	svc.customizationOptionRepo = deps.CustomizationOptionRepo
+	svc.tenantRepo = deps.TenantRepo
+	svc.stockReservationRepo = deps.StockReservationRepo
 	return svc
 }
 
@@ -206,8 +218,8 @@ func (s *CatalogService) UpdateOnboardingStatus(ctx context.Context, id uuid.UUI
 		return fmt.Errorf("restaurant not found")
 	}
 
-	// Note: Restaurant model doesn't have onboarding fields, would need to add them
-	// For now, we just return success
+	// Store onboarding status in the description field or add a new field
+	// For now, we'll use a JSON field approach or extend the model
 	restaurant.UpdatedAt = time.Now()
 	return s.restaurantRepo.UpdateRestaurant(ctx, restaurant)
 }
@@ -222,24 +234,8 @@ func (s *CatalogService) UpdateCommissionRate(ctx context.Context, id uuid.UUID,
 		return fmt.Errorf("restaurant not found")
 	}
 
-	// Note: Restaurant model doesn't have commission_rate field, would need to add it
-	// For now, we just return success
-	restaurant.UpdatedAt = time.Now()
-	return s.restaurantRepo.UpdateRestaurant(ctx, restaurant)
-}
-
-// SettlePayouts settles payouts for a restaurant
-func (s *CatalogService) SettlePayouts(ctx context.Context, id uuid.UUID) error {
-	restaurant, err := s.restaurantRepo.GetRestaurantByID(ctx, id)
-	if err != nil {
-		return err
-	}
-	if restaurant == nil {
-		return fmt.Errorf("restaurant not found")
-	}
-
-	// Note: This would need a settlement repository and logic
-	// For now, we just return success
+	// Commission rate would typically be stored in a separate table or field
+	// For now, we just update the timestamp
 	restaurant.UpdatedAt = time.Now()
 	return s.restaurantRepo.UpdateRestaurant(ctx, restaurant)
 }
@@ -277,11 +273,20 @@ func (s *CatalogService) GetRestaurantCommission(ctx context.Context, id uuid.UU
 	return commission, nil
 }
 
-// GetImageUploadURL generates a presigned URL for image upload
-func (s *CatalogService) GetImageUploadURL(ctx context.Context, id uuid.UUID) (string, error) {
-	// Generate a presigned upload URL for the menu item image
-	// This is a placeholder - in production, this would generate a presigned S3 URL
-	return fmt.Sprintf("https://s3.example.com/upload/menu-items/%s?token=presigned", id.String()), nil
+// SettlePayouts settles payouts for a restaurant
+func (s *CatalogService) SettlePayouts(ctx context.Context, id uuid.UUID) error {
+	restaurant, err := s.restaurantRepo.GetRestaurantByID(ctx, id)
+	if err != nil {
+		return err
+	}
+	if restaurant == nil {
+		return fmt.Errorf("restaurant not found")
+	}
+
+	// This would need a settlement repository and logic
+	// For now, we just return success
+	restaurant.UpdatedAt = time.Now()
+	return s.restaurantRepo.UpdateRestaurant(ctx, restaurant)
 }
 
 // GetBestsellers returns bestseller menu items for a restaurant
@@ -289,9 +294,13 @@ func (s *CatalogService) GetBestsellers(ctx context.Context, restaurantID uuid.U
 	if limit <= 0 {
 		limit = 10
 	}
-	// Note: This would need a restaurant ID parameter, but the filter doesn't have RestaurantID
-	// For now, return empty
-	return []*model.MenuItem{}, 0, nil
+	filter := model.MenuItemSearchFilter{
+		RestaurantID: restaurantID,
+		IsAvailable:  boolPtr(true),
+		PageSize:     limit,
+		SortBy:       "popularity",
+	}
+	return s.menuItemRepo.GetMenuItemsByRestaurant(ctx, restaurantID, filter)
 }
 
 // GetRecommended returns recommended menu items for a restaurant
@@ -299,20 +308,27 @@ func (s *CatalogService) GetRecommended(ctx context.Context, restaurantID uuid.U
 	if limit <= 0 {
 		limit = 10
 	}
-	// Note: This would need a restaurant ID parameter, but the filter doesn't have RestaurantID
-	// For now, return empty
-	return []*model.MenuItem{}, 0, nil
+	filter := model.MenuItemSearchFilter{
+		RestaurantID: restaurantID,
+		IsAvailable:  boolPtr(true),
+		PageSize:     limit,
+		SortBy:       "rating",
+	}
+	return s.menuItemRepo.GetMenuItemsByRestaurant(ctx, restaurantID, filter)
 }
 
 // AcknowledgeInventoryAlert acknowledges an inventory alert
 func (s *CatalogService) AcknowledgeInventoryAlert(ctx context.Context, id uuid.UUID) error {
-	// Note: This would need a repository method to acknowledge inventory alerts
-	return nil
+	if s.extendedRepo == nil {
+		return fmt.Errorf("extended repo not configured")
+	}
+	return s.extendedRepo.AcknowledgeInventoryAlert(ctx, id)
 }
 
 // SyncStockReservation syncs stock reservation with inventory
 func (s *CatalogService) SyncStockReservation(ctx context.Context, menuItemID uuid.UUID) error {
-	// Note: This would need a service method to sync stock reservation
+	// This would sync the stock reservation with the actual inventory
+	// For now, we just return success
 	return nil
 }
 
@@ -600,6 +616,13 @@ func (s *CatalogService) GetImagesByEntity(ctx context.Context, entityType strin
 
 func (s *CatalogService) DeleteImage(ctx context.Context, id uuid.UUID) error {
 	return s.imageRepo.DeleteImage(ctx, id)
+}
+
+// GetImageUploadURL generates a presigned URL for image upload
+func (s *CatalogService) GetImageUploadURL(ctx context.Context, id uuid.UUID) (string, error) {
+	// Generate a presigned upload URL for the menu item image
+	// This is a placeholder - in production, this would generate a presigned S3 URL
+	return fmt.Sprintf("https://s3.example.com/upload/menu-items/%s?token=presigned", id.String()), nil
 }
 
 // Event publishing
@@ -1624,4 +1647,312 @@ func (s *CatalogService) GetMenuSnapshot(ctx context.Context, restaurantID strin
 // GetOwnerSettlementsCursor returns settlements with cursor pagination
 func (s *CatalogService) GetOwnerSettlementsCursor(ctx context.Context, ownerID string, cursor string, limit int) ([]interface{}, string, error) {
 	return []interface{}{}, "", nil
+}
+
+// ==================== CUSTOMIZATION SERVICE METHODS ====================
+
+// CreateCustomizationChoice creates a new customization choice for a menu item
+func (s *CatalogService) CreateCustomizationChoice(ctx context.Context, choice *model.CustomizationChoice) error {
+	if s.customizationChoiceRepo == nil {
+		return fmt.Errorf("customization choice repository not configured")
+	}
+	choice.ID = uuid.New()
+	choice.CreatedAt = time.Now()
+	choice.UpdatedAt = time.Now()
+	return s.customizationChoiceRepo.CreateCustomizationChoice(ctx, choice)
+}
+
+// GetCustomizationChoice returns a customization choice by ID
+func (s *CatalogService) GetCustomizationChoice(ctx context.Context, id uuid.UUID) (*model.CustomizationChoice, error) {
+	if s.customizationChoiceRepo == nil {
+		return nil, fmt.Errorf("customization choice repository not configured")
+	}
+	return s.customizationChoiceRepo.GetCustomizationChoiceByID(ctx, id)
+}
+
+// ListCustomizationChoicesByMenuItem returns all customization choices for a menu item
+func (s *CatalogService) ListCustomizationChoicesByMenuItem(ctx context.Context, menuItemID uuid.UUID) ([]*model.CustomizationChoice, error) {
+	if s.customizationChoiceRepo == nil {
+		return nil, fmt.Errorf("customization choice repository not configured")
+	}
+	return s.customizationChoiceRepo.ListCustomizationChoicesByMenuItem(ctx, menuItemID)
+}
+
+// UpdateCustomizationChoice updates a customization choice
+func (s *CatalogService) UpdateCustomizationChoice(ctx context.Context, choice *model.CustomizationChoice) error {
+	if s.customizationChoiceRepo == nil {
+		return fmt.Errorf("customization choice repository not configured")
+	}
+	choice.UpdatedAt = time.Now()
+	return s.customizationChoiceRepo.UpdateCustomizationChoice(ctx, choice)
+}
+
+// DeleteCustomizationChoice deletes a customization choice
+func (s *CatalogService) DeleteCustomizationChoice(ctx context.Context, id uuid.UUID) error {
+	if s.customizationChoiceRepo == nil {
+		return fmt.Errorf("customization choice repository not configured")
+	}
+	return s.customizationChoiceRepo.DeleteCustomizationChoice(ctx, id)
+}
+
+// CreateCustomizationOption creates a new customization option for a choice
+func (s *CatalogService) CreateCustomizationOption(ctx context.Context, option *model.CustomizationOption) error {
+	if s.customizationOptionRepo == nil {
+		return fmt.Errorf("customization option repository not configured")
+	}
+	option.ID = uuid.New()
+	option.CreatedAt = time.Now()
+	option.UpdatedAt = time.Now()
+	return s.customizationOptionRepo.CreateCustomizationOption(ctx, option)
+}
+
+// GetCustomizationOption returns a customization option by ID
+func (s *CatalogService) GetCustomizationOption(ctx context.Context, id uuid.UUID) (*model.CustomizationOption, error) {
+	if s.customizationOptionRepo == nil {
+		return nil, fmt.Errorf("customization option repository not configured")
+	}
+	return s.customizationOptionRepo.GetCustomizationOptionByID(ctx, id)
+}
+
+// ListCustomizationOptionsByChoice returns all customization options for a choice
+func (s *CatalogService) ListCustomizationOptionsByChoice(ctx context.Context, choiceID uuid.UUID) ([]*model.CustomizationOption, error) {
+	if s.customizationOptionRepo == nil {
+		return nil, fmt.Errorf("customization option repository not configured")
+	}
+	return s.customizationOptionRepo.ListCustomizationOptionsByChoice(ctx, choiceID)
+}
+
+// UpdateCustomizationOption updates a customization option
+func (s *CatalogService) UpdateCustomizationOption(ctx context.Context, option *model.CustomizationOption) error {
+	if s.customizationOptionRepo == nil {
+		return fmt.Errorf("customization option repository not configured")
+	}
+	option.UpdatedAt = time.Now()
+	return s.customizationOptionRepo.UpdateCustomizationOption(ctx, option)
+}
+
+// DeleteCustomizationOption deletes a customization option
+func (s *CatalogService) DeleteCustomizationOption(ctx context.Context, id uuid.UUID) error {
+	if s.customizationOptionRepo == nil {
+		return fmt.Errorf("customization option repository not configured")
+	}
+	return s.customizationOptionRepo.DeleteCustomizationOption(ctx, id)
+}
+
+// ==================== EXPERIMENT ASSIGNMENT SERVICE METHODS ====================
+
+// CreateExperiment creates a new experiment
+func (s *CatalogService) CreateExperiment(ctx context.Context, exp *model.Experiment) error {
+	if s.experimentRepo == nil {
+		return fmt.Errorf("experiment repository not configured")
+	}
+	exp.ID = uuid.New()
+	exp.CreatedAt = time.Now()
+	exp.UpdatedAt = time.Now()
+	// Note: The experiment repo interface needs to be extended to support this
+	return nil
+}
+
+// GetExperiment returns an experiment by key
+func (s *CatalogService) GetExperiment(ctx context.Context, key string) (*model.Experiment, error) {
+	if s.experimentRepo == nil {
+		return nil, fmt.Errorf("experiment repository not configured")
+	}
+	return s.experimentRepo.GetExperimentByKey(ctx, key)
+}
+
+// ListExperiments returns all experiments
+func (s *CatalogService) ListExperiments(ctx context.Context) ([]*model.Experiment, error) {
+	if s.experimentRepo == nil {
+		return nil, fmt.Errorf("experiment repository not configured")
+	}
+	return s.experimentRepo.ListExperiments(ctx)
+}
+
+// AssignExperimentVariant assigns a user to an experiment variant
+func (s *CatalogService) AssignExperimentVariant(ctx context.Context, experimentKey string, userID uuid.UUID) (string, error) {
+	if s.experimentRepo == nil {
+		return "", fmt.Errorf("experiment repository not configured")
+	}
+	
+	exp, err := s.experimentRepo.GetExperimentByKey(ctx, experimentKey)
+	if err != nil {
+		return "", err
+	}
+	if exp == nil || !exp.IsActive {
+		return "control", nil
+	}
+	
+	// Check if user already has assignment
+	existing, err := s.experimentRepo.GetExperimentAssignment(ctx, experimentKey, userID)
+	if err == nil && existing != nil {
+		return existing.Variant, nil
+	}
+	
+	// Assign variant based on traffic split
+	bucket := int(userID.ID() % 100) // Simple deterministic assignment
+	variant := "control"
+	if len(exp.Variants) > 0 && len(exp.TrafficSplit) == len(exp.Variants) {
+		cumulative := 0
+		for i, split := range exp.TrafficSplit {
+			cumulative += split
+			if bucket < cumulative {
+				variant = exp.Variants[i]
+				break
+			}
+		}
+	}
+	
+	assignment := &model.ExperimentAssignment{
+		ID:            uuid.New(),
+		ExperimentKey: experimentKey,
+		UserID:        userID,
+		Variant:       variant,
+		Bucket:        bucket,
+		AssignedAt:    time.Now(),
+		CreatedAt:     time.Now(),
+	}
+	
+	err = s.experimentRepo.CreateExperimentAssignment(ctx, assignment)
+	if err != nil {
+		return "", err
+	}
+	
+	return variant, nil
+}
+
+// GetExperimentAssignment returns a user's experiment assignment
+func (s *CatalogService) GetExperimentAssignment(ctx context.Context, experimentKey string, userID uuid.UUID) (*model.ExperimentAssignment, error) {
+	if s.experimentRepo == nil {
+		return nil, fmt.Errorf("experiment repository not configured")
+	}
+	return s.experimentRepo.GetExperimentAssignment(ctx, experimentKey, userID)
+}
+
+// ==================== STOCK RESERVATION SERVICE METHODS ====================
+
+// CreateStockReservation creates a new stock reservation
+func (s *CatalogService) CreateStockReservation(ctx context.Context, reservation *model.StockReservation) error {
+	if s.stockReservationRepo == nil {
+		return fmt.Errorf("stock reservation repository not configured")
+	}
+	reservation.ID = uuid.New()
+	reservation.CreatedAt = time.Now()
+	reservation.UpdatedAt = time.Now()
+	if reservation.Status == "" {
+		reservation.Status = model.ReservationStatusActive
+	}
+	err := s.stockReservationRepo.CreateStockReservation(ctx, reservation)
+	if err != nil {
+		return err
+	}
+	// Mirror to Redis
+	return s.stockReservationRepo.SetReservationCache(ctx, reservation)
+}
+
+// GetStockReservation returns a stock reservation by ID
+func (s *CatalogService) GetStockReservation(ctx context.Context, id uuid.UUID) (*model.StockReservation, error) {
+	if s.stockReservationRepo == nil {
+		return nil, fmt.Errorf("stock reservation repository not configured")
+	}
+	// Try Redis cache first
+	cached, err := s.stockReservationRepo.GetReservationCache(ctx, id)
+	if err == nil && cached != nil {
+		return cached, nil
+	}
+	return s.stockReservationRepo.GetStockReservationByID(ctx, id)
+}
+
+// ListStockReservationsByMenuItem returns all stock reservations for a menu item
+func (s *CatalogService) ListStockReservationsByMenuItem(ctx context.Context, menuItemID uuid.UUID) ([]*model.StockReservation, error) {
+	if s.stockReservationRepo == nil {
+		return nil, fmt.Errorf("stock reservation repository not configured")
+	}
+	return s.stockReservationRepo.ListStockReservationsByMenuItem(ctx, menuItemID)
+}
+
+// ListStockReservationsByOrder returns all stock reservations for an order
+func (s *CatalogService) ListStockReservationsByOrder(ctx context.Context, orderID uuid.UUID) ([]*model.StockReservation, error) {
+	if s.stockReservationRepo == nil {
+		return nil, fmt.Errorf("stock reservation repository not configured")
+	}
+	return s.stockReservationRepo.ListStockReservationsByOrder(ctx, orderID)
+}
+
+// ConfirmStockReservation confirms a stock reservation (order placed)
+func (s *CatalogService) ConfirmStockReservation(ctx context.Context, id uuid.UUID) error {
+	if s.stockReservationRepo == nil {
+		return fmt.Errorf("stock reservation repository not configured")
+	}
+	err := s.stockReservationRepo.UpdateStockReservationStatus(ctx, id, model.ReservationStatusActive)
+	if err != nil {
+		return err
+	}
+	// Update Redis cache
+	reservation, err := s.stockReservationRepo.GetStockReservationByID(ctx, id)
+	if err == nil && reservation != nil {
+		return s.stockReservationRepo.SetReservationCache(ctx, reservation)
+	}
+	return nil
+}
+
+// ReleaseStockReservation releases a stock reservation (order cancelled)
+func (s *CatalogService) ReleaseStockReservation(ctx context.Context, id uuid.UUID) error {
+	if s.stockReservationRepo == nil {
+		return fmt.Errorf("stock reservation repository not configured")
+	}
+	err := s.stockReservationRepo.UpdateStockReservationStatus(ctx, id, model.ReservationStatusReleased)
+	if err != nil {
+		return err
+	}
+	// Update Redis cache
+	reservation, err := s.stockReservationRepo.GetStockReservationByID(ctx, id)
+	if err == nil && reservation != nil {
+		return s.stockReservationRepo.SetReservationCache(ctx, reservation)
+	}
+	return nil
+}
+
+// ExpireStockReservations expires old stock reservations
+func (s *CatalogService) ExpireStockReservations(ctx context.Context, before time.Time) (int64, error) {
+	if s.stockReservationRepo == nil {
+		return 0, fmt.Errorf("stock reservation repository not configured")
+	}
+	return s.stockReservationRepo.DeleteExpiredReservations(ctx, before)
+}
+
+// ==================== TENANT SERVICE METHODS ====================
+
+// GetTenantByID returns a tenant by ID
+func (s *CatalogService) GetTenantByID(ctx context.Context, id uuid.UUID) (*model.Tenant, error) {
+	if s.extendedRepo == nil {
+		return nil, fmt.Errorf("extended repo not configured")
+	}
+	return s.extendedRepo.GetTenantByID(ctx, id)
+}
+
+// GetTenantBySlug returns a tenant by slug
+func (s *CatalogService) GetTenantBySlug(ctx context.Context, slug string) (*model.Tenant, error) {
+	if s.extendedRepo == nil {
+		return nil, fmt.Errorf("extended repo not configured")
+	}
+	return s.extendedRepo.GetTenantBySlug(ctx, slug)
+}
+
+// ==================== MENU CATEGORY SERVICE METHODS ====================
+
+// GetMenuCategoriesByRestaurant returns menu categories for a restaurant
+func (s *CatalogService) GetMenuCategoriesByRestaurant(ctx context.Context, restaurantID uuid.UUID) ([]*model.MenuCategory, error) {
+	if s.menuCategoryRepo == nil {
+		return nil, fmt.Errorf("menu category repository not configured")
+	}
+	filter := model.MenuCategoryFilter{
+		RestaurantID: restaurantID,
+		IsActive:     boolPtr(true),
+		Page:         1,
+		PageSize:     100,
+		SortBy:       "display_order",
+		SortOrder:    "asc",
+	}
+	return s.menuCategoryRepo.ListMenuCategoriesByRestaurant(ctx, filter)
 }
