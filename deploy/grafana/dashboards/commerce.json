@@ -1,0 +1,133 @@
+{
+  "dashboard": {
+    "title": "Commerce Service Dashboard",
+    "uid": "bhukkad-commerce",
+    "tags": ["bhukkad", "commerce", "orders", "payments", "delivery"],
+    "timezone": "utc",
+    "panels": [
+      {
+        "id": 1,
+        "title": "Orders Created/Minute",
+        "type": "stat",
+        "gridPos": {"x": 0, "y": 0, "w": 6, "h": 4},
+        "targets": [{"expr": "rate(orders_created_total[5m]) * 60", "refId": "A"}]
+      },
+      {
+        "id": 2,
+        "title": "Orders Completed/Minute",
+        "type": "stat",
+        "gridPos": {"x": 6, "y": 0, "w": 6, "h": 4},
+        "targets": [{"expr": "rate(orders_completed_total[5m]) * 60", "refId": "A"}]
+      },
+      {
+        "id": 3,
+        "title": "Orders Cancelled/Minute",
+        "type": "stat",
+        "gridPos": {"x": 12, "y": 0, "w": 6, "h": 4},
+        "targets": [{"expr": "rate(orders_cancelled_total[5m]) * 60", "refId": "A"}]
+      },
+      {
+        "id": 4,
+        "title": "Order Value Distribution",
+        "type": "graph",
+        "gridPos": {"x": 0, "y": 4, "w": 12, "h": 8},
+        "targets": [{"expr": "rate(order_value_bucket[5m])", "legendFormat": "{{le}}", "refId": "A"}]
+      },
+      {
+        "id": 5,
+        "title": "Payments Success Rate",
+        "type": "graph",
+        "gridPos": {"x": 12, "y": 4, "w": 12, "h": 8},
+        "targets": [
+          {"expr": "sum(rate(payments_total{status=\"COMPLETED\"}[5m])) by (method) / sum(rate(payments_total[5m])) by (method) * 100", "legendFormat": "{{method}}", "refId": "A"}
+        ]
+      },
+      {
+        "id": 6,
+        "title": "Payment Amount Distribution",
+        "type": "graph",
+        "gridPos": {"x": 0, "y": 12, "w": 12, "h": 8},
+        "targets": [{"expr": "rate(payment_amount_bucket[5m])", "legendFormat": "{{le}}", "refId": "A"}]
+      },
+      {
+        "id": 7,
+        "title": "Delivery Assignment Rate",
+        "type": "graph",
+        "gridPos": {"x": 12, "y": 12, "w": 12, "h": 8},
+        "targets": [
+          {"expr": "rate(deliveries_assigned_total[5m])", "legendFormat": "{{zone_id}}", "refId": "A"},
+          {"expr": "rate(deliveries_completed_total[5m])", "legendFormat": "{{zone_id}} completed", "refId": "B"}
+        ]
+      },
+      {
+        "id": 8,
+        "title": "Delivery Duration (p50, p95, p99)",
+        "type": "graph",
+        "gridPos": {"x": 0, "y": 20, "w": 12, "h": 8},
+        "targets": [
+          {"expr": "histogram_quantile(0.50, sum(rate(delivery_duration_seconds_bucket[5m])) by (le, zone_id))", "legendFormat": "p50 {{zone_id}}", "refId": "A"},
+          {"expr": "histogram_quantile(0.95, sum(rate(delivery_duration_seconds_bucket[5m])) by (le, zone_id))", "legendFormat": "p95 {{zone_id}}", "refId": "B"},
+          {"expr": "histogram_quantile(0.99, sum(rate(delivery_duration_seconds_bucket[5m])) by (le, zone_id))", "legendFormat": "p99 {{zone_id}}", "refId": "C"}
+        ]
+      },
+      {
+        "id": 9,
+        "title": "Active Deliveries",
+        "type": "stat",
+        "gridPos": {"x": 12, "y": 20, "w": 6, "h": 4},
+        "targets": [{"expr": "deliveries_active", "refId": "A"}]
+      },
+      {
+        "id": 10,
+        "title": "Wallet Balance Distribution",
+        "type": "graph",
+        "gridPos": {"x": 18, "y": 20, "w": 6, "h": 8},
+        "targets": [{"expr": "rate(wallet_balance_bucket[5m])", "legendFormat": "{{le}}", "refId": "A"}]
+      },
+      {
+        "id": 11,
+        "title": "Refund Rate",
+        "type": "graph",
+        "gridPos": {"x": 0, "y": 28, "w": 12, "h": 8},
+        "targets": [
+          {"expr": "sum(rate(payments_total{status=\"REFUNDED\"}[5m])) by (method) / sum(rate(payments_total[5m])) by (method) * 100", "legendFormat": "{{method}}", "refId": "A"}
+        ]
+      },
+      {
+        "id": 12,
+        "title": "Disputes Open",
+        "type": "stat",
+        "gridPos": {"x": 12, "y": 28, "w": 6, "h": 4},
+        "targets": [{"expr": "disputes_open", "refId": "A"}]
+      },
+      {
+        "id": 13,
+        "title": "Settlement Processing",
+        "type": "graph",
+        "gridPos": {"x": 18, "y": 28, "w": 6, "h": 8},
+        "targets": [
+          {"expr": "rate(settlements_processed_total[5m])", "legendFormat": "Processed", "refId": "A"},
+          {"expr": "rate(settlements_failed_total[5m])", "legendFormat": "Failed", "refId": "B"}
+        ]
+      },
+      {
+        "id": 14,
+        "title": "Order Status Distribution",
+        "type": "piechart",
+        "gridPos": {"x": 12, "y": 36, "w": 12, "h": 8},
+        "targets": [
+          {"expr": "sum(orders_status_total) by (status)", "refId": "A"}
+        ]
+      },
+      {
+        "id": 15,
+        "title": "Cancellation Reasons",
+        "type": "piechart",
+        "gridPos": {"x": 0, "y": 36, "w": 12, "h": 8},
+        "targets": [{"expr": "sum(orders_cancelled_total) by (reason)", "refId": "A"}]
+      }
+    ],
+    "time": {"from": "now-1h", "to": "now"},
+    "refresh": "10s"
+  }
+}
