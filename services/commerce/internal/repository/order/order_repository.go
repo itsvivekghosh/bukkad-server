@@ -28,12 +28,12 @@ func (r *Repository) CreateOrder(ctx context.Context, o *order_domain.Order) (*o
 	defer cancel()
 
 	query := `
-		INSERT INTO orders (customer_id, restaurant_id, status, total_amount, currency, order_number, subtotal, delivery_fee, tax_amount, discount_amount, loyalty_points_redeemed, tip_amount, delivery_address_id, special_instructions, estimated_delivery_time, scheduled_at, live_eta_minutes, live_eta_at, wallet_amount_used, fulfillment_type, device_id, guest_phone, gift_message, recipient_name, recipient_phone, coupon_id, version, created_at, updated_at)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28)
+		INSERT INTO orders (customer_id, restaurant_id, restaurant_uuid, status, total_amount, currency, order_number, subtotal, delivery_fee, tax_amount, discount_amount, loyalty_points_redeemed, tip_amount, delivery_address_id, special_instructions, estimated_delivery_time, scheduled_at, live_eta_minutes, live_eta_at, wallet_amount_used, fulfillment_type, device_id, guest_phone, gift_message, recipient_name, recipient_phone, coupon_id, version, created_at, updated_at)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29)
 		RETURNING id
 	`
 	err := r.db.QueryRow(ctx, query,
-		o.CustomerID, o.RestaurantID, o.Status, o.TotalAmount, o.Currency, o.OrderNumber,
+		o.CustomerID, o.RestaurantID, o.RestaurantUUID, o.Status, o.TotalAmount, o.Currency, o.OrderNumber,
 		o.Subtotal, o.DeliveryFee, o.TaxAmount, o.DiscountAmount, o.LoyaltyPointsRedeemed,
 		o.TipAmount, o.DeliveryAddressID, o.SpecialInstructions, o.EstimatedDeliveryTime,
 		o.ScheduledAt, o.LiveETAMinutes, o.LiveETAAt, o.WalletAmountUsed, o.FulfillmentType,
@@ -51,7 +51,7 @@ func (r *Repository) GetOrderByID(ctx context.Context, id int64) (*order_domain.
 	defer cancel()
 
 	query := `
-		SELECT id, customer_id, restaurant_id, status, total_amount, currency, created_at, updated_at,
+		SELECT id, customer_id, restaurant_id, restaurant_uuid::text, status, total_amount, currency, created_at, updated_at,
 			order_number, subtotal, delivery_fee, tax_amount, discount_amount, loyalty_points_redeemed,
 			tip_amount, delivery_address_id, special_instructions, estimated_delivery_time,
 			scheduled_at, live_eta_minutes, live_eta_at, wallet_amount_used, fulfillment_type,
@@ -60,7 +60,7 @@ func (r *Repository) GetOrderByID(ctx context.Context, id int64) (*order_domain.
 	`
 	var o order_domain.Order
 	err := r.db.QueryRow(ctx, query, id).Scan(
-		&o.ID, &o.CustomerID, &o.RestaurantID, &o.Status, &o.TotalAmount, &o.Currency,
+		&o.ID, &o.CustomerID, &o.RestaurantID, &o.RestaurantUUID, &o.Status, &o.TotalAmount, &o.Currency,
 		&o.CreatedAt, &o.UpdatedAt, &o.OrderNumber, &o.Subtotal, &o.DeliveryFee,
 		&o.TaxAmount, &o.DiscountAmount, &o.LoyaltyPointsRedeemed, &o.TipAmount,
 		&o.DeliveryAddressID, &o.SpecialInstructions, &o.EstimatedDeliveryTime,
@@ -81,8 +81,9 @@ func (r *Repository) GetOrderByID(ctx context.Context, id int64) (*order_domain.
 // avoiding the N+1 pattern of fetching the order and then its items separately.
 //
 // Recommended composite indexes:
-//   CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_orders_pk ON orders(id);
-//   CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_order_items_order_id ON order_items(order_id);
+//
+//	CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_orders_pk ON orders(id);
+//	CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_order_items_order_id ON order_items(order_id);
 func (r *Repository) GetOrderWithItems(ctx context.Context, id int64) (*order_domain.Order, []*order_domain.OrderItem, error) {
 	ctx, cancel := r.withTimeout(ctx)
 	defer cancel()
@@ -142,14 +143,14 @@ func (r *Repository) GetOrderWithItems(ctx context.Context, id int64) (*order_do
 		if itemID.Valid && itemID.Int64 != 0 && !seen[itemID.Int64] {
 			seen[itemID.Int64] = true
 			items = append(items, &order_domain.OrderItem{
-				ID:                 itemID.Int64,
-				OrderID:            id,
-				MenuItemID:         menuItemID.Int64,
-				ItemName:           itemName.String,
-				UnitPrice:          unitPrice.Float64,
-				Quantity:           int(quantity.Int64),
+				ID:                  itemID.Int64,
+				OrderID:             id,
+				MenuItemID:          menuItemID.Int64,
+				ItemName:            itemName.String,
+				UnitPrice:           unitPrice.Float64,
+				Quantity:            int(quantity.Int64),
 				SpecialInstructions: itemSpecial.String,
-				CreatedAt:          itemCreatedAt.Time,
+				CreatedAt:           itemCreatedAt.Time,
 			})
 		}
 	}

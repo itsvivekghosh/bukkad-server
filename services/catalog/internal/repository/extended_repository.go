@@ -2,6 +2,7 @@ package repository
 
 import (
 	"context"
+	"fmt"
 	"time"
 
 	"github.com/bhukkad/catalog/internal/model"
@@ -136,4 +137,195 @@ func (r *ExtendedRepository) BulkUpsertMenuItems(ctx context.Context, restaurant
 		if err != nil { return err }
 	}
 	return nil
+}
+
+// GetSettlementsByRestaurant returns settlements for a restaurant
+func (r *ExtendedRepository) GetSettlementsByRestaurant(ctx context.Context, restaurantID uuid.UUID) ([]*model.Settlement, error) {
+	rows, err := r.db.GetPool().Query(ctx, `SELECT id, restaurant_id, amount, status, period_start, period_end, paid_at, created_at, updated_at FROM settlements WHERE restaurant_id=$1 ORDER BY created_at DESC`, restaurantID)
+	if err != nil { return nil, err }
+	defer rows.Close()
+	var out []*model.Settlement
+	for rows.Next() {
+		var s model.Settlement
+		if err := rows.Scan(&s.ID, &s.RestaurantID, &s.Amount, &s.Status, &s.PeriodStart, &s.PeriodEnd, &s.PaidAt, &s.CreatedAt, &s.UpdatedAt); err != nil { return nil, err }
+		out = append(out, &s)
+	}
+	return out, rows.Err()
+}
+
+// GetOwnerAnalytics returns analytics for a restaurant owner
+func (r *ExtendedRepository) GetOwnerAnalytics(ctx context.Context, restaurantID uuid.UUID) (*model.OwnerAnalytics, error) {
+	// Get total orders
+	var totalOrders int64
+	err := r.db.GetPool().QueryRow(ctx, `SELECT COALESCE(COUNT(*), 0) FROM orders WHERE restaurant_id=$1`, restaurantID).Scan(&totalOrders)
+	if err != nil {
+		totalOrders = 0
+	}
+
+	// Get total revenue
+	var totalRevenue float64
+	err = r.db.GetPool().QueryRow(ctx, `SELECT COALESCE(SUM(total_amount), 0) FROM orders WHERE restaurant_id=$1 AND status NOT IN ('cancelled', 'refunded')`, restaurantID).Scan(&totalRevenue)
+	if err != nil {
+		totalRevenue = 0
+	}
+
+	// Get average rating
+	var avgRating float64
+	err = r.db.GetPool().QueryRow(ctx, `SELECT COALESCE(AVG(rating), 0) FROM reviews WHERE restaurant_id=$1 AND status='approved'`, restaurantID).Scan(&avgRating)
+	if err != nil {
+		avgRating = 0
+	}
+
+	// Get total reviews
+	var totalReviews int64
+	err = r.db.GetPool().QueryRow(ctx, `SELECT COALESCE(COUNT(*), 0) FROM reviews WHERE restaurant_id=$1 AND status='approved'`, restaurantID).Scan(&totalReviews)
+	if err != nil {
+		totalReviews = 0
+	}
+
+	// Get popular items (top 5 by order count)
+	popularItems := []*model.MenuItem{}
+	rows, err := r.db.GetPool().Query(ctx, `
+		SELECT mi.id, mi.restaurant_id, mi.category_id, mi.name, mi.description, mi.price, mi.is_available, mi.is_veg, mi.image_url, mi.created_at, mi.updated_at
+		FROM menu_items mi
+		JOIN order_items oi ON mi.id = oi.menu_item_id
+		JOIN orders o ON oi.order_id = o.id
+		WHERE mi.restaurant_id = $1 AND o.status NOT IN ('cancelled', 'refunded')
+		GROUP BY mi.id, mi.restaurant_id, mi.category_id, mi.name, mi.description, mi.price, mi.is_available, mi.is_veg, mi.image_url, mi.created_at, mi.updated_at
+		ORDER BY COUNT(oi.id) DESC
+		LIMIT 5
+	`, restaurantID)
+	if err == nil {
+		defer rows.Close()
+		for rows.Next() {
+			var mi model.MenuItem
+			if err := rows.Scan(&mi.ID, &mi.RestaurantID, &mi.CategoryID, &mi.Name, &mi.Description, &mi.Price, &mi.IsAvailable, &mi.IsVeg, &mi.ImageURL, &mi.CreatedAt, &mi.UpdatedAt); err == nil {
+				popularItems = append(popularItems, &mi)
+			}
+		}
+	}
+
+	// Get peak hours
+	peakHours := []string{}
+	rows, err = r.db.GetPool().Query(ctx, `
+		SELECT EXTRACT(HOUR FROM created_at)::int as hour, COUNT(*) as cnt
+		FROM orders
+		WHERE restaurant_id=$1 AND status NOT IN ('cancelled', 'refunded')
+		GROUP BY EXTRACT(HOUR FROM created_at)
+		ORDER BY cnt DESC
+		LIMIT 5
+	`, restaurantID)
+	if err == nil {
+		defer rows.Close()
+		for rows.Next() {
+			var hour int
+			var cnt int64
+			if err := rows.Scan(&hour, &cnt); err == nil {
+				peakHours = append(peakHours, formatHour(hour))
+			}
+		}
+	}
+
+	return &model.OwnerAnalytics{
+		RestaurantID:   restaurantID,
+		TotalOrders:    totalOrders,
+		TotalRevenue:   totalRevenue,
+		AverageRating:  avgRating,
+		TotalReviews:   totalReviews,
+		PopularItems:   popularItems,
+		PeakHours:      peakHours,
+	}, nil
+}
+
+// GetOwnerDashboard returns dashboard data for a restaurant owner
+func (r *ExtendedRepository) GetOwnerDashboard(ctx context.Context, restaurantID uuid.UUID) (*model.OwnerDashboard, error) {
+	var dashboard model.OwnerDashboard
+	dashboard.RestaurantID = restaurantID
+
+	// Get today's orders
+	err := r.db.GetPool().QueryRow(ctx, `
+		SELECT COALESCE(COUNT(*), 0) FROM orders
+		WHERE restaurant_id=$1 AND DATE(created_at) = CURRENT_DATE
+	`, restaurantID).Scan(&dashboard.TodayOrders)
+	if err != nil {
+		dashboard.TodayOrders = 0
+	}
+
+	// Get today's revenue
+	err = r.db.GetPool().QueryRow(ctx, `
+		SELECT COALESCE(SUM(total_amount), 0) FROM orders
+		WHERE restaurant_id=$1 AND DATE(created_at) = CURRENT_DATE AND status NOT IN ('cancelled', 'refunded')
+	`, restaurantID).Scan(&dashboard.TodayRevenue)
+	if err != nil {
+		dashboard.TodayRevenue = 0
+	}
+
+	// Get pending orders
+	err = r.db.GetPool().QueryRow(ctx, `
+		SELECT COALESCE(COUNT(*), 0) FROM orders
+		WHERE restaurant_id=$1 AND status IN ('pending', 'confirmed', 'preparing', 'ready')
+	`, restaurantID).Scan(&dashboard.PendingOrders)
+	if err != nil {
+		dashboard.PendingOrders = 0
+	}
+
+	// Get average rating
+	err = r.db.GetPool().QueryRow(ctx, `SELECT COALESCE(AVG(rating), 0) FROM reviews WHERE restaurant_id=$1 AND status='approved'`, restaurantID).Scan(&dashboard.AverageRating)
+	if err != nil {
+		dashboard.AverageRating = 0
+	}
+
+	// Get active items count
+	err = r.db.GetPool().QueryRow(ctx, `SELECT COALESCE(COUNT(*), 0) FROM menu_items WHERE restaurant_id=$1 AND is_available=true`, restaurantID).Scan(&dashboard.ActiveItems)
+	if err != nil {
+		dashboard.ActiveItems = 0
+	}
+
+	// Get low stock items
+	err = r.db.GetPool().QueryRow(ctx, `
+		SELECT COALESCE(COUNT(*), 0) FROM inventory_alerts
+		WHERE menu_item_id IN (SELECT id FROM menu_items WHERE restaurant_id=$1) AND acknowledged=false
+	`, restaurantID).Scan(&dashboard.LowStockItems)
+	if err != nil {
+		dashboard.LowStockItems = 0
+	}
+
+	// Get total orders
+	err = r.db.GetPool().QueryRow(ctx, `SELECT COALESCE(COUNT(*), 0) FROM orders WHERE restaurant_id=$1`, restaurantID).Scan(&dashboard.TotalOrders)
+	if err != nil {
+		dashboard.TotalOrders = 0
+	}
+
+	// Get total revenue
+	err = r.db.GetPool().QueryRow(ctx, `SELECT COALESCE(SUM(total_amount), 0) FROM orders WHERE restaurant_id=$1 AND status NOT IN ('cancelled', 'refunded')`, restaurantID).Scan(&dashboard.TotalRevenue)
+	if err != nil {
+		dashboard.TotalRevenue = 0
+	}
+
+	// Get average rating
+	err = r.db.GetPool().QueryRow(ctx, `SELECT COALESCE(AVG(rating), 0) FROM reviews WHERE restaurant_id=$1 AND status='approved'`, restaurantID).Scan(&dashboard.AverageRating)
+	if err != nil {
+		dashboard.AverageRating = 0
+	}
+
+	// Get total reviews
+	err = r.db.GetPool().QueryRow(ctx, `SELECT COALESCE(COUNT(*), 0) FROM reviews WHERE restaurant_id=$1 AND status='approved'`, restaurantID).Scan(&dashboard.TotalReviews)
+	if err != nil {
+		dashboard.TotalReviews = 0
+	}
+
+	return &dashboard, nil
+}
+
+// formatHour formats hour as string (e.g., "12:00 PM")
+func formatHour(hour int) string {
+	if hour == 0 {
+		return "12:00 AM"
+	} else if hour < 12 {
+		return fmt.Sprintf("%d:00 AM", hour)
+	} else if hour == 12 {
+		return "12:00 PM"
+	} else {
+		return fmt.Sprintf("%d:00 PM", hour-12)
+	}
 }

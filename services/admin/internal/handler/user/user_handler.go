@@ -40,6 +40,10 @@ func (h *UserHandler) RegisterRoutes(router fiber.Router) {
 	adminUsers.Put("/:id/activate", h.ActivateUser)
 	adminUsers.Put("/:id/deactivate", h.DeactivateUser)
 	adminUsers.Post("/:id/erase", h.EraseUser)
+	owners := router.Group("/admin/owners")
+	owners.Put("/:userId/verify", h.VerifyOwner)
+	agents := router.Group("/admin/agents")
+	agents.Put("/:userId/verify", h.VerifyAgent)
 }
 
 func (h *UserHandler) CreateAdminUser(c *fiber.Ctx) error {
@@ -220,6 +224,28 @@ func (h *UserHandler) EraseUser(c *fiber.Ctx) error {
 	}
 
 	return c.Status(http.StatusOK).JSON(fiber.Map{"message": "User erased"})
+}
+
+func (h *UserHandler) VerifyOwner(c *fiber.Ctx) error {
+	id, err := uuid.Parse(c.Params("userId"))
+	if err != nil {
+		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "Invalid user ID"})
+	}
+	if err := h.svc.VerifyOwner(c.Context(), id); err != nil {
+		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+	}
+	return c.Status(http.StatusOK).JSON(fiber.Map{"message": "Restaurant owner verified"})
+}
+
+func (h *UserHandler) VerifyAgent(c *fiber.Ctx) error {
+	id, err := uuid.Parse(c.Params("userId"))
+	if err != nil {
+		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "Invalid user ID"})
+	}
+	if err := h.svc.VerifyAgent(c.Context(), id); err != nil {
+		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+	}
+	return c.Status(http.StatusOK).JSON(fiber.Map{"message": "Delivery agent verified"})
 }
 
 func queryInt(c *fiber.Ctx, key string, fallback int) int {

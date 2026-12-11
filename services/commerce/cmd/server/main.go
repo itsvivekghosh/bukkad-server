@@ -14,6 +14,7 @@ import (
 	"github.com/bhukkad/commerce/pkg/kafka"
 	"github.com/bhukkad/commerce/pkg/redis"
 	"github.com/bhukkad/commerce/pkg/secrets"
+	"github.com/bhukkad/platform/auth"
 	"github.com/rs/zerolog"
 	"github.com/rs/zerolog/log"
 )
@@ -76,6 +77,23 @@ func main() {
 		log.Fatal().Err(err).Msg("Failed to connect to Redis")
 	}
 	defer redisClient.Close()
+
+	// Initialize JWKS manager for JWT validation
+	jwksURL := cfg.JWT.JWKSURL
+	if jwksURL == "" {
+		jwksURL = "http://localhost:8080/.well-known/jwks.json"
+	}
+	issuer := cfg.JWT.Issuer
+	if issuer == "" {
+		issuer = "bhukkad-auth"
+	}
+	audience := cfg.JWT.Audience
+	if audience == "" {
+		audience = "bhukkad-api"
+	}
+	if err := auth.InitJWKSManager(jwksURL, issuer, audience); err != nil {
+		log.Fatal().Err(err).Msg("Failed to initialize JWKS manager")
+	}
 
 	// Secrets management: HashiCorp Vault with environment-variable fallback.
 	secretsClient := secrets.New(secrets.Config{

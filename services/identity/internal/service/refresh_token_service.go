@@ -120,3 +120,23 @@ func (s *RefreshTokenService) GetAccessEpoch(ctx context.Context, userID uuid.UU
 func (s *RefreshTokenService) CleanupExpiredTokens(ctx context.Context) (int64, error) {
 	return s.refreshTokenRepo.Cleanup(ctx)
 }
+
+// RotateRefreshToken revokes the old token and creates a new one
+func (s *RefreshTokenService) RotateRefreshToken(ctx context.Context, userID uuid.UUID, newToken string) error {
+	// Revoke all existing tokens for the user
+	err := s.RevokeAllForUser(ctx, userID)
+	if err != nil {
+		return err
+	}
+
+	// Create new token
+	expiresAt := time.Now().Add(7 * 24 * time.Hour)
+	rt := &model.RefreshToken{
+		UserID:    userID,
+		Token:     newToken,
+		ExpiresAt: expiresAt,
+		Revoked:   false,
+	}
+
+	return s.refreshTokenRepo.Create(ctx, rt)
+}

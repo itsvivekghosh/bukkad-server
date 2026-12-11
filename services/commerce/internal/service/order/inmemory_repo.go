@@ -512,6 +512,14 @@ func (r *InMemoryOrderRepository) UpdateSubscriptionDelivery(ctx context.Context
 	return nil
 }
 
+func (r *InMemoryOrderRepository) GetLatestRiderLocation(ctx context.Context, agentID int64) (map[string]interface{}, error) {
+	return nil, nil
+}
+
+func (r *InMemoryOrderRepository) GetOrderAgentID(ctx context.Context, orderID int64) (*int64, error) {
+	return nil, nil
+}
+
 func (r *InMemoryOrderRepository) GetDeliveryProofByOrderID(ctx context.Context, orderID int64) (*order_domain.OrderDeliveryProof, error) {
 	return nil, nil
 }

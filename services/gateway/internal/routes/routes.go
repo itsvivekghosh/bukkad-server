@@ -1,14 +1,18 @@
 package routes
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
+	"fmt"
+	"io"
 	"net/http"
 	"net/http/httputil"
 	"net/url"
 	"os"
+	"regexp"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -19,6 +23,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promauto"
 	"github.com/sony/gobreaker"
+	"github.com/valyala/fasthttp"
 )
 
 var (
@@ -28,22 +33,61 @@ var (
 		Help: "Total requests per route",
 	}, []string{"service", "method", "path", "status"})
 
-	routeLatency = promauto.NewHistogramVec(prometheus.HistogramOpts{
+	routeLatency = promauto.NewHistogramVec(prometheus.HistogramOpts {
 		Name:    "gateway_route_latency_seconds",
 		Help:    "Route latency in seconds",
 		Buckets: []float64{.001, .005, .01, .05, .1, .5, 1, 5, 10},
 	}, []string{"service", "method", "path"})
 
-	routeRetries = promauto.NewCounterVec(prometheus.CounterOpts{
+	routeRetries = promauto.NewCounterVec(prometheus.CounterOpts {
 		Name: "gateway_route_retries_total",
 		Help: "Total retries per route",
 	}, []string{"service", "method", "path"})
 
-	routeErrors = promauto.NewCounterVec(prometheus.CounterOpts{
+	routeErrors = promauto.NewCounterVec(prometheus.CounterOpts {
 		Name: "gateway_route_errors_total",
 		Help: "Total errors per route",
 	}, []string{"service", "method", "path", "error_type"})
 )
+
+// responseRecorder implements http.ResponseWriter for recording response
+type responseRecorder struct {
+	http.ResponseWriter
+	statusCode int
+}
+
+func (r *responseRecorder) WriteHeader(statusCode int) {
+	r.statusCode = statusCode
+	r.ResponseWriter.WriteHeader(statusCode)
+}
+
+func (r *responseRecorder) Write(data []byte) (int, error) {
+	return r.ResponseWriter.Write(data)
+}
+
+// fasthttpResponseRecorder wraps fasthttp.Response to implement http.ResponseWriter
+type fasthttpResponseRecorder struct {
+	*fasthttp.Response
+	statusCode int
+}
+
+func (r *fasthttpResponseRecorder) WriteHeader(statusCode int) {
+	r.statusCode = statusCode
+	r.Response.SetStatusCode(statusCode)
+}
+
+func (r *fasthttpResponseRecorder) Write(data []byte) (int, error) {
+	r.Response.SetBody(data)
+	return len(data), nil
+}
+
+func (r *fasthttpResponseRecorder) Header() http.Header {
+	h := make(http.Header)
+	r.Response.Header.VisitAll(func(key, value []byte) {
+		h.Set(string(key), string(value))
+	})
+	return h
+}
 
 // RouteConfig holds configuration for a single route
 type RouteConfig struct {
@@ -188,6 +232,83 @@ func DefaultRouteConfigs() []RouteConfig {
 			},
 			Tags:        []string{"jwks", "keys"},
 			Description: "JWKS endpoint for JWT verification",
+		},
+
+		// Service-prefixed aliases (rewrite to canonical upstream paths)
+		{
+			Service:       "identity-service",
+			PathPrefix:    "/api/v1/identity/register",
+			Upstreams:     []string{"http://identity-service:8080"},
+			RegexRewrite:  `^/api/v1/identity/register$`,
+			RewritePath:   "/api/v1/auth/register",
+			Timeout:       30 * time.Second,
+			MaxRetries:    3,
+			RetryDelay:    100 * time.Millisecond,
+			RetryBackoff:  2.0,
+			RetryStatuses: []int{500, 502, 503, 504},
+			RetryMethods:  []string{"POST"},
+			LBStrategy:    "round_robin",
+			Description:   "Identity register alias",
+		},
+		{
+			Service:       "identity-service",
+			PathPrefix:    "/api/v1/identity/login",
+			Upstreams:     []string{"http://identity-service:8080"},
+			RegexRewrite:  `^/api/v1/identity/login$`,
+			RewritePath:   "/api/v1/auth/login",
+			Timeout:       30 * time.Second,
+			MaxRetries:    3,
+			RetryDelay:    100 * time.Millisecond,
+			RetryBackoff:  2.0,
+			RetryStatuses: []int{500, 502, 503, 504},
+			RetryMethods:  []string{"POST"},
+			LBStrategy:    "round_robin",
+			Description:   "Identity login alias",
+		},
+		{
+			Service:       "identity-service",
+			PathPrefix:    "/api/v1/identity",
+			Upstreams:     []string{"http://identity-service:8080"},
+			RegexRewrite:  `^/api/v1/identity(/.*)$`,
+			RewritePath:   "/api/v1$1",
+			Timeout:       30 * time.Second,
+			MaxRetries:    3,
+			RetryDelay:    100 * time.Millisecond,
+			RetryBackoff:  2.0,
+			RetryStatuses: []int{500, 502, 503, 504},
+			RetryMethods:  []string{"GET", "HEAD", "OPTIONS", "POST", "PUT", "DELETE"},
+			LBStrategy:    "round_robin",
+			Description:   "Identity service-prefixed alias",
+		},
+		{
+			Service:       "catalog-service",
+			PathPrefix:    "/api/v1/catalog/menu-items",
+			Upstreams:     []string{"http://catalog-service:8080"},
+			RegexRewrite:  `^/api/v1/catalog/menu-items(/.*)?$`,
+			RewritePath:   "/api/v1/menu/items$1",
+			Timeout:       30 * time.Second,
+			MaxRetries:    3,
+			RetryDelay:    100 * time.Millisecond,
+			RetryBackoff:  2.0,
+			RetryStatuses: []int{500, 502, 503, 504},
+			RetryMethods:  []string{"GET", "HEAD", "OPTIONS"},
+			LBStrategy:    "round_robin",
+			Description:   "Catalog menu-items alias",
+		},
+		{
+			Service:       "commerce-service",
+			PathPrefix:    "/api/v1/commerce",
+			Upstreams:     []string{"http://commerce-service:8103"},
+			RegexRewrite:  `^/api/v1/commerce(/.*)$`,
+			RewritePath:   "/api/v1$1",
+			Timeout:       60 * time.Second,
+			MaxRetries:    3,
+			RetryDelay:    200 * time.Millisecond,
+			RetryBackoff:  2.0,
+			RetryStatuses: []int{500, 502, 503, 504},
+			RetryMethods:  []string{"GET", "HEAD", "OPTIONS", "POST", "PUT", "PATCH", "DELETE"},
+			LBStrategy:    "round_robin",
+			Description:   "Commerce service-prefixed alias",
 		},
 
 		// Catalog Service
@@ -342,6 +463,8 @@ func DefaultRouteConfigs() []RouteConfig {
 			PathPrefix:    "/api/v1/engagement",
 			Upstreams:     []string{"http://engagement-service:8104"},
 			StripPrefix:   false,
+			RegexRewrite:  `^/api/v1/engagement(/.*)$`,
+			RewritePath:   "/api/v1$1",
 			Timeout:       30 * time.Second,
 			MaxRetries:    3,
 			RetryStatuses: []int{500, 502, 503, 504},
@@ -627,16 +750,17 @@ func (rt *RouteTable) createDirector(cfg RouteConfig) func(*http.Request) {
 			}
 		}
 
-		if cfg.RewritePath != "" {
+		if cfg.RegexRewrite != "" {
+			if re, err := regexp.Compile(cfg.RegexRewrite); err == nil {
+				path = re.ReplaceAllString(path, cfg.RewritePath)
+			}
+		} else if cfg.RewritePath != "" {
 			path = cfg.RewritePath
 		}
 
 		req.URL.Scheme = target.Scheme
 		req.URL.Host = target.Host
 		req.URL.Path = singleJoiningSlash(target.Path, path)
-		if req.URL.RawQuery != "" {
-			req.URL.RawQuery = req.URL.RawQuery
-		}
 
 		// Add request headers
 		for k, v := range cfg.AddRequestHeaders {
@@ -798,17 +922,71 @@ func (rt *RouteTable) executeProxy(c *fiber.Ctx, route *Route) error {
 	method := c.Method()
 	service := route.Config.Service
 
-	// For now, use the existing proxy logic from gateway_service
-	// In production, you'd want a proper fasthttp-compatible proxy
+	// Use the pre-configured reverse proxy
+	if route.Proxy != nil {
+		// Convert Fiber context to standard library request/response
+		req := c.Request()
 
-	// Record metrics
-	routeRequests.WithLabelValues(service, method, path, "200").Inc()
-	routeLatency.WithLabelValues(service, method, path).Observe(time.Since(start).Seconds())
+		// Create a standard library request
+		stdReq, err := http.NewRequestWithContext(c.UserContext(), string(req.Header.Method()), "", nil)
+		if err != nil {
+			return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "failed to create request"})
+		}
 
-	return c.Status(fiber.StatusNotImplemented).JSON(fiber.Map{
-		"error":   "proxy not fully implemented in route table",
+		// Copy headers
+		req.Header.VisitAll(func(key, value []byte) {
+			keyStr := string(key)
+			// Skip hop-by-hop headers
+			if keyStr == "Connection" || keyStr == "Proxy-Connection" || keyStr == "Keep-Alive" ||
+				keyStr == "Transfer-Encoding" || keyStr == "Upgrade" || keyStr == "Host" {
+				return
+			}
+			stdReq.Header.Set(keyStr, string(value))
+		})
+
+		// Add forwarding headers
+		stdReq.Header.Set("X-Forwarded-For", c.IP())
+		stdReq.Header.Set("X-Forwarded-Host", c.Hostname())
+		stdReq.Header.Set("X-Forwarded-Proto", c.Protocol())
+
+		// Forward auth headers
+		if auth := c.Get("Authorization"); auth != "" {
+			stdReq.Header.Set("Authorization", auth)
+		}
+		if tenantID := c.Get("X-Tenant-ID"); tenantID != "" {
+			stdReq.Header.Set("X-Tenant-ID", tenantID)
+		}
+		if userID := c.Get("X-User-ID"); userID != "" {
+			stdReq.Header.Set("X-User-ID", userID)
+		}
+
+		// Set body if present
+		if len(c.Request().Body()) > 0 {
+			stdReq.Body = io.NopCloser(bytes.NewReader(c.Request().Body()))
+			stdReq.ContentLength = int64(len(c.Request().Body()))
+		}
+
+		// Create a response recorder that wraps the fasthttp response
+		rec := &fasthttpResponseRecorder{
+			Response: c.Response(),
+			statusCode: 200,
+		}
+
+		// Use the reverse proxy
+		route.Proxy.ServeHTTP(rec, stdReq)
+
+		// Record metrics
+		routeRequests.WithLabelValues(service, method, path, fmt.Sprintf("%d", rec.statusCode)).Inc()
+		routeLatency.WithLabelValues(service, method, path).Observe(time.Since(start).Seconds())
+
+		return nil
+	}
+
+	// Fallback if no proxy
+	routeRequests.WithLabelValues(service, method, path, "503").Inc()
+	return c.Status(fiber.StatusServiceUnavailable).JSON(fiber.Map{
+		"error":   "service temporarily unavailable",
 		"service": service,
-		"route":   route.Config.PathPrefix,
 	})
 }
 

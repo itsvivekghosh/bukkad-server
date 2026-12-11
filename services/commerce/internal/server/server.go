@@ -19,6 +19,7 @@ import (
 	"github.com/bhukkad/commerce/pkg/database"
 	"github.com/bhukkad/commerce/pkg/kafka"
 	"github.com/bhukkad/commerce/pkg/redis"
+	"github.com/bhukkad/platform/auth"
 	"github.com/gofiber/fiber/v2"
 	"github.com/gofiber/fiber/v2/middleware/logger"
 	"github.com/gofiber/fiber/v2/middleware/recover"
@@ -125,8 +126,8 @@ func (s *Server) setupMiddleware() {
 	// Request ID
 	s.app.Use(middleware.RequestID())
 
-	// Auth middleware
-	s.app.Use(middleware.Auth())
+	// Auth middleware - use platform/auth JWKS validation
+	s.app.Use(auth.AuthMiddleware())
 }
 
 func (s *Server) setupRoutes() {

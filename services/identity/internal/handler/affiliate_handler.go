@@ -16,7 +16,7 @@ func NewAffiliateHandler(affiliateService *service.AffiliateService) *AffiliateH
 }
 
 func (h *AffiliateHandler) RegisterRoutes(router fiber.Router) {
-	affiliate := router.Group("/api/v1/affiliate")
+	affiliate := router.Group("/affiliate")
 	affiliate.Get("/codes", h.ListAffiliateCodes)
 	affiliate.Post("/codes", h.CreateAffiliateCode)
 	affiliate.Put("/codes/:id", h.UpdateAffiliateCode)

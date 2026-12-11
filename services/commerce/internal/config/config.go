@@ -12,6 +12,7 @@ type Config struct {
 	Database DatabaseConfig
 	Redis    RedisConfig
 	Kafka    KafkaConfig
+	JWT      JWTConfig
 	LogLevel string
 }
 
@@ -43,6 +44,12 @@ type RedisConfig struct {
 type KafkaConfig struct {
 	Brokers []string `mapstructure:"brokers"`
 	Topic   string   `mapstructure:"topic"`
+}
+
+type JWTConfig struct {
+	JWKSURL  string `mapstructure:"jwks_url"`
+	Issuer   string `mapstructure:"issuer"`
+	Audience string `mapstructure:"audience"`
 }
 
 func LoadPlatformConfig() (*Config, error) {
@@ -91,5 +98,8 @@ func setDefaults() {
 	viper.SetDefault("redis.db", 0)
 	viper.SetDefault("kafka.brokers", []string{"localhost:9092"})
 	viper.SetDefault("kafka.topic", "commerce-events")
+	viper.SetDefault("jwt.jwks_url", "http://localhost:8080/.well-known/jwks.json")
+	viper.SetDefault("jwt.issuer", "bhukkad-auth")
+	viper.SetDefault("jwt.audience", "bhukkad-api")
 	viper.SetDefault("log_level", "info")
 }

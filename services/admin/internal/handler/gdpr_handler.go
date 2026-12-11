@@ -5,7 +5,6 @@ import (
 
 	"github.com/bhukkad/admin/internal/model"
 	"github.com/bhukkad/admin/internal/service"
-	"github.com/bhukkad/platform/auth"
 	"github.com/bhukkad/platform/auth/jwt"
 	"github.com/bhukkad/platform/observability/tracing"
 	"go.opentelemetry.io/otel/trace"
@@ -14,26 +13,19 @@ import (
 )
 
 type GDPRHandler struct {
-	service  *service.AdminService
-	authSvc  auth.AuthService
-	metrics  interface{}
-	tracer   trace.Tracer
+	service *service.AdminService
+	authSvc AuthServiceInterface
+	tracer  trace.Tracer
 }
 
-func NewGDPRHandler(svc *service.AdminService, authSvc auth.AuthService, metrics interface{}, tracer trace.Tracer) *GDPRHandler {
-	return &GDPRHandler{
-		service: svc,
-		authSvc: authSvc,
-		metrics: metrics,
-		tracer:  tracer,
-	}
+func NewGDPRHandler(svc *service.AdminService, tracer trace.Tracer) *GDPRHandler {
+	return &GDPRHandler{service: svc, authSvc: &realAuthService{}, tracer: tracer}
 }
 
 func (h *GDPRHandler) RegisterRoutes(router fiber.Router) {
 	// GDPR routes (admin only)
 	gdpr := router.Group("/gdpr")
-	// gdpr.Use(h.authSvc.AuthMiddleware())
-	// gdpr.Use(h.authSvc.RequireAnyRoleMiddleware("super_admin", "admin"))
+	gdpr.Use(h.authSvc.RequireAnyRoleMiddleware("super_admin", "admin"))
 
 	// GDPR Requests
 	gdpr.Post("/requests", h.CreateGDPRRequest)
@@ -148,8 +140,18 @@ func (h *GDPRHandler) UpdateGDPRRequest(c *fiber.Ctx) error {
 	_, span := tracing.StartSpan(c.Context(), "UpdateGDPRRequest")
 	defer span.End()
 
-	// No UpdateGDPRRequest in service - this is a stub
-	return c.Status(http.StatusOK).JSON(req)
+	ctx := c.UserContext()
+
+	id, err := uuid.Parse(idStr)
+	if err != nil {
+		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "Invalid GDPR request ID"})
+	}
+
+	if err := h.service.UpdateGDPRRequest(ctx, id, &req); err != nil {
+		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+	}
+
+	return c.Status(http.StatusOK).JSON(fiber.Map{"message": "GDPR request updated"})
 }
 
 func (h *GDPRHandler) ProcessGDPRRequest(c *fiber.Ctx) error {
@@ -175,7 +177,17 @@ func (h *GDPRHandler) ProcessGDPRRequest(c *fiber.Ctx) error {
 	_, span := tracing.StartSpan(c.Context(), "ProcessGDPRRequest")
 	defer span.End()
 
-	// No ProcessGDPRRequest in service - this is a stub
+	ctx := c.UserContext()
+
+	id, err := uuid.Parse(idStr)
+	if err != nil {
+		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "Invalid GDPR request ID"})
+	}
+
+	if err := h.service.ProcessGDPRRequest(ctx, id, req.Status, req.DataProvided, req.Notes); err != nil {
+		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+	}
+
 	return c.Status(http.StatusOK).JSON(fiber.Map{"message": "GDPR request processed successfully"})
 }
 
@@ -200,7 +212,17 @@ func (h *GDPRHandler) RejectGDPRRequest(c *fiber.Ctx) error {
 	_, span := tracing.StartSpan(c.Context(), "RejectGDPRRequest")
 	defer span.End()
 
-	// No RejectGDPRRequest in service - this is a stub
+	ctx := c.UserContext()
+
+	id, err := uuid.Parse(idStr)
+	if err != nil {
+		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "Invalid GDPR request ID"})
+	}
+
+	if err := h.service.RejectGDPRRequest(ctx, id, req.Reason); err != nil {
+		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+	}
+
 	return c.Status(http.StatusOK).JSON(fiber.Map{"message": "GDPR request rejected"})
 }
 

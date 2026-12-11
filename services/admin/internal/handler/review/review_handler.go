@@ -30,6 +30,7 @@ func (h *ReviewHandler) RegisterRoutes(router fiber.Router) {
 	review := router.Group("/admin/fraud/review-queue")
 	review.Get("", h.GetReviewQueue)
 	review.Post("/:eventId/action", h.ReviewFraudEvent)
+	router.Get("/admin/reviews/moderation", h.GetReviewQueue)
 }
 
 func (h *ReviewHandler) GetReviewQueue(c *fiber.Ctx) error {

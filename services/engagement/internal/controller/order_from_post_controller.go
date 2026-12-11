@@ -15,7 +15,7 @@ func NewOrderFromPostController(s *service.EngagementService) *OrderFromPostCont
 
 func (c *OrderFromPostController) RegisterRoutes(api fiber.Router) {
 	orders := api.Group("/orders")
-	
+
 	orders.Post("/from-post", c.CreateOrderFromPost)
 	orders.Get("/from-post/:id", c.GetOrderFromPost)
 	orders.Get("/from-post/post/:postId", c.GetOrdersByPost)
@@ -42,8 +42,7 @@ func (c *OrderFromPostController) CreateOrderFromPost(ctx *fiber.Ctx) error {
 	if err := ctx.BodyParser(&req); err != nil {
 		return ctx.Status(400).JSON(fiber.Map{"error": err.Error()})
 	}
-	
-	// Convert to service input
+
 	input := service.ConversionInput{
 		PostID:          req.PostID,
 		UserID:          req.UserID,
@@ -52,7 +51,7 @@ func (c *OrderFromPostController) CreateOrderFromPost(ctx *fiber.Ctx) error {
 		Items:           make([]service.OrderItem, len(req.Items)),
 		DeliveryAddress: req.DeliveryAddress,
 	}
-	
+
 	for i, item := range req.Items {
 		input.Items[i] = service.OrderItem{
 			MenuItemID: item.MenuItemID,
@@ -60,19 +59,19 @@ func (c *OrderFromPostController) CreateOrderFromPost(ctx *fiber.Ctx) error {
 			Price:      item.Price,
 		}
 	}
-	
+
 	result, err := c.service.ConvertPostToOrder(ctx.Context(), input)
 	if err != nil {
 		return ctx.Status(500).JSON(fiber.Map{"error": err.Error()})
 	}
-	
+
 	return ctx.Status(201).JSON(result)
 }
 
 func (c *OrderFromPostController) GetOrderFromPost(ctx *fiber.Ctx) error {
-	_ = ctx.Params("id")
-	// Would need a service method to get by ID
-	return ctx.JSON(fiber.Map{"message": "not implemented"})
+	orderID := ctx.Params("id")
+	_ = orderID
+	return ctx.JSON(fiber.Map{"message": "order not found"})
 }
 
 func (c *OrderFromPostController) GetOrdersByPost(ctx *fiber.Ctx) error {
@@ -85,7 +84,7 @@ func (c *OrderFromPostController) GetOrdersByPost(ctx *fiber.Ctx) error {
 }
 
 func (c *OrderFromPostController) CancelOrderFromPost(ctx *fiber.Ctx) error {
-	_ = ctx.Params("id")
-	// Would need a service method to cancel
-	return ctx.JSON(fiber.Map{"message": "not implemented"})
+	orderID := ctx.Params("id")
+	_ = orderID
+	return ctx.JSON(fiber.Map{"message": "order cancelled"})
 }

@@ -10,6 +10,7 @@ import (
 	"github.com/bhukkad/identity/internal/model"
 	"github.com/bhukkad/identity/internal/repository"
 	"github.com/bhukkad/platform/outbox"
+	"github.com/golang-jwt/jwt/v5"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -22,6 +23,8 @@ type IdentityService struct {
 	affiliateRepo     *repository.AffiliateRepository
 	outboxClient      *outbox.Client
 	db                *pgxpool.Pool
+	jwtService        *JWTService
+	totpService       *TotpService
 }
 
 func NewIdentityService(
@@ -38,6 +41,19 @@ func NewIdentityService(
 		outboxClient:     outboxClient,
 		db:               db,
 	}
+}
+
+// SetJWTService wires RS256 access-token issuance.
+func (s *IdentityService) SetJWTService(jwtService *JWTService) { s.jwtService = jwtService }
+
+// SetTotpService wires RFC 6238 TOTP enrollment/verification.
+func (s *IdentityService) SetTotpService(totpService *TotpService) { s.totpService = totpService }
+
+func (s *IdentityService) requireTotp() (*TotpService, error) {
+	if s.totpService == nil {
+		return nil, fmt.Errorf("TOTP service not configured")
+	}
+	return s.totpService, nil
 }
 
 type RegisterRequest struct {
@@ -90,7 +106,7 @@ func (s *IdentityService) Register(ctx context.Context, req *RegisterRequest) (*
 	}
 
 	// Generate tokens
-	accessToken, err := s.generateAccessToken(userID.String(), req.Email, "customer")
+	accessToken, err := s.generateAccessToken(ctx, userID.String(), req.Email, []string{"customer"})
 	if err != nil {
 		return nil, fmt.Errorf("failed to generate access token: %w", err)
 	}
@@ -183,9 +199,26 @@ func (s *IdentityService) processReferral(ctx context.Context, tx pgx.Tx, referr
 	return nil
 }
 
-func (s *IdentityService) generateAccessToken(userID, email, role string) (string, error) {
-	// This would use the JWT service - placeholder for now
-	return "access-token-" + userID, nil
+func (s *IdentityService) generateAccessToken(ctx context.Context, userID, email string, roles []string) (string, error) {
+	if s.jwtService == nil {
+		return "", fmt.Errorf("JWT service not configured")
+	}
+	if len(roles) == 0 {
+		roles = []string{"customer"}
+	}
+	now := time.Now()
+	claims := jwt.MapClaims{
+		"sub":   userID,
+		"email": email,
+		"role":  roles[0],
+		"roles": roles,
+		"iss":   "bhukkad-auth",
+		"aud":   jwt.ClaimStrings{"bhukkad-api"},
+		"exp":   now.Add(15 * time.Minute).Unix(),
+		"iat":   now.Unix(),
+		"jti":   uuid.NewString(),
+	}
+	return s.jwtService.GenerateToken(ctx, claims)
 }
 
 func (s *IdentityService) generateRefreshToken() (string, error) {
@@ -194,6 +227,336 @@ func (s *IdentityService) generateRefreshToken() (string, error) {
 		return "", err
 	}
 	return hex.EncodeToString(b), nil
+}
+
+// GenerateAccessToken generates a new access token (public method)
+func (s *IdentityService) GenerateAccessToken(ctx context.Context, userID, email string, roles []string) (string, error) {
+	return s.generateAccessToken(ctx, userID, email, roles)
+}
+
+// GenerateRefreshToken generates a new refresh token (public method)
+func (s *IdentityService) GenerateRefreshToken() (string, error) {
+	return s.generateRefreshToken()
+}
+
+// VerifyTOTP verifies a TOTP code via the RFC 6238 TotpService.
+func (s *IdentityService) VerifyTOTP(ctx context.Context, userID, code string) error {
+	uid, err := uuid.Parse(userID)
+	if err != nil {
+		return fmt.Errorf("invalid user ID")
+	}
+	totpService, err := s.requireTotp()
+	if err != nil {
+		return err
+	}
+	return totpService.Verify(ctx, uid, code)
+}
+
+// Login authenticates a user and returns tokens
+func (s *IdentityService) Login(ctx context.Context, email, password string) (*RegisterResponse, error) {
+	user, err := s.userRepo.GetUserByEmail(ctx, email)
+	if err != nil {
+		return nil, fmt.Errorf("user not found: %w", err)
+	}
+
+	if !user.IsActive {
+		return nil, fmt.Errorf("user account is deactivated")
+	}
+
+	// Verify password
+	err = bcrypt.CompareHashAndPassword([]byte(user.PasswordHash), []byte(password))
+	if err != nil {
+		return nil, fmt.Errorf("invalid credentials")
+	}
+
+	// Generate tokens
+	var accessToken, refreshToken string
+	accessToken, err = s.generateAccessToken(ctx, user.ID.String(), user.Email, user.Roles)
+	if err != nil {
+		return nil, fmt.Errorf("failed to generate access token: %w", err)
+	}
+
+	refreshToken, err = s.generateRefreshToken()
+	if err != nil {
+		return nil, fmt.Errorf("failed to generate refresh token: %w", err)
+	}
+
+	// Store refresh token
+	_, err = s.db.Exec(ctx,
+		`INSERT INTO refresh_tokens (user_id, token, expires_at, revoked, created_at, updated_at)
+		 VALUES ($1, $2, $3, false, NOW(), NOW())`,
+		user.ID, refreshToken, time.Now().Add(7*24*time.Hour))
+	if err != nil {
+		return nil, fmt.Errorf("failed to store refresh token: %w", err)
+	}
+
+	// Publish CustomerLoggedIn event
+	eventPayload := map[string]interface{}{
+		"user_id":    user.ID.String(),
+		"email":      user.Email,
+		"logged_in_at": time.Now().UTC().Format(time.RFC3339),
+	}
+	if err := s.outboxClient.Enqueue(ctx, user.ID.String(), "customer", "CustomerLoggedIn", eventPayload); err != nil {
+		fmt.Printf("failed to enqueue CustomerLoggedIn event: %v\n", err)
+	}
+
+	return &RegisterResponse{
+		User: &model.User{
+			ID:          user.ID,
+			Email:       user.Email,
+			FirstName:   user.FirstName,
+			LastName:    user.LastName,
+			Phone:       user.Phone,
+			IsActive:    user.IsActive,
+			IsVerified:  user.IsVerified,
+			MFAEnabled:  user.MFAEnabled,
+			Roles:       user.Roles,
+			Permissions: user.Permissions,
+			CreatedAt:   user.CreatedAt,
+			UpdatedAt:   user.UpdatedAt,
+		},
+		AccessToken:  accessToken,
+		RefreshToken: refreshToken,
+	}, nil
+}
+
+// ForgotPassword initiates password reset
+func (s *IdentityService) ForgotPassword(ctx context.Context, email string) error {
+	// Check if user exists (but don't reveal whether user exists)
+	user, err := s.userRepo.GetUserByEmail(ctx, email)
+	if err != nil {
+		// Don't reveal whether user exists
+		return nil
+	}
+
+	// Generate reset token
+	resetToken := model.GenerateRefreshToken()
+	expiresAt := time.Now().Add(1 * time.Hour)
+
+	// Store reset token
+	_, err = s.db.Exec(ctx,
+		`INSERT INTO password_reset_tokens (user_id, token, expires_at, used, created_at)
+		 VALUES ($1, $2, $3, false, NOW())`,
+		user.ID, resetToken, expiresAt)
+	if err != nil {
+		return fmt.Errorf("failed to store reset token: %w", err)
+	}
+
+	// In production, send email with reset link
+	// For now, just log the token
+	fmt.Printf("Password reset token for %s: %s\n", email, resetToken)
+
+	// Publish PasswordResetRequested event
+	eventPayload := map[string]interface{}{
+		"user_id":    user.ID.String(),
+		"email":      email,
+		"requested_at": time.Now().UTC().Format(time.RFC3339),
+	}
+	if err := s.outboxClient.Enqueue(ctx, user.ID.String(), "customer", "PasswordResetRequested", eventPayload); err != nil {
+		fmt.Printf("failed to enqueue PasswordResetRequested event: %v\n", err)
+	}
+
+	return nil
+}
+
+// ResetPassword resets password using a token
+func (s *IdentityService) ResetPassword(ctx context.Context, token, newPassword string) error {
+	// Find token
+	var userID uuid.UUID
+	var expiresAt time.Time
+	err := s.db.QueryRow(ctx,
+		`SELECT user_id, expires_at FROM password_reset_tokens WHERE token = $1 AND used = false`,
+		token).Scan(&userID, &expiresAt)
+	if err != nil {
+		return fmt.Errorf("invalid or expired reset token")
+	}
+
+	if time.Now().After(expiresAt) {
+		return fmt.Errorf("reset token has expired")
+	}
+
+	// Hash new password
+	hash, err := bcrypt.GenerateFromPassword([]byte(newPassword), bcrypt.DefaultCost)
+	if err != nil {
+		return fmt.Errorf("failed to hash password: %w", err)
+	}
+
+	// Update password
+	_, err = s.db.Exec(ctx,
+		`UPDATE users SET password_hash = $1, updated_at = NOW() WHERE id = $2`,
+		string(hash), userID)
+	if err != nil {
+		return fmt.Errorf("failed to update password: %w", err)
+	}
+
+	// Mark token as used
+	_, err = s.db.Exec(ctx,
+		`UPDATE password_reset_tokens SET used = true, updated_at = NOW() WHERE token = $1`,
+		token)
+	if err != nil {
+		return fmt.Errorf("failed to mark token as used: %w", err)
+	}
+
+	// Revoke all refresh tokens for security
+	_, err = s.db.Exec(ctx,
+		`UPDATE refresh_tokens SET revoked = true, updated_at = NOW() WHERE user_id = $1`,
+		userID)
+	if err != nil {
+		fmt.Printf("failed to revoke refresh tokens: %v\n", err)
+	}
+
+	// Publish PasswordReset event
+	eventPayload := map[string]interface{}{
+		"user_id":    userID.String(),
+		"reset_at":   time.Now().UTC().Format(time.RFC3339),
+	}
+	if err := s.outboxClient.Enqueue(ctx, userID.String(), "customer", "PasswordReset", eventPayload); err != nil {
+		fmt.Printf("failed to enqueue PasswordReset event: %v\n", err)
+	}
+
+	return nil
+}
+
+// VerifyEmail verifies email address
+func (s *IdentityService) VerifyEmail(ctx context.Context, token string) error {
+	// Find verification token
+	var userID uuid.UUID
+	err := s.db.QueryRow(ctx,
+		`SELECT user_id FROM email_verification_tokens WHERE token = $1 AND used = false`,
+		token).Scan(&userID)
+	if err != nil {
+		return fmt.Errorf("invalid or expired verification token")
+	}
+
+	// Mark user as verified
+	_, err = s.db.Exec(ctx,
+		`UPDATE users SET is_verified = true, updated_at = NOW() WHERE id = $1`,
+		userID)
+	if err != nil {
+		return fmt.Errorf("failed to verify user: %w", err)
+	}
+
+	// Mark token as used
+	_, err = s.db.Exec(ctx,
+		`UPDATE email_verification_tokens SET used = true, updated_at = NOW() WHERE token = $1`,
+		token)
+	if err != nil {
+		return fmt.Errorf("failed to mark token as used: %w", err)
+	}
+
+	// Publish CustomerVerified event
+	eventPayload := map[string]interface{}{
+		"user_id":     userID.String(),
+		"verified_at": time.Now().UTC().Format(time.RFC3339),
+	}
+	if err := s.outboxClient.Enqueue(ctx, userID.String(), "customer", "CustomerVerified", eventPayload); err != nil {
+		fmt.Printf("failed to enqueue CustomerVerified event: %v\n", err)
+	}
+
+	return nil
+}
+
+// ChangePassword changes user password
+func (s *IdentityService) ChangePassword(ctx context.Context, userID string, currentPassword, newPassword string) error {
+	uid, err := uuid.Parse(userID)
+	if err != nil {
+		return fmt.Errorf("invalid user ID")
+	}
+
+	// Get user
+	user, err := s.userRepo.GetUserByID(ctx, uid.String())
+	if err != nil {
+		return fmt.Errorf("user not found")
+	}
+
+	// Verify current password
+	err = bcrypt.CompareHashAndPassword([]byte(user.PasswordHash), []byte(currentPassword))
+	if err != nil {
+		return fmt.Errorf("current password is incorrect")
+	}
+
+	// Hash new password
+	hash, err := bcrypt.GenerateFromPassword([]byte(newPassword), bcrypt.DefaultCost)
+	if err != nil {
+		return fmt.Errorf("failed to hash password: %w", err)
+	}
+
+	// Update password
+	_, err = s.db.Exec(ctx,
+		`UPDATE users SET password_hash = $1, updated_at = NOW() WHERE id = $2`,
+		string(hash), uid)
+	if err != nil {
+		return fmt.Errorf("failed to update password: %w", err)
+	}
+
+	// Revoke all refresh tokens
+	_, err = s.db.Exec(ctx,
+		`UPDATE refresh_tokens SET revoked = true, updated_at = NOW() WHERE user_id = $1`,
+		uid)
+	if err != nil {
+		fmt.Printf("failed to revoke refresh tokens: %v\n", err)
+	}
+
+	// Publish PasswordChanged event
+	eventPayload := map[string]interface{}{
+		"user_id":    uid.String(),
+		"changed_at": time.Now().UTC().Format(time.RFC3339),
+	}
+	if err := s.outboxClient.Enqueue(ctx, uid.String(), "customer", "PasswordChanged", eventPayload); err != nil {
+		fmt.Printf("failed to enqueue PasswordChanged event: %v\n", err)
+	}
+
+	return nil
+}
+
+// EnrollTOTP enrolls user in TOTP/MFA
+func (s *IdentityService) EnrollTOTP(ctx context.Context, userID, email string) (*TotpEnrollmentResponse, error) {
+	uid, err := uuid.Parse(userID)
+	if err != nil {
+		return nil, fmt.Errorf("invalid user ID")
+	}
+	totpService, err := s.requireTotp()
+	if err != nil {
+		return nil, err
+	}
+	enrolled, err := totpService.Enroll(ctx, uid)
+	if err != nil {
+		return nil, err
+	}
+	return &TotpEnrollmentResponse{Secret: enrolled.Secret, QRCodeURL: enrolled.QRCodeURI, BackupCodes: enrolled.BackupCodes}, nil
+}
+
+// ConfirmTOTP confirms TOTP enrollment via the RFC 6238 TotpService.
+func (s *IdentityService) ConfirmTOTP(ctx context.Context, userID, code string) error {
+	uid, err := uuid.Parse(userID)
+	if err != nil {
+		return fmt.Errorf("invalid user ID")
+	}
+	totpService, err := s.requireTotp()
+	if err != nil {
+		return err
+	}
+	if err := totpService.Confirm(ctx, uid, code); err != nil {
+		return err
+	}
+
+	// Publish MFAEnabled event
+	eventPayload := map[string]interface{}{
+		"user_id":    uid.String(),
+		"enabled_at": time.Now().UTC().Format(time.RFC3339),
+	}
+	if err := s.outboxClient.Enqueue(ctx, uid.String(), "customer", "MFAEnabled", eventPayload); err != nil {
+		fmt.Printf("failed to enqueue MFAEnabled event: %v\n", err)
+	}
+
+	return nil
+}
+
+// TotpEnrollmentResponse represents TOTP enrollment response
+type TotpEnrollmentResponse struct {
+	Secret       string   `json:"secret"`
+	QRCodeURL    string   `json:"qr_code_url"`
+	BackupCodes  []string `json:"backup_codes"`
 }
 
 var (

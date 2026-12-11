@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
 	"time"
 
 	payment_domain "github.com/bhukkad/commerce/internal/domain/payment"
@@ -31,7 +32,13 @@ func NewService(repo *payment_repo.Repository, kafkaProducer *kafka.Producer, re
 	svc.dunningService = NewDunningService(repo, kafkaProducer, redisClient)
 	svc.settlementService = NewSettlementService(repo, kafkaProducer, redisClient)
 	svc.commissionService = NewCommissionTierService(repo, kafkaProducer, redisClient)
-	svc.webhookService = NewWebhookService(repo, kafkaProducer, redisClient, "webhook-secret")
+	webhookSecret := os.Getenv("PAYMENT_WEBHOOK_SECRET")
+	if webhookSecret == "" {
+		if env := os.Getenv("APP_ENV"); env == "" || env == "development" || env == "dev" || env == "test" {
+			webhookSecret = "webhook-secret" // development fallback only; set PAYMENT_WEBHOOK_SECRET in production
+		}
+	}
+	svc.webhookService = NewWebhookService(repo, kafkaProducer, redisClient, webhookSecret)
 	svc.walletService = NewWalletService(repo, kafkaProducer, redisClient)
 	return svc
 }
@@ -179,6 +186,18 @@ func (s *Service) ListPayments(ctx context.Context, filter payment_repo.PaymentF
 	}
 
 	return responses, nil
+}
+
+// GetPaymentByOrder returns the (first) payment for an order, or nil when none exists.
+func (s *Service) GetPaymentByOrder(ctx context.Context, orderID int64) (*payment_domain.PaymentResponse, error) {
+	payments, err := s.ListPayments(ctx, payment_repo.PaymentFilter{OrderID: &orderID, Limit: 1})
+	if err != nil {
+		return nil, err
+	}
+	if len(payments) == 0 {
+		return nil, nil
+	}
+	return payments[0], nil
 }
 
 func (s *Service) RefundPayment(ctx context.Context, paymentID int64, amount decimal.Decimal, reason string) (*payment_domain.PaymentResponse, error) {

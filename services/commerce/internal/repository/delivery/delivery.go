@@ -27,6 +27,15 @@ func (r *Repository) CreateAgent(ctx context.Context, a *delivery.DeliveryAgent)
 	return a, nil
 }
 
+func (r *Repository) CreateAgentWithID(ctx context.Context, a *delivery.DeliveryAgent) (*delivery.DeliveryAgent, error) {
+	query := `INSERT INTO delivery_agents (id, name, phone, is_active, created_at, updated_at) VALUES ($1,$2,$3,$4,NOW(),NOW()) OVERRIDING SYSTEM VALUE RETURNING id, created_at, updated_at`
+	err := r.db.QueryRow(ctx, query, a.ID, a.Name, a.Phone, a.IsActive).Scan(&a.ID, &a.CreatedAt, &a.UpdatedAt)
+	if err != nil {
+		return nil, fmt.Errorf("create agent with id: %w", err)
+	}
+	return a, nil
+}
+
 func (r *Repository) GetAgent(ctx context.Context, id int64) (*delivery.DeliveryAgent, error) {
 	query := `SELECT * FROM delivery_agents WHERE id = $1`
 	var a delivery.DeliveryAgent
@@ -165,6 +174,23 @@ func (r *Repository) GetBatch(ctx context.Context, id int64) (*delivery.RiderDel
 		return nil, nil
 	}
 	return &b, err
+}
+
+func (r *Repository) GetBatchesByAgent(ctx context.Context, agentID int64) ([]*delivery.RiderDeliveryBatch, error) {
+	rows, err := r.db.Query(ctx, `SELECT * FROM rider_delivery_batches WHERE agent_id = $1 ORDER BY created_at DESC`, agentID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var batches []*delivery.RiderDeliveryBatch
+	for rows.Next() {
+		var b delivery.RiderDeliveryBatch
+		if err := rows.Scan(&b.ID, &b.AgentID, &b.Status, &b.CreatedAt); err != nil {
+			return nil, err
+		}
+		batches = append(batches, &b)
+	}
+	return batches, rows.Err()
 }
 
 func (r *Repository) AddOrderToBatch(ctx context.Context, batchID, orderID int64) error {
@@ -425,8 +451,132 @@ func (r *Repository) GetZoneSurgeRules(ctx context.Context, zoneID int64) ([]*de
 	return rules, rows.Err()
 }
 
+func (r *Repository) GetZoneSurgeRuleByID(ctx context.Context, id int64) (*delivery.ZoneSurgeRule, error) {
+	var rule delivery.ZoneSurgeRule
+	err := r.db.QueryRow(ctx, `SELECT * FROM zone_surge_rules WHERE id = $1`, id).Scan(&rule.ID, &rule.ZoneID, &rule.DayOfWeek, &rule.StartTime, &rule.EndTime, &rule.Multiplier, &rule.Active, &rule.CreatedAt)
+	if err == pgx.ErrNoRows {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &rule, nil
+}
+
 func (r *Repository) UpdateZoneSurgeRule(ctx context.Context, rule *delivery.ZoneSurgeRule) error {
-	query := `UPDATE zone_surge_rules SET day_of_week = $2, start_time = $3, end_time = $4, multiplier = $5, active = $5 WHERE id = $1`
+	query := `UPDATE zone_surge_rules SET day_of_week = $2, start_time = $3, end_time = $4, multiplier = $5, active = $6 WHERE id = $1`
 	_, err := r.db.Exec(ctx, query, rule.ID, rule.DayOfWeek, rule.StartTime, rule.EndTime, rule.Multiplier, rule.Active)
 	return err
+}
+
+func (r *Repository) DeleteCityConfig(ctx context.Context, id int64) error {
+	query := `DELETE FROM city_configs WHERE id = $1`
+	_, err := r.db.Exec(ctx, query, id)
+	return err
+}
+
+func (r *Repository) DeleteZone(ctx context.Context, id int64) error {
+	query := `DELETE FROM delivery_zones WHERE id = $1`
+	_, err := r.db.Exec(ctx, query, id)
+	return err
+}
+
+func (r *Repository) GetAssignmentsByAgent(ctx context.Context, agentID int64, status string, limit, offset int) ([]*delivery.DeliveryAssignment, error) {
+	query := `SELECT * FROM delivery_assignments WHERE agent_id = $1`
+	args := []interface{}{agentID}
+	if status != "" {
+		query += ` AND status = $2`
+		args = append(args, status)
+	}
+	query += ` ORDER BY assigned_at DESC LIMIT $` + fmt.Sprintf("%d", len(args)+1) + ` OFFSET $` + fmt.Sprintf("%d", len(args)+2)
+	args = append(args, limit, offset)
+
+	rows, err := r.db.Query(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var assignments []*delivery.DeliveryAssignment
+	for rows.Next() {
+		var asg delivery.DeliveryAssignment
+		if err := rows.Scan(&asg.ID, &asg.OrderID, &asg.AgentID, &asg.Status, &asg.AssignedAt, &asg.PickedUpAt, &asg.DeliveredAt, &asg.CreatedAt); err != nil {
+			return nil, err
+		}
+		assignments = append(assignments, &asg)
+	}
+	return assignments, rows.Err()
+}
+
+func (r *Repository) scanAssignments(ctx context.Context, query string, args ...interface{}) ([]*delivery.DeliveryAssignment, error) {
+	rows, err := r.db.Query(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	assignments := make([]*delivery.DeliveryAssignment, 0)
+	for rows.Next() {
+		var asg delivery.DeliveryAssignment
+		if err := rows.Scan(&asg.ID, &asg.OrderID, &asg.AgentID, &asg.Status, &asg.AssignedAt, &asg.PickedUpAt, &asg.DeliveredAt, &asg.CreatedAt); err != nil {
+			return nil, err
+		}
+		assignments = append(assignments, &asg)
+	}
+	return assignments, rows.Err()
+}
+
+// GetAvailableAssignments returns ASSIGNED (awaiting pickup) assignments
+// not currently assigned to the given agent, oldest first.
+func (r *Repository) GetAvailableAssignments(ctx context.Context, agentID int64, limit, offset int) ([]*delivery.DeliveryAssignment, error) {
+	if limit <= 0 {
+		limit = 20
+	}
+	return r.scanAssignments(ctx, `SELECT * FROM delivery_assignments WHERE status = 'ASSIGNED' AND agent_id <> $1 ORDER BY assigned_at ASC LIMIT $2 OFFSET $3`, agentID, limit, offset)
+}
+
+// GetActiveAssignmentsByAgent returns the agent's ASSIGNED/PICKED_UP assignments.
+func (r *Repository) GetActiveAssignmentsByAgent(ctx context.Context, agentID int64) ([]*delivery.DeliveryAssignment, error) {
+	return r.scanAssignments(ctx, `SELECT * FROM delivery_assignments WHERE agent_id = $1 AND status IN ('ASSIGNED','PICKED_UP') ORDER BY assigned_at ASC`, agentID)
+}
+
+// GetCompletedAssignmentsByAgent returns the agent's DELIVERED assignments.
+func (r *Repository) GetCompletedAssignmentsByAgent(ctx context.Context, agentID int64, limit, offset int) ([]*delivery.DeliveryAssignment, error) {
+	if limit <= 0 {
+		limit = 20
+	}
+	return r.scanAssignments(ctx, `SELECT * FROM delivery_assignments WHERE agent_id = $1 AND status = 'DELIVERED' ORDER BY assigned_at DESC LIMIT $2 OFFSET $3`, agentID, limit, offset)
+}
+
+// AcceptAssignment reassigns an awaiting-pickup assignment to the given agent.
+func (r *Repository) AcceptAssignment(ctx context.Context, orderID, agentID int64) (*delivery.DeliveryAssignment, error) {
+	var asg delivery.DeliveryAssignment
+	err := r.db.QueryRow(ctx, `
+		UPDATE delivery_assignments SET agent_id = $2
+		WHERE order_id = $1 AND status = 'ASSIGNED'
+		RETURNING id, order_id, agent_id, status, assigned_at, picked_up_at, delivered_at, created_at`, orderID, agentID).
+		Scan(&asg.ID, &asg.OrderID, &asg.AgentID, &asg.Status, &asg.AssignedAt, &asg.PickedUpAt, &asg.DeliveredAt, &asg.CreatedAt)
+	if err == pgx.ErrNoRows {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &asg, nil
+}
+
+// UpdateZone updates a delivery zone.
+func (r *Repository) UpdateZone(ctx context.Context, z *delivery.DeliveryZone) (*delivery.DeliveryZone, error) {
+	err := r.db.QueryRow(ctx, `
+		UPDATE delivery_zones SET name = $2, center_lat = $3, center_lng = $4, radius_km = $5, is_active = $6
+		WHERE id = $1
+		RETURNING id, name, center_lat, center_lng, radius_km, is_active, created_at`,
+		z.ID, z.Name, z.CenterLat, z.CenterLng, z.RadiusKm, z.IsActive).
+		Scan(&z.ID, &z.Name, &z.CenterLat, &z.CenterLng, &z.RadiusKm, &z.IsActive, &z.CreatedAt)
+	if err == pgx.ErrNoRows {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return z, nil
 }

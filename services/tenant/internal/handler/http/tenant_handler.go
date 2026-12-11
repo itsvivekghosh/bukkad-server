@@ -133,10 +133,12 @@ func (h *TenantHandler) GetTenantByDomain(c *fiber.Ctx) error {
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "Domain required"})
 	}
 
-	// The service doesn't have GetTenantByDomain, but we can use GetTenantBySlug with domain as slug?
-	// Actually, let's check if the repo has GetByDomain. The service has GetTenantBySlug but not GetTenantByDomain.
-	// We'll need to use the repository directly or add a service method. For now, let's return a 501.
-	return c.Status(fiber.StatusNotImplemented).JSON(fiber.Map{"error": "Get by domain not yet implemented in service"})
+	resp, err := h.tenantService.GetTenantByDomain(c.Context(), domain)
+	if err != nil {
+		return h.handleError(c, err)
+	}
+
+	return c.JSON(resp)
 }
 
 func (h *TenantHandler) GetTenantsByOwner(c *fiber.Ctx) error {

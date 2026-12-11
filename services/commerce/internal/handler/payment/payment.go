@@ -50,6 +50,19 @@ func (h *Handler) RegisterRoutes(router fiber.Router) {
 	wallets.Get("/balance", h.GetWalletBalance)
 	wallets.Post("/topup", h.TopUpWallet)
 	wallets.Get("/transactions", h.GetWalletTransactions)
+
+	// Customer wallet aliases
+	customersWallet := router.Group("/customers/wallet")
+	customersWallet.Get("/balance", h.GetWalletBalance)
+	customersWallet.Get("/transactions", h.GetWalletTransactions)
+	customersWallet.Post("/top-up", h.TopUpWallet)
+	customersWallet.Post("/add-money", h.TopUpWallet)
+
+	// Provider webhook alias (Razorpay)
+	router.Post("/payments/webhooks/razorpay", h.HandleWebhook)
+
+	// Payment by order alias
+	payments.Get("/orders/:orderId", h.GetPaymentByOrder)
 }
 
 type CreatePaymentRequest struct {
@@ -111,6 +124,21 @@ func (h *Handler) GetPayment(c *fiber.Ctx) error {
 		return c.Status(404).JSON(fiber.Map{"error": "Payment not found"})
 	}
 
+	return c.JSON(resp)
+}
+
+func (h *Handler) GetPaymentByOrder(c *fiber.Ctx) error {
+	orderID, err := c.ParamsInt("orderId")
+	if err != nil {
+		return c.Status(400).JSON(fiber.Map{"error": "Invalid order ID"})
+	}
+	resp, err := h.svc.GetPaymentByOrder(c.Context(), int64(orderID))
+	if err != nil {
+		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+	}
+	if resp == nil {
+		return c.Status(404).JSON(fiber.Map{"error": "Payment not found for order"})
+	}
 	return c.JSON(resp)
 }
 

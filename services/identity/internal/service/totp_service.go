@@ -3,13 +3,16 @@ package service
 import (
 	"context"
 	"crypto/rand"
+	"crypto/subtle"
 	"encoding/hex"
 	"fmt"
+	"strings"
 
 	"github.com/bhukkad/identity/internal/model"
 	"github.com/bhukkad/identity/internal/repository"
 	"github.com/google/uuid"
 	"github.com/pquerna/otp/totp"
+	"golang.org/x/crypto/bcrypt"
 )
 
 type TotpService struct {
@@ -230,22 +233,30 @@ func (s *TotpService) generateBackupCodes(count int) []string {
 }
 
 func (s *TotpService) hashBackupCode(code string) string {
-	// Simple hash - in production use bcrypt
-	return "bcrypt_" + code // Placeholder
+	hash, err := bcrypt.GenerateFromPassword([]byte(code), bcrypt.DefaultCost)
+	if err != nil {
+		return ""
+	}
+	return string(hash)
 }
 
 func (s *TotpService) verifyBackupCode(ctx context.Context, userID uuid.UUID, code string) error {
 	var codeHash string
 	err := s.db.QueryRow(ctx,
-		`SELECT code_hash FROM totp_backup_codes 
+		`SELECT code_hash FROM totp_backup_codes
 		 WHERE user_id = $1 AND used = false`, userID).Scan(&codeHash)
 	if err != nil {
 		return model.ErrInvalidTOTPCode
 	}
 
-	// Verify hash (placeholder)
-	expectedHash := s.hashBackupCode(code)
-	if codeHash != expectedHash {
+	valid := false
+	if strings.HasPrefix(codeHash, "$2") {
+		valid = bcrypt.CompareHashAndPassword([]byte(codeHash), []byte(code)) == nil
+	} else if strings.HasPrefix(codeHash, "bcrypt_") {
+		// Legacy plaintext-prefixed codes issued before hashing was enabled.
+		valid = subtle.ConstantTimeCompare([]byte(strings.TrimPrefix(codeHash, "bcrypt_")), []byte(code)) == 1
+	}
+	if !valid {
 		return model.ErrInvalidTOTPCode
 	}
 

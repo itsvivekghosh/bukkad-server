@@ -32,6 +32,7 @@ func (c *LiveStreamController) RegisterRoutes(api fiber.Router) {
 	
 	// Chatbot SSE
 	live.Get("/chatbot/sessions/:sessionId/stream", c.ChatbotStream)
+	live.Get("/stream/:sessionId/messages", c.ChatbotStream)
 	
 	// Kitchen SSE
 	live.Get("/kitchen/:restaurantId", c.KitchenStream)
@@ -39,6 +40,7 @@ func (c *LiveStreamController) RegisterRoutes(api fiber.Router) {
 	
 	// Order SSE
 	live.Get("/order/:orderId", c.OrderStream)
+	live.Get("/order/:orderId/status", c.OrderStream)
 	live.Post("/order/:orderId/broadcast", c.OrderBroadcast)
 	
 	// Rider SSE
@@ -50,11 +52,11 @@ func (c *LiveStreamController) RegisterRoutes(api fiber.Router) {
 }
 
 func (c *LiveStreamController) ChatbotStream(ctx *fiber.Ctx) error {
-	return c.orderSSEBridge.HandleSSE(ctx)
+	return c.orderSSEBridge.SSEHandler()(ctx)
 }
 
 func (c *LiveStreamController) KitchenStream(ctx *fiber.Ctx) error {
-	return c.kitchenSSEBridge.HandleSSE(ctx)
+	return c.kitchenSSEBridge.SSEHandler()(ctx)
 }
 
 func (c *LiveStreamController) KitchenBroadcast(ctx *fiber.Ctx) error {
@@ -74,7 +76,7 @@ func (c *LiveStreamController) KitchenBroadcast(ctx *fiber.Ctx) error {
 }
 
 func (c *LiveStreamController) OrderStream(ctx *fiber.Ctx) error {
-	return c.orderSSEBridge.HandleSSE(ctx)
+	return c.orderSSEBridge.SSEHandler()(ctx)
 }
 
 func (c *LiveStreamController) OrderBroadcast(ctx *fiber.Ctx) error {
@@ -94,7 +96,7 @@ func (c *LiveStreamController) OrderBroadcast(ctx *fiber.Ctx) error {
 }
 
 func (c *LiveStreamController) RiderStream(ctx *fiber.Ctx) error {
-	return c.riderSSEBridge.HandleSSE(ctx)
+	return c.riderSSEBridge.SSEHandler()(ctx)
 }
 
 func (c *LiveStreamController) RiderBroadcast(ctx *fiber.Ctx) error {

@@ -144,6 +144,14 @@ func (s *tenantService) GetTenantBySlug(ctx context.Context, slug string) (*dto.
 	return s.toTenantDTO(tenant), nil
 }
 
+func (s *tenantService) GetTenantByDomain(ctx context.Context, domain string) (*dto.TenantDTO, error) {
+	tenant, err := s.tenantRepo.GetByDomain(ctx, domain)
+	if err != nil {
+		return nil, ErrTenantNotFound
+	}
+	return s.toTenantDTO(tenant), nil
+}
+
 func (s *tenantService) UpdateTenant(ctx context.Context, id string, req *UpdateTenantRequest) (*dto.TenantDTO, error) {
 	tenantID, err := uuid.Parse(id)
 	if err != nil {

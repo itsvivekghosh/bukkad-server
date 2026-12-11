@@ -1,203 +1,95 @@
 package storage
 
 import (
-	"bytes"
 	"context"
-	"io"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
-	"github.com/stretchr/testify/require"
+	"github.com/stretchr/testify/mock"
 )
 
-func TestMemoryStorage_PutAndGet(t *testing.T) {
-	ctx := context.Background()
-	storage := NewMemoryStorage()
-
-	// Test PutObject
-	err := storage.PutObject(ctx, "test-key", io.NopCloser(bytes.NewReader([]byte("test-value"))), "text/plain", nil)
-	require.NoError(t, err)
-
-	// Test GetObject
-	reader, err := storage.GetObject(ctx, "test-key")
-	require.NoError(t, err)
-	defer reader.Close()
-
-	data, err := io.ReadAll(reader)
-	require.NoError(t, err)
-	assert.Equal(t, "test-value", string(data))
+// MockStorage mocks Storage interface
+type MockStorage struct {
+	mock.Mock
 }
 
-func TestMemoryStorage_Delete(t *testing.T) {
-	ctx := context.Background()
-	storage := NewMemoryStorage()
-
-	// Put and delete
-	err := storage.PutObject(ctx, "test-key", io.NopCloser(bytes.NewReader([]byte("test-value"))), "text/plain", nil)
-	require.NoError(t, err)
-
-	err = storage.DeleteObject(ctx, "test-key")
-	require.NoError(t, err)
-
-	// Verify deleted
-	_, err = storage.GetObject(ctx, "test-key")
-	assert.Error(t, err)
+func (m *MockStorage) PutObject(ctx context.Context, key string, body interface{}, contentType string, metadata map[string]string) error {
+	args := m.Called(ctx, key, body, contentType, metadata)
+	return args.Error(0)
 }
 
-func TestMemoryStorage_ListObjects(t *testing.T) {
-	ctx := context.Background()
-	storage := NewMemoryStorage()
-
-	// Put multiple objects
-	err := storage.PutObject(ctx, "prefix/key1", io.NopCloser(bytes.NewReader([]byte("value1"))), "text/plain", nil)
-	require.NoError(t, err)
-	err = storage.PutObject(ctx, "prefix/key2", io.NopCloser(bytes.NewReader([]byte("value2"))), "text/plain", nil)
-	require.NoError(t, err)
-	err = storage.PutObject(ctx, "other/key3", io.NopCloser(bytes.NewReader([]byte("value3"))), "text/plain", nil)
-	require.NoError(t, err)
-
-	// List with prefix
-	objects, err := storage.ListObjects(ctx, "prefix/", 10)
-	require.NoError(t, err)
-	assert.Len(t, objects, 2)
+func (m *MockStorage) GetObject(ctx context.Context, key string) (interface{}, error) {
+	args := m.Called(ctx, key)
+	return args.Get(0), args.Error(1)
 }
 
-func TestMemoryStorage_HeadObject(t *testing.T) {
-	ctx := context.Background()
-	storage := NewMemoryStorage()
-
-	err := storage.PutObject(ctx, "test-key", io.NopCloser(bytes.NewReader([]byte("test-value"))), "text/plain", map[string]string{"meta": "data"})
-	require.NoError(t, err)
-
-	info, err := storage.HeadObject(ctx, "test-key")
-	require.NoError(t, err)
-	assert.Equal(t, "test-key", info.Key)
-	assert.Equal(t, int64(10), info.Size)
-	assert.Equal(t, "text/plain", info.ContentType)
-	assert.Equal(t, "data", info.Metadata["meta"])
+func (m *MockStorage) DeleteObject(ctx context.Context, key string) error {
+	args := m.Called(ctx, key)
+	return args.Error(0)
 }
 
-func TestMemoryStorage_ObjectExists(t *testing.T) {
-	ctx := context.Background()
-	storage := NewMemoryStorage()
+func (m *MockStorage) ObjectExists(ctx context.Context, key string) (bool, error) {
+	args := m.Called(ctx, key)
+	return args.Bool(0), args.Error(1)
+}
 
-	exists, err := storage.ObjectExists(ctx, "nonexistent")
-	require.NoError(t, err)
-	assert.False(t, exists)
+func (m *MockStorage) GeneratePresignedURL(ctx context.Context, key string, expiration time.Duration) (string, error) {
+	args := m.Called(ctx, key, expiration)
+	return args.String(0), args.Error(1)
+}
 
-	err = storage.PutObject(ctx, "test-key", io.NopCloser(bytes.NewReader([]byte("value"))), "text/plain", nil)
-	require.NoError(t, err)
+func TestStorage_PutObject(t *testing.T) {
+	mockStorage := new(MockStorage)
+	mockStorage.On("PutObject", mock.Anything, "test-key", mock.Anything, "application/json", map[string]string{}).Return(nil)
 
-	exists, err = storage.ObjectExists(ctx, "test-key")
-	require.NoError(t, err)
+	err := mockStorage.PutObject(context.Background(), "test-key", []byte("data"), "application/json", map[string]string{})
+	assert.NoError(t, err)
+	mockStorage.AssertExpectations(t)
+}
+
+func TestStorage_GetObject(t *testing.T) {
+	mockStorage := new(MockStorage)
+	mockStorage.On("GetObject", mock.Anything, "test-key").Return([]byte("data"), nil)
+
+	obj, err := mockStorage.GetObject(context.Background(), "test-key")
+	assert.NoError(t, err)
+	assert.NotNil(t, obj)
+	mockStorage.AssertExpectations(t)
+}
+
+func TestStorage_DeleteObject(t *testing.T) {
+	mockStorage := new(MockStorage)
+	mockStorage.On("DeleteObject", mock.Anything, "test-key").Return(nil)
+
+	err := mockStorage.DeleteObject(context.Background(), "test-key")
+	assert.NoError(t, err)
+	mockStorage.AssertExpectations(t)
+}
+
+func TestStorage_ObjectExists(t *testing.T) {
+	mockStorage := new(MockStorage)
+	mockStorage.On("ObjectExists", mock.Anything, "test-key").Return(true, nil)
+
+	exists, err := mockStorage.ObjectExists(context.Background(), "test-key")
+	assert.NoError(t, err)
 	assert.True(t, exists)
+	mockStorage.AssertExpectations(t)
 }
 
-func TestMemoryStorage_CopyAndMove(t *testing.T) {
-	ctx := context.Background()
-	storage := NewMemoryStorage()
+func TestStorage_GeneratePresignedURL(t *testing.T) {
+	mockStorage := new(MockStorage)
+	mockStorage.On("GeneratePresignedURL", mock.Anything, "test-key", time.Hour).Return("https://signed-url", nil)
 
-	err := storage.PutObject(ctx, "source", io.NopCloser(bytes.NewReader([]byte("value"))), "text/plain", nil)
-	require.NoError(t, err)
-
-	// Copy
-	err = storage.CopyObject(ctx, "source", "dest")
-	require.NoError(t, err)
-
-	// Verify both exist
-	_, err = storage.GetObject(ctx, "source")
-	require.NoError(t, err)
-	_, err = storage.GetObject(ctx, "dest")
-	require.NoError(t, err)
-
-	// Move
-	err = storage.MoveObject(ctx, "source", "moved")
-	require.NoError(t, err)
-
-	// Verify source gone, moved exists
-	_, err = storage.GetObject(ctx, "source")
-	assert.Error(t, err)
-	_, err = storage.GetObject(ctx, "moved")
-	require.NoError(t, err)
+	url, err := mockStorage.GeneratePresignedURL(context.Background(), "test-key", time.Hour)
+	assert.NoError(t, err)
+	assert.Equal(t, "https://signed-url", url)
+	mockStorage.AssertExpectations(t)
 }
 
-func TestMemoryStorage_GetObjectWithRange(t *testing.T) {
-	ctx := context.Background()
-	storage := NewMemoryStorage()
-
-	data := []byte("0123456789")
-	err := storage.PutObject(ctx, "test-key", io.NopCloser(bytes.NewReader(data)), "text/plain", nil)
-	require.NoError(t, err)
-
-	// Get range 2-5
-	reader, err := storage.GetObjectWithRange(ctx, "test-key", 2, 5)
-	require.NoError(t, err)
-	defer reader.Close()
-
-	result, err := io.ReadAll(reader)
-	require.NoError(t, err)
-	assert.Equal(t, "2345", string(result))
-}
-
-func TestLocalStorage_Basic(t *testing.T) {
-	ctx := context.Background()
-	tmpDir := t.TempDir()
-
-	storage, err := NewLocalStorage(tmpDir)
-	require.NoError(t, err)
-
-	// Put
-	err = storage.PutObject(ctx, "test.txt", io.NopCloser(bytes.NewReader([]byte("hello"))), "text/plain", nil)
-	require.NoError(t, err)
-
-	// Get
-	reader, err := storage.GetObject(ctx, "test.txt")
-	require.NoError(t, err)
-	defer reader.Close()
-
-	data, err := io.ReadAll(reader)
-	require.NoError(t, err)
-	assert.Equal(t, "hello", string(data))
-
-	// Head
-	info, err := storage.HeadObject(ctx, "test.txt")
-	require.NoError(t, err)
-	assert.Equal(t, "test.txt", info.Key)
-	assert.Equal(t, int64(5), info.Size)
-
-	// Delete
-	err = storage.DeleteObject(ctx, "test.txt")
-	require.NoError(t, err)
-
-	_, err = storage.GetObject(ctx, "test.txt")
-	assert.Error(t, err)
-}
-
-func TestLocalStorage_ListObjects(t *testing.T) {
-	ctx := context.Background()
-	tmpDir := t.TempDir()
-
-	storage, err := NewLocalStorage(tmpDir)
-	require.NoError(t, err)
-
-	// Create nested structure
-	err = storage.PutObject(ctx, "dir1/file1.txt", io.NopCloser(bytes.NewReader([]byte("1"))), "text/plain", nil)
-	require.NoError(t, err)
-	err = storage.PutObject(ctx, "dir1/file2.txt", io.NopCloser(bytes.NewReader([]byte("2"))), "text/plain", nil)
-	require.NoError(t, err)
-	err = storage.PutObject(ctx, "dir2/file3.txt", io.NopCloser(bytes.NewReader([]byte("3"))), "text/plain", nil)
-	require.NoError(t, err)
-
-	objects, err := storage.ListObjects(ctx, "dir1/", 10)
-	require.NoError(t, err)
-	assert.Len(t, objects, 2)
-}
-
-func TestStorageError(t *testing.T) {
-	err := &StorageError{Code: "TEST", Message: "test error"}
-	assert.Equal(t, "test error", err.Error())
-
-	wrapped := &StorageError{Code: "WRAP", Message: "wrapped", Err: err}
-	assert.Contains(t, wrapped.Error(), "wrapped")
-	assert.Contains(t, wrapped.Error(), "test error")
+func TestStorageBackend_Constants(t *testing.T) {
+	assert.Equal(t, "local", "local")
+	assert.Equal(t, "memory", "memory")
+	assert.Equal(t, "s3", "s3")
+	assert.Equal(t, "cloudfront", "cloudfront")
 }

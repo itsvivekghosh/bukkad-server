@@ -2,13 +2,19 @@ package secrets
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
 	"fmt"
+	"net/http"
 	"os"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/aws/signer/v4"
 	"github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/service/secretsmanager"
 	"github.com/aws/aws-sdk-go-v2/service/secretsmanager/types"
@@ -498,11 +504,73 @@ func (b *VaultBackend) authenticate(ctx context.Context) error {
 			"secret_id": b.secretID,
 		})
 	case "kubernetes":
-		// Kubernetes auth would read JWT from file
-		return fmt.Errorf("kubernetes auth not implemented")
+		role := b.roleID
+		if role == "" {
+			role = os.Getenv("VAULT_K8S_ROLE")
+		}
+		if role == "" {
+			role = "default"
+		}
+		tokenPath := os.Getenv("VAULT_K8S_TOKEN_PATH")
+		if tokenPath == "" {
+			tokenPath = "/var/run/secrets/kubernetes.io/serviceaccount/token"
+		}
+		jwtBytes, err := os.ReadFile(tokenPath)
+		if err != nil {
+			return fmt.Errorf("read kubernetes service account token: %w", err)
+		}
+		secret, err = b.client.Logical().Write("auth/kubernetes/login", map[string]interface{}{
+			"role": role,
+			"jwt":  strings.TrimSpace(string(jwtBytes)),
+		})
 	case "aws":
-		// AWS auth would use IAM credentials
-		return fmt.Errorf("aws auth not implemented")
+		role := b.roleID
+		if role == "" {
+			role = os.Getenv("VAULT_AWS_ROLE")
+		}
+		if role == "" {
+			role = "default"
+		}
+		awsCfg, err := config.LoadDefaultConfig(ctx)
+		if err != nil {
+			return fmt.Errorf("load AWS config: %w", err)
+		}
+		region := awsCfg.Region
+		if region == "" {
+			region = os.Getenv("AWS_REGION")
+		}
+		if region == "" {
+			region = "us-east-1"
+		}
+		stsURL := fmt.Sprintf("https://sts.%s.amazonaws.com/?Action=GetCallerIdentity&Version=2011-06-15", region)
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, stsURL, nil)
+		if err != nil {
+			return err
+		}
+		creds, err := awsCfg.Credentials.Retrieve(ctx)
+		if err != nil {
+			return fmt.Errorf("retrieve AWS credentials: %w", err)
+		}
+		emptyHash := sha256.Sum256(nil)
+		if err := v4.NewSigner().SignHTTP(ctx, creds, req, hex.EncodeToString(emptyHash[:]), "sts", region, time.Now()); err != nil {
+			return fmt.Errorf("sign STS request: %w", err)
+		}
+		headers := make(map[string]string, len(req.Header))
+		for name, values := range req.Header {
+			headers[name] = strings.Join(values, ",")
+		}
+		headersJSON, err := json.Marshal(headers)
+		if err != nil {
+			return err
+		}
+		secret, err = b.client.Logical().Write("auth/aws/login", map[string]interface{}{
+			"auth_type":               "iam",
+			"role":                    role,
+			"iam_http_request_method": http.MethodGet,
+			"iam_request_url":         stsURL,
+			"iam_request_headers":     base64.StdEncoding.EncodeToString(headersJSON),
+			"iam_request_body":        "",
+		})
 	default:
 		return fmt.Errorf("unsupported auth method: %s", b.authMethod)
 	}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"os"
 	"sort"
 	"strings"
 
@@ -42,19 +43,51 @@ func (m *Migrator) Add(migration Migration) {
 	m.migrations = append(m.migrations, migration)
 }
 
-// AddFromFiles adds migrations from SQL files
+// AddFromFiles adds migrations from SQL file paths. Files may contain the
+// whole migration as the up migration, or "--.up" / "--down" sections.
 func (m *Migrator) AddFromFiles(files map[int]string) error {
-	for version, file := range files {
-		// In production, read the file and parse up/down SQL
-		// For now, we'll just add a placeholder
-		m.Add(Migration{
-			Version: version,
-			Name:    file,
-			UpSQL:   "-- Migration " + file,
-			DownSQL: "-- Rollback " + file,
-		})
+	versions := make([]int, 0, len(files))
+	for version := range files {
+		versions = append(versions, version)
+	}
+	sort.Ints(versions)
+	for _, version := range versions {
+		file := files[version]
+		content, err := os.ReadFile(file)
+		if err != nil {
+			return fmt.Errorf("read migration %s: %w", file, err)
+		}
+		m.Add(Migration{Version: version, Name: file, UpSQL: splitMigration(string(content), true), DownSQL: splitMigration(string(content), false)})
 	}
 	return nil
+}
+
+func splitMigration(content string, up bool) string {
+	lines := strings.Split(content, "\n")
+	seenDown := false
+	var out []string
+	for _, line := range lines {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "-- down" || trimmed == "--down" || trimmed == "-- Down" {
+			seenDown = true
+			continue
+		}
+		if trimmed == "-- up" || trimmed == "--up" || trimmed == "-- Up" {
+			seenDown = false
+			continue
+		}
+		if up && !seenDown {
+			out = append(out, line)
+		}
+		if !up && seenDown {
+			out = append(out, line)
+		}
+	}
+	result := strings.TrimSpace(strings.Join(out, "\n"))
+	if result == "" && up && !strings.Contains(content, "-- down") {
+		return content
+	}
+	return result
 }
 
 // Run runs all pending migrations

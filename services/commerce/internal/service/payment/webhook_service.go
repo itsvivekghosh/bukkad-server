@@ -5,11 +5,15 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
+	"time"
 
+	payment_domain "github.com/bhukkad/commerce/internal/domain/payment"
 	payment_repo "github.com/bhukkad/commerce/internal/repository/payment"
 	"github.com/bhukkad/commerce/pkg/kafka"
 	"github.com/bhukkad/commerce/pkg/redis"
+	"github.com/shopspring/decimal"
 )
 
 type WebhookService struct {
@@ -24,52 +28,126 @@ func NewWebhookService(repo *payment_repo.Repository, kafkaProducer *kafka.Produ
 }
 
 func (s *WebhookService) VerifySignature(payload []byte, signature string) bool {
+	if s.secretKey == "" || signature == "" {
+		return false
+	}
 	mac := hmac.New(sha256.New, []byte(s.secretKey))
 	mac.Write(payload)
 	expected := hex.EncodeToString(mac.Sum(nil))
 	return hmac.Equal([]byte(expected), []byte(signature))
 }
 
+type razorpayWebhookPayload struct {
+	Event   string `json:"event"`
+	Payload struct {
+		Payment struct {
+			Entity struct {
+				ID              string `json:"id"`
+				OrderID         string `json:"order_id"`
+				Status          string `json:"status"`
+				Amount          int64  `json:"amount"`
+				ErrorDescription string `json:"error_description"`
+			} `json:"entity"`
+		} `json:"payment"`
+		Refund struct {
+			Entity struct {
+				ID        string `json:"id"`
+				PaymentID string `json:"payment_id"`
+				Status    string `json:"status"`
+				Amount    int64  `json:"amount"`
+			} `json:"entity"`
+		} `json:"refund"`
+	} `json:"payload"`
+}
+
+func (s *WebhookService) findPayment(ctx context.Context, gatewayPaymentID, gatewayOrderID string) (*payment_domain.Payment, error) {
+	if gatewayPaymentID != "" {
+		if payment, err := s.repo.GetPaymentByGatewayPaymentID(ctx, gatewayPaymentID); err == nil && payment != nil {
+			return payment, nil
+		}
+	}
+	if gatewayOrderID != "" {
+		return s.repo.GetPaymentByGatewayOrderID(ctx, gatewayOrderID)
+	}
+	return nil, fmt.Errorf("payment not found for webhook")
+}
+
 func (s *WebhookService) ProcessRazorpayWebhook(ctx context.Context, payload []byte, eventType string) error {
-	// Parse the webhook payload
-	// This is a simplified implementation
-	// In production, you would parse the actual Razorpay webhook format
-
-	// Verify signature
-	// if !s.VerifySignature(payload, signature) {
-	//     return fmt.Errorf("invalid signature")
-	// }
-
-	// Parse event
-	// var event RazorpayEvent
-	// if err := json.Unmarshal(payload, &event); err != nil {
-	//     return err
-	// }
-
-	// Process based on event type
-	switch eventType {
-	case "payment.captured":
-		// Handle successful payment
-		// paymentID := event.Payment.Entity.ID
-		// await s.CompletePayment(ctx, paymentID, "RAZORPAY", event.Payment.Entity.ID, "")
-	case "payment.failed":
-		// Handle failed payment
-		// paymentID := event.Payment.Entity.ID
-		// await s.FailPayment(ctx, paymentID, event.Payment.Entity.ErrorDescription)
-	case "refund.created":
-		// Handle refund
-	case "refund.failed":
-		// Handle failed refund
+	var event razorpayWebhookPayload
+	if err := json.Unmarshal(payload, &event); err != nil {
+		return fmt.Errorf("parse webhook payload: %w", err)
+	}
+	if event.Event != "" {
+		eventType = event.Event
+	}
+	if eventType == "" {
+		return fmt.Errorf("webhook event type is required")
 	}
 
-	return nil
+	switch eventType {
+	case "payment.captured":
+		entity := event.Payload.Payment.Entity
+		payment, err := s.findPayment(ctx, entity.ID, entity.OrderID)
+		if err != nil {
+			return err
+		}
+		now := time.Now()
+		payment.Status = payment_domain.PaymentStatusCompleted
+		payment.Provider = "RAZORPAY"
+		payment.GatewayPaymentID = entity.ID
+		payment.GatewayOrderID = entity.OrderID
+		payment.TransactionID = entity.ID
+		payment.CompletedAt = &now
+		if entity.Amount > 0 {
+			payment.GatewayAmount = decimal.NewFromInt(entity.Amount).Div(decimal.NewFromInt(100))
+		}
+		return s.repo.UpdatePayment(ctx, payment)
+	case "payment.failed":
+		entity := event.Payload.Payment.Entity
+		payment, err := s.findPayment(ctx, entity.ID, entity.OrderID)
+		if err != nil {
+			return err
+		}
+		payment.Status = payment_domain.PaymentStatusFailed
+		payment.Provider = "RAZORPAY"
+		payment.GatewayPaymentID = entity.ID
+		payment.GatewayOrderID = entity.OrderID
+		payment.PaymentGatewayResponse = entity.ErrorDescription
+		return s.repo.UpdatePayment(ctx, payment)
+	case "refund.created":
+		entity := event.Payload.Refund.Entity
+		original, err := s.findPayment(ctx, entity.PaymentID, "")
+		if err != nil {
+			return err
+		}
+		now := time.Now()
+		refund := &payment_domain.Payment{
+			OrderID:        original.OrderID,
+			CustomerID:     original.CustomerID,
+			Amount:         decimal.NewFromInt(entity.Amount).Div(decimal.NewFromInt(100)),
+			Currency:       original.Currency,
+			Status:         payment_domain.PaymentStatusCompleted,
+			Provider:       "RAZORPAY",
+			ProviderRef:    entity.ID,
+			Purpose:        payment_domain.PaymentPurposeRefund,
+			PaymentMethod:  original.PaymentMethod,
+			TransactionID:  entity.ID,
+			GatewayPaymentID: entity.PaymentID,
+			CompletedAt:    &now,
+		}
+		_, err = s.repo.CreatePayment(ctx, refund)
+		return err
+	case "refund.failed":
+		return nil
+	default:
+		return nil
+	}
 }
 
 func (s *WebhookService) VerifyAndProcess(ctx context.Context, payload []byte, signature string, eventType string) error {
 	if !s.VerifySignature(payload, signature) {
 		return fmt.Errorf("invalid webhook signature")
 	}
-
 	return s.ProcessRazorpayWebhook(ctx, payload, eventType)
 }
 
