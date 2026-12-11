@@ -78,6 +78,12 @@ func (r *NotificationRepository) GetAll(ctx context.Context, channel string) ([]
 	return notifications, nil
 }
 
+func (r *NotificationRepository) CountPendingByUser(ctx context.Context, userID string) (int64, error) {
+	var count int64
+	err := r.db.QueryRow(ctx, `SELECT COUNT(*) FROM notifications WHERE user_id = $1 AND status = 'pending'`, userID).Scan(&count)
+	return count, err
+}
+
 func (r *NotificationRepository) UpdateStatus(ctx context.Context, id, status string, sentAt *time.Time) error {
 	_, err := r.db.Exec(ctx, `
 		UPDATE notifications SET status = $2, sent_at = $3 WHERE id = $1`, id, status, sentAt)

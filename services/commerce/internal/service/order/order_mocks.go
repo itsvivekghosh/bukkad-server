@@ -333,6 +333,22 @@ func (m *MockOrderRepository) UpdateSubscriptionDelivery(ctx context.Context, d 
 	return args.Error(0)
 }
 
+func (m *MockOrderRepository) GetLatestRiderLocation(ctx context.Context, agentID int64) (map[string]interface{}, error) {
+	args := m.Called(ctx, agentID)
+	if args.Get(0) == nil {
+		return nil, args.Error(1)
+	}
+	return args.Get(0).(map[string]interface{}), args.Error(1)
+}
+
+func (m *MockOrderRepository) GetOrderAgentID(ctx context.Context, orderID int64) (*int64, error) {
+	args := m.Called(ctx, orderID)
+	if args.Get(0) == nil {
+		return nil, args.Error(1)
+	}
+	return args.Get(0).(*int64), args.Error(1)
+}
+
 func (m *MockOrderRepository) GetDeliveryProofByOrderID(ctx context.Context, orderID int64) (*order_domain.OrderDeliveryProof, error) {
 	args := m.Called(ctx, orderID)
 	return args.Get(0).(*order_domain.OrderDeliveryProof), args.Error(1)

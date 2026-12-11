@@ -180,17 +180,7 @@ func (h *GatewayHandler) ProxyRequest(c *fiber.Ctx) error {
 	if h.service == nil {
 		return c.Status(503).JSON(fiber.Map{"error": "service unavailable"})
 	}
-	serviceName := c.Params("service")
-	serviceInfo, err := h.service.GetService(c.Context(), serviceName)
-	if err != nil {
-		return c.Status(404).JSON(fiber.Map{"error": "service not found"})
-	}
-
-	return c.Status(501).JSON(fiber.Map{
-		"error":        "proxy not fully implemented",
-		"service_name": serviceInfo.Name,
-		"service_url":  serviceInfo.URL,
-	})
+	return h.service.ProxyRequest(c)
 }
 
 func (h *GatewayHandler) HealthCheck(c *fiber.Ctx) error {

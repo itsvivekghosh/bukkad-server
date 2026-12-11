@@ -18,6 +18,7 @@ import (
 	"time"
 
 	gatewayRedis "github.com/bhukkad/gateway/internal/redis"
+	"github.com/bhukkad/platform/auth"
 	"github.com/bhukkad/platform/cache"
 	"github.com/bhukkad/platform/featureflag"
 	"github.com/bhukkad/platform/middleware"
@@ -1938,6 +1939,7 @@ type MiddlewareChain struct {
 	ErrorMapping   fiber.Handler
 	APIDeprecation fiber.Handler
 	MTLS           fiber.Handler
+	JWTAuth        fiber.Handler
 }
 
 // NewMiddlewareChain creates a complete middleware chain
@@ -1958,6 +1960,7 @@ func NewMiddlewareChain(redisClient *gatewayRedis.Client, featureStore featurefl
 		ErrorMapping:   NewErrorMappingMiddleware(DefaultErrorMappingConfig()),
 		APIDeprecation: NewAPIDeprecationMiddleware(DefaultAPIDeprecationConfig()),
 		MTLS:           NewMTLSMiddleware(DefaultMTLSConfig()),
+		JWTAuth:        auth.AuthMiddleware(),
 	}
 }
 
@@ -1966,16 +1969,17 @@ func (m *MiddlewareChain) Apply(app *fiber.App) {
 	// Order matters: security first, then routing, then response processing
 	app.Use(m.MTLS)              // 1. mTLS verification
 	app.Use(m.KillSwitch)        // 2. Kill switch check
-	app.Use(m.APIDeprecation)    // 3. API version deprecation
-	app.Use(m.RateLimit)         // 4. Rate limiting
-	app.Use(m.AccountLockout)    // 5. Account lockout
-	app.Use(m.FeatureFlags)      // 6. Feature flags
-	app.Use(m.SSERewrite)        // 7. SSE URI rewrite
-	app.Use(m.Hedging)           // 8. Request hedging
-	app.Use(m.Cache)             // 9. Response caching
-	app.Use(m.StreamValidate)    // 10. Stream validation
-	app.Use(m.ErrorMapping)      // 11. Upstream error mapping
-	app.Use(m.ResponseSize)      // 12. Response size limit
-	app.Use(m.CORSDedupe)        // 13. CORS deduplication
-	app.Use(m.CookieRewrite)     // 14. Cookie rewrite (last, modifies response)
+	app.Use(m.JWTAuth)           // 3. JWT authentication
+	app.Use(m.APIDeprecation)    // 4. API version deprecation
+	app.Use(m.RateLimit)         // 5. Rate limiting
+	app.Use(m.AccountLockout)    // 6. Account lockout
+	app.Use(m.FeatureFlags)      // 7. Feature flags
+	app.Use(m.SSERewrite)        // 8. SSE URI rewrite
+	app.Use(m.Hedging)           // 9. Request hedging
+	app.Use(m.Cache)             // 10. Response caching
+	app.Use(m.StreamValidate)    // 11. Stream validation
+	app.Use(m.ErrorMapping)      // 12. Upstream error mapping
+	app.Use(m.ResponseSize)      // 13. Response size limit
+	app.Use(m.CORSDedupe)        // 14. CORS deduplication
+	app.Use(m.CookieRewrite)     // 15. Cookie rewrite (last, modifies response)
 }

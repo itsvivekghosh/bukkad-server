@@ -81,6 +81,17 @@ func (r *SupportTicketRepository) UpdateStatus(ctx context.Context, id int64, st
 	return err
 }
 
+func (r *SupportTicketRepository) Update(ctx context.Context, id int64, subject, priority, status string) error {
+	_, err := r.db.Exec(ctx, `
+		UPDATE support_tickets SET
+			subject = COALESCE(NULLIF($2,''), subject),
+			priority = COALESCE(NULLIF($3,''), priority),
+			status = COALESCE(NULLIF($4,''), status),
+			closed_at = CASE WHEN $4 IN ('RESOLVED','CLOSED') THEN NOW() ELSE closed_at END,
+			updated_at = NOW() WHERE id = $1`, id, subject, priority, status)
+	return err
+}
+
 func (r *SupportTicketRepository) Assign(ctx context.Context, id int64, assignedTo string) error {
 	_, err := r.db.Exec(ctx, `
 		UPDATE support_tickets SET assigned_to = $2, updated_at = NOW() WHERE id = $1`, id, assignedTo)

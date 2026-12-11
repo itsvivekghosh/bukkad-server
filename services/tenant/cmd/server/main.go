@@ -17,6 +17,7 @@ import (
 	"github.com/bhukkad/tenant/internal/infrastructure/database"
 	"github.com/bhukkad/tenant/internal/infrastructure/cache"
 	"github.com/bhukkad/tenant/internal/infrastructure/messaging"
+	"github.com/bhukkad/platform/auth"
 	"github.com/bhukkad/platform/metering"
 	"github.com/bhukkad/platform/observability/tracing"
 	"github.com/gofiber/fiber/v2"
@@ -85,6 +86,23 @@ func main() {
 	}
 	defer kafkaProducer.Close()
 
+	// Initialize JWKS manager for JWT validation
+	jwksURL := os.Getenv("JWKS_URL")
+	if jwksURL == "" {
+		jwksURL = "http://localhost:8080/.well-known/jwks.json"
+	}
+	issuer := os.Getenv("JWT_ISSUER")
+	if issuer == "" {
+		issuer = "bhukkad-auth"
+	}
+	audience := os.Getenv("JWT_AUDIENCE")
+	if audience == "" {
+		audience = "bhukkad-api"
+	}
+	if err := auth.InitJWKSManager(jwksURL, issuer, audience); err != nil {
+		logger.Fatal("Failed to initialize JWKS manager", zap.Error(err))
+	}
+
 	// Initialize repositories
 	tenantRepo := repository.NewTenantRepository(db)
 	onboardingRepo := repository.NewOnboardingRepository(db)
@@ -144,6 +162,9 @@ func main() {
 	})
 	httpApp.Use(recover.New())
 	httpApp.Use(cors.New())
+
+	// Apply auth middleware to HTTP routes
+	httpApp.Use(auth.AuthMiddleware())
 
 	// Register health endpoints
 	httpApp.Get("/health/live", func(c *fiber.Ctx) error {

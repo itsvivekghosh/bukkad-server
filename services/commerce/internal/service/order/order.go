@@ -2,8 +2,8 @@ package order
 
 import (
 	"context"
-	json "github.com/goccy/go-json"
 	"fmt"
+	json "github.com/goccy/go-json"
 	"math"
 	"sync"
 	"time"
@@ -40,9 +40,9 @@ type CircuitBreaker struct {
 
 func NewCircuitBreaker(maxFailures int, timeout time.Duration) *CircuitBreaker {
 	return &CircuitBreaker{
-		state:     CircuitBreakerClosed,
+		state:       CircuitBreakerClosed,
 		maxFailures: maxFailures,
-		timeout:   timeout,
+		timeout:     timeout,
 	}
 }
 
@@ -150,26 +150,26 @@ func (b *Bulkhead) Close() {
 }
 
 type Service struct {
-	repo              order_repo.RepositoryInterface
-	kafka             kafka.ProducerInterface
-	redis             redis.ClientInterface
-	logger            *zerolog.Logger
-	kafkaCB           *CircuitBreaker
-	redisCB           *CircuitBreaker
-	dbCB              *CircuitBreaker
-	kafkaBulkhead     *Bulkhead
-	redisBulkhead     *Bulkhead
-	dbBulkhead        *Bulkhead
+	repo          order_repo.RepositoryInterface
+	kafka         kafka.ProducerInterface
+	redis         redis.ClientInterface
+	logger        *zerolog.Logger
+	kafkaCB       *CircuitBreaker
+	redisCB       *CircuitBreaker
+	dbCB          *CircuitBreaker
+	kafkaBulkhead *Bulkhead
+	redisBulkhead *Bulkhead
+	dbBulkhead    *Bulkhead
 }
 
 func NewService(repo order_repo.RepositoryInterface, kafkaProducer kafka.ProducerInterface, redisClient redis.ClientInterface) *Service {
 	return &Service{
-		repo:         repo,
-		kafka:        kafkaProducer,
-		redis:        redisClient,
-		kafkaCB:      NewCircuitBreaker(5, 30*time.Second),
-		redisCB:      NewCircuitBreaker(5, 30*time.Second),
-		dbCB:         NewCircuitBreaker(10, 30*time.Second),
+		repo:          repo,
+		kafka:         kafkaProducer,
+		redis:         redisClient,
+		kafkaCB:       NewCircuitBreaker(5, 30*time.Second),
+		redisCB:       NewCircuitBreaker(5, 30*time.Second),
+		dbCB:          NewCircuitBreaker(10, 30*time.Second),
 		kafkaBulkhead: NewBulkhead(50, 500),
 		redisBulkhead: NewBulkhead(100, 1000),
 		dbBulkhead:    NewBulkhead(150, 1500),
@@ -177,6 +177,16 @@ func NewService(repo order_repo.RepositoryInterface, kafkaProducer kafka.Produce
 }
 
 func (s *Service) CreateOrder(ctx context.Context, req *order_domain.OrderCreateRequest) (*order_domain.OrderResponse, error) {
+	// Validate optional catalog restaurant UUID (dual-identity write).
+	var restaurantUUIDPtr *string
+	if req.RestaurantUUID != "" {
+		if _, err := uuid.Parse(req.RestaurantUUID); err != nil {
+			return nil, fmt.Errorf("invalid restaurant_uuid: %w", err)
+		}
+		u := req.RestaurantUUID
+		restaurantUUIDPtr = &u
+	}
+
 	// Check idempotency with circuit breaker protection
 	idempotencyKey := fmt.Sprintf("order:create:%s", req.IdempotencyKey)
 	existing, err := s.redis.GetWithCircuitBreaker(ctx, idempotencyKey)
@@ -227,29 +237,30 @@ func (s *Service) CreateOrder(ctx context.Context, req *order_domain.OrderCreate
 
 	// Create order
 	o := &order_domain.Order{
-		CustomerID:           req.CustomerID,
-		RestaurantID:         req.RestaurantID,
-		Status:               order_domain.OrderStatusCreated,
-		TotalAmount:          totalAmount,
-		Currency:             "INR",
-		OrderNumber:          orderNumber,
-		Subtotal:             subtotal,
-		DeliveryFee:          deliveryFee,
-		TaxAmount:            taxAmount,
-		DiscountAmount:       discountAmount,
-		WalletAmountUsed:     req.WalletAmountUsed,
-		FulfillmentType:      req.FulfillmentType,
-		TipAmount:            req.TipAmount,
-		DeliveryAddressID:    req.DeliveryAddressID,
-		SpecialInstructions:  req.SpecialInstructions,
-		ScheduledAt:          req.ScheduledAt,
-		DeviceID:             req.DeviceID,
-		GuestPhone:           req.GuestPhone,
-		GiftMessage:          req.GiftMessage,
-		RecipientName:        req.RecipientName,
-		RecipientPhone:       req.RecipientPhone,
-		CouponID:             couponID,
-		Version:              1,
+		CustomerID:          req.CustomerID,
+		RestaurantID:        req.RestaurantID,
+		RestaurantUUID:      restaurantUUIDPtr,
+		Status:              order_domain.OrderStatusCreated,
+		TotalAmount:         totalAmount,
+		Currency:            "INR",
+		OrderNumber:         orderNumber,
+		Subtotal:            subtotal,
+		DeliveryFee:         deliveryFee,
+		TaxAmount:           taxAmount,
+		DiscountAmount:      discountAmount,
+		WalletAmountUsed:    req.WalletAmountUsed,
+		FulfillmentType:     req.FulfillmentType,
+		TipAmount:           req.TipAmount,
+		DeliveryAddressID:   req.DeliveryAddressID,
+		SpecialInstructions: req.SpecialInstructions,
+		ScheduledAt:         req.ScheduledAt,
+		DeviceID:            req.DeviceID,
+		GuestPhone:          req.GuestPhone,
+		GiftMessage:         req.GiftMessage,
+		RecipientName:       req.RecipientName,
+		RecipientPhone:      req.RecipientPhone,
+		CouponID:            couponID,
+		Version:             1,
 	}
 
 	createdOrder, err := s.repo.CreateOrder(ctx, o)
@@ -260,11 +271,11 @@ func (s *Service) CreateOrder(ctx context.Context, req *order_domain.OrderCreate
 	// Create order items
 	for _, itemReq := range req.Items {
 		item := &order_domain.OrderItem{
-			OrderID:            createdOrder.ID,
-			MenuItemID:         itemReq.MenuItemID,
-			ItemName:           itemReq.ItemName,
-			UnitPrice:          itemReq.UnitPrice,
-			Quantity:           itemReq.Quantity,
+			OrderID:             createdOrder.ID,
+			MenuItemID:          itemReq.MenuItemID,
+			ItemName:            itemReq.ItemName,
+			UnitPrice:           itemReq.UnitPrice,
+			Quantity:            itemReq.Quantity,
 			SpecialInstructions: itemReq.SpecialInstructions,
 		}
 		if err := s.repo.CreateOrderItem(ctx, item); err != nil {
@@ -281,13 +292,13 @@ func (s *Service) CreateOrder(ctx context.Context, req *order_domain.OrderCreate
 
 	// Publish order created event with circuit breaker and bulkhead protection
 	event := OrderCreatedEvent{
-		OrderID:       createdOrder.ID,
-		CustomerID:    req.CustomerID,
-		RestaurantID:  req.RestaurantID,
-		TotalAmount:   totalAmount,
-		OrderNumber:   orderNumber,
-		Items:         req.Items,
-		ScheduledAt:   req.ScheduledAt,
+		OrderID:         createdOrder.ID,
+		CustomerID:      req.CustomerID,
+		RestaurantID:    req.RestaurantID,
+		TotalAmount:     totalAmount,
+		OrderNumber:     orderNumber,
+		Items:           req.Items,
+		ScheduledAt:     req.ScheduledAt,
 		FulfillmentType: req.FulfillmentType,
 	}
 	publishErr := s.kafkaBulkhead.Execute(ctx, func() error {
@@ -391,12 +402,12 @@ func (s *Service) CancelOrder(ctx context.Context, id int64, reason string, canc
 	}
 
 	event := OrderCancelledEvent{
-		OrderID:          o.ID,
-		CustomerID:       o.CustomerID,
-		RestaurantID:     o.RestaurantID,
-		Reason:           reason,
-		CancelledBy:      cancelledBy,
-		RefundAmount:     o.TotalAmount,
+		OrderID:      o.ID,
+		CustomerID:   o.CustomerID,
+		RestaurantID: o.RestaurantID,
+		Reason:       reason,
+		CancelledBy:  cancelledBy,
+		RefundAmount: o.TotalAmount,
 	}
 	if err := s.kafkaBulkhead.Execute(ctx, func() error {
 		return s.publishEvent(ctx, "order.cancelled", event)
@@ -507,14 +518,14 @@ func (s *Service) publishEvent(ctx context.Context, eventType string, payload in
 }
 
 type OrderCreatedEvent struct {
-	OrderID        int64                       `json:"order_id"`
-	CustomerID     int64                       `json:"customer_id"`
-	RestaurantID   int64                       `json:"restaurant_id"`
-	TotalAmount    float64                     `json:"total_amount"`
-	OrderNumber    string                      `json:"order_number"`
-	Items          []order_domain.OrderItemRequest `json:"items"`
-	ScheduledAt    *time.Time                  `json:"scheduled_at,omitempty"`
-	FulfillmentType order_domain.FulfillmentType `json:"fulfillment_type"`
+	OrderID         int64                           `json:"order_id"`
+	CustomerID      int64                           `json:"customer_id"`
+	RestaurantID    int64                           `json:"restaurant_id"`
+	TotalAmount     float64                         `json:"total_amount"`
+	OrderNumber     string                          `json:"order_number"`
+	Items           []order_domain.OrderItemRequest `json:"items"`
+	ScheduledAt     *time.Time                      `json:"scheduled_at,omitempty"`
+	FulfillmentType order_domain.FulfillmentType    `json:"fulfillment_type"`
 }
 
 type OrderCancelledEvent struct {
@@ -542,22 +553,28 @@ func (s *Service) Reorder(ctx context.Context, customerID int64, pastOrderID int
 	}
 
 	req := &order_domain.OrderCreateRequest{
-		CustomerID:           customerID,
-		RestaurantID:         pastOrder.RestaurantID,
-		Items:                nil,
-		DeliveryAddressID:    pastOrder.DeliveryAddressID,
-		SpecialInstructions:  pastOrder.SpecialInstructions,
-		ScheduledAt:          pastOrder.ScheduledAt,
-		FulfillmentType:      pastOrder.FulfillmentType,
-		CouponCode:           "",
-		WalletAmountUsed:     0,
-		TipAmount:            0,
-		DeviceID:             pastOrder.DeviceID,
-		GuestPhone:           pastOrder.GuestPhone,
-		GiftMessage:          pastOrder.GiftMessage,
-		RecipientName:        pastOrder.RecipientName,
-		RecipientPhone:       pastOrder.RecipientPhone,
-		IdempotencyKey:       fmt.Sprintf("reorder:%d:%d", customerID, pastOrderID),
+		CustomerID:   customerID,
+		RestaurantID: pastOrder.RestaurantID,
+		RestaurantUUID: func() string {
+			if pastOrder.RestaurantUUID != nil {
+				return *pastOrder.RestaurantUUID
+			}
+			return ""
+		}(),
+		Items:               nil,
+		DeliveryAddressID:   pastOrder.DeliveryAddressID,
+		SpecialInstructions: pastOrder.SpecialInstructions,
+		ScheduledAt:         pastOrder.ScheduledAt,
+		FulfillmentType:     pastOrder.FulfillmentType,
+		CouponCode:          "",
+		WalletAmountUsed:    0,
+		TipAmount:           0,
+		DeviceID:            pastOrder.DeviceID,
+		GuestPhone:          pastOrder.GuestPhone,
+		GiftMessage:         pastOrder.GiftMessage,
+		RecipientName:       pastOrder.RecipientName,
+		RecipientPhone:      pastOrder.RecipientPhone,
+		IdempotencyKey:      fmt.Sprintf("reorder:%d:%d", customerID, pastOrderID),
 	}
 
 	items, err := s.repo.GetOrderItems(ctx, pastOrderID)
@@ -567,10 +584,10 @@ func (s *Service) Reorder(ctx context.Context, customerID int64, pastOrderID int
 
 	for _, item := range items {
 		req.Items = append(req.Items, order_domain.OrderItemRequest{
-			MenuItemID:         item.MenuItemID,
-			ItemName:           item.ItemName,
-			UnitPrice:          item.UnitPrice,
-			Quantity:           item.Quantity,
+			MenuItemID:          item.MenuItemID,
+			ItemName:            item.ItemName,
+			UnitPrice:           item.UnitPrice,
+			Quantity:            item.Quantity,
 			SpecialInstructions: item.SpecialInstructions,
 		})
 	}
@@ -702,17 +719,17 @@ func (s *Service) GenerateInvoice(ctx context.Context, orderID int64) (*order_do
 	}
 
 	inv := &order_domain.OrderInvoice{
-		OrderID:         o.ID,
-		OrderNumber:     o.OrderNumber,
-		Currency:        o.Currency,
-		CustomerID:      o.CustomerID,
-		RestaurantID:    o.RestaurantID,
-		Subtotal:        o.Subtotal,
-		DeliveryFee:     o.DeliveryFee,
-		TaxAmount:       o.TaxAmount,
-		DiscountAmount:  o.DiscountAmount,
-		TotalAmount:     o.TotalAmount,
-		CreatedAt:       time.Now(),
+		OrderID:        o.ID,
+		OrderNumber:    o.OrderNumber,
+		Currency:       o.Currency,
+		CustomerID:     o.CustomerID,
+		RestaurantID:   o.RestaurantID,
+		Subtotal:       o.Subtotal,
+		DeliveryFee:    o.DeliveryFee,
+		TaxAmount:      o.TaxAmount,
+		DiscountAmount: o.DiscountAmount,
+		TotalAmount:    o.TotalAmount,
+		CreatedAt:      time.Now(),
 	}
 
 	return s.repo.CreateOrderInvoice(ctx, inv)
@@ -774,4 +791,3 @@ func (s *Service) GetCartItems(ctx context.Context, cartID int64) ([]*order_doma
 func (s *Service) AddOrderTimelineEvent(ctx context.Context, event *order_domain.OrderTimelineEvent) (*order_domain.OrderTimelineEvent, error) {
 	return s.repo.CreateOrderTimelineEvent(ctx, event)
 }
-

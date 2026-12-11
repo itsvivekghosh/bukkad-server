@@ -27,7 +27,7 @@ func (r *AnalyticsRepository) CreateRevenueReport(ctx context.Context, report *m
 
 func (r *AnalyticsRepository) GetRevenueReports(ctx context.Context, filter model.AdminSearchFilter) ([]*model.RevenueReport, int64, error) {
 	query := `SELECT id, period, period_start, period_end, total_orders, total_revenue, avg_order_value, new_users, active_users, retention_rate, created_at, updated_at FROM revenue_reports WHERE 1=1 ORDER BY period_start DESC`
-	
+
 	rows, err := r.db.Query(context.Background(), query)
 	if err != nil {
 		return nil, 0, err
@@ -56,7 +56,7 @@ func (r *AnalyticsRepository) CreateRestaurantPerformance(ctx context.Context, p
 
 func (r *AnalyticsRepository) GetSystemHealth(ctx context.Context) ([]*model.SystemHealth, error) {
 	query := `SELECT id, service, status, cpu_usage, memory_usage, disk_usage, response_time_ms, error_rate, timestamp, created_at FROM system_health ORDER BY timestamp DESC LIMIT 100`
-	
+
 	rows, err := r.db.Query(context.Background(), query)
 	if err != nil {
 		return nil, err
@@ -226,10 +226,6 @@ func (r *AnalyticsRepository) GetRevenueData(ctx context.Context, filter model.R
 	return &data, err
 }
 
-func (r *AnalyticsRepository) RunSettlements(ctx context.Context) error {
-	return nil
-}
-
 func (r *AnalyticsRepository) GetGrowthRestaurants(ctx context.Context, filter model.AdminGrowthFilter) ([]*model.RestaurantGrowth, int64, error) {
 	_, pageSize := normalizePagination(filter.Page, filter.PageSize)
 	query := `
@@ -274,7 +270,7 @@ func (r *AnalyticsRepository) GetTopGrowthRestaurants(ctx context.Context, limit
 		GROUP BY r.id, r.name
 		ORDER BY order_count DESC
 		LIMIT $1`
-	
+
 	rows, err := r.db.Query(ctx, query, limit)
 	if err != nil {
 		return nil, err
@@ -378,4 +374,48 @@ func (r *AnalyticsRepository) CreateFraudAlert(ctx context.Context, req *model.F
 	query := `INSERT INTO fraud_events (id, order_id, customer_id, reason, status, amount, created_at, updated_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`
 	_, err := r.db.Exec(ctx, query, alert.ID, alert.OrderID, alert.CustomerID, alert.Reason, alert.Status, alert.Amount, alert.CreatedAt, alert.UpdatedAt)
 	return alert, err
+}
+
+// ListOrders returns a paginated admin view of commerce orders.
+func (r *AnalyticsRepository) ListOrders(ctx context.Context, page, pageSize int, status string) ([]*model.AdminOrder, int64, error) {
+	if page <= 0 {
+		page = 1
+	}
+	if pageSize <= 0 {
+		pageSize = 20
+	}
+	query := `SELECT id, customer_id, restaurant_id, total_amount, status, created_at FROM orders`
+	countQuery := `SELECT COUNT(*) FROM orders`
+	args := []interface{}{}
+	countArgs := []interface{}{}
+	if status != "" {
+		query += ` WHERE status = $1`
+		countQuery += ` WHERE status = $1`
+		args = append(args, status)
+		countArgs = append(countArgs, status)
+	}
+	query += ` ORDER BY created_at DESC LIMIT $` + fmt.Sprint(len(args)+1) + ` OFFSET $` + fmt.Sprint(len(args)+2)
+	args = append(args, pageSize, (page-1)*pageSize)
+
+	rows, err := r.db.Query(ctx, query, args...)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer rows.Close()
+	orders := make([]*model.AdminOrder, 0)
+	for rows.Next() {
+		var o model.AdminOrder
+		if err := rows.Scan(&o.ID, &o.CustomerID, &o.RestaurantID, &o.TotalAmount, &o.Status, &o.CreatedAt); err != nil {
+			return nil, 0, err
+		}
+		orders = append(orders, &o)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, 0, err
+	}
+	var total int64
+	if err := r.db.QueryRow(ctx, countQuery, countArgs...).Scan(&total); err != nil {
+		return nil, 0, err
+	}
+	return orders, total, nil
 }

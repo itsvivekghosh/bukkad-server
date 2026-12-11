@@ -1,0 +1,66 @@
+	// Cuisines
+	cuisines.Post("", h.CreateCuisine)
+	cuisines.Get("/:id", h.GetCuisineByID)
+
+	// Dynamic pricing
+	dynamicPricing := protected.Group("/dynamic-pricing")
+	dynamicPricing.Get("/:ruleId", h.GetDynamicPricingRule)
+	dynamicPricing.Delete("/:ruleId", h.DeleteDynamicPricingRule)
+
+	// Internal menu
+	internalMenu := protected.Group("/internal/menu")
+	internalMenu.Get("/:restaurantId/snapshot", h.GetMenuSnapshot)
+
+	// Internal restaurant
+	internalRestaurant := protected.Group("/internal/restaurants")
+	internalRestaurant.Get("/:restaurantId/owner", h.GetRestaurantOwner)
+
+	// Inventory alerts
+	inventoryAlerts := protected.Group("/inventory/alerts")
+	inventoryAlerts.Post("", h.RaiseAlert)
+	inventoryAlerts.Get("/:menu_item_id", h.ListAlerts)
+
+	// Stock reservations sync
+	stockReservations := protected.Group("/stock-reservations")
+	stockReservations.Post("/sync/:menuItemId", h.SyncStockReservation)
+
+	// Menu bulk
+	menuBulk := protected.Group("/menu-bulk")
+	menuBulk.Post("", h.BulkCreateMenuItems)
+
+	// Menu category compat pricing
+	menuCategoriesCompat := protected.Group("/menu-categories")
+	menuCategoriesCompat.Get("/:id/compat-pricing", h.GetCategoryCompatPricing)
+
+	// Menu ops
+	menuOps := protected.Group("/menu-items/:menuItemId")
+	menuOps.Post("/activate", h.ActivateMenuItem)
+	menuOps.Put("/deactivate", h.DeactivateMenuItem)
+	menuOps.Post("/duplicate", h.DuplicateMenuItem)
+	menuOps.Get("/stats", h.GetMenuItemStats)
+	menuOps.Get("/price-history", h.GetMenuItemPriceHistory)
+
+	// Menu versions
+	menuVersions := protected.Group("/menu-versions")
+	menuVersions.Post("", h.CreateMenuVersion)
+	menuVersions.Get("", h.ListMenuVersions)
+	menuVersions.Get("/:id", h.GetMenuVersion)
+	menuVersions.Post("/:id/publish", h.PublishMenuVersion)
+	menuVersions.Get("/:id/preview", h.PreviewMenuVersion)
+
+	// Recommendations
+	recommendations := router.Group("/recommendations")
+	recommendations.Get("/restaurants/:restaurantId/:category", h.GetRecommendationsByRestaurant)
+	recommendations.Get("/personalized/:userId", h.GetPersonalizedRecommendations)
+	recommendations.Get("/trending/:restaurantId", h.GetTrendingRecommendations)
+	recommendations.Get("/similar/:menuItemId", h.GetSimilarRecommendations)
+
+	// Surprise me
+	surpriseMe := router.Group("/surprise-me")
+	surpriseMe.Get("", h.GetSurpriseMe)
+
+	// Tenants (CRUD)
+	tenants := router.Group("/tenants")
+	tenants.Get("", h.ListTenants)
+	tenants.Put("/:id", h.UpdateTenant)
+	tenants.Delete("/:id", h.DeleteTenant)

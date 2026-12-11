@@ -11,6 +11,14 @@ type KnowledgeDocument struct {
 	Metadata map[string]interface{} `json:"metadata"`
 }
 
+// VectorDocument represents a document with its embedding vector
+type VectorDocument struct {
+	ID        string                 `json:"id"`
+	Content   string                 `json:"content"`
+	Metadata  map[string]interface{} `json:"metadata"`
+	Embedding []float32              `json:"embedding"`
+}
+
 // KnowledgeSourceProvider defines the interface for knowledge sources
 type KnowledgeSourceProvider interface {
 	GetDocuments(ctx context.Context) ([]KnowledgeDocument, error)
@@ -94,22 +102,21 @@ func (s *KnowledgeIngestionService) ingestDocuments(ctx context.Context, docs []
 		texts[i] = doc.Content
 	}
 	
-	embeddings, err := s.embeddingProvider.Embed(ctx, texts)
+	embeddings, err := s.embeddingProvider.EmbedBatch(ctx, texts)
 	if err != nil {
 		return err
 	}
 	
-	vectorDocs := make([]VectorDocument, len(docs))
+	vectorDocs := make([]VectorRecord, len(docs))
 	for i, doc := range docs {
-		vectorDocs[i] = VectorDocument{
-			ID:        doc.ID,
-			Content:   doc.Content,
-			Metadata:  doc.Metadata,
-			Embedding: embeddings[i],
+		vectorDocs[i] = VectorRecord{
+			ID:       doc.ID,
+			Vector:   embeddings[i],
+			Metadata: map[string]interface{}{"content": doc.Content, "metadata": doc.Metadata},
 		}
 	}
 	
-	return s.vectorStore.Add(ctx, vectorDocs)
+	return s.vectorStore.Upsert(ctx, vectorDocs)
 }
 
 // DefaultKnowledgeSources returns the default set of knowledge sources for the support bot

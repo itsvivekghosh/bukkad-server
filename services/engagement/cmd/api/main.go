@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"log/slog"
 	"os"
 	"os/signal"
@@ -14,17 +15,21 @@ import (
 	"github.com/bhukkad/engagement/internal/service/ai"
 	"github.com/bhukkad/engagement/internal/service/live"
 	"github.com/bhukkad/engagement/internal/service/notification"
+	"github.com/bhukkad/platform/auth"
+	"github.com/bhukkad/platform/observability"
+	"github.com/bhukkad/platform/outbox"
 	"github.com/gofiber/fiber/v2"
 	"github.com/gofiber/fiber/v2/middleware/cors"
 	"github.com/gofiber/fiber/v2/middleware/limiter"
 	"github.com/gofiber/fiber/v2/middleware/recover"
-	"github.com/bhukkad/platform/observability"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/jackc/pgx/v5/stdlib"
 	"github.com/redis/go-redis/v9"
 )
 
 var db *pgxpool.Pool
 var redisClient *redis.Client
+var sqlDB *sql.DB
 
 func main() {
 	ctx := context.Background()
@@ -42,6 +47,10 @@ func main() {
 	}
 	defer db.Close()
 
+	// Create sql.DB wrapper for pgxpool (for outbox)
+	sqlDB = stdlib.OpenDBFromPool(db)
+	defer sqlDB.Close()
+
 	// Initialize Redis
 	redisAddr := os.Getenv("REDIS_ADDR")
 	if redisAddr == "" {
@@ -52,61 +61,90 @@ func main() {
 	})
 	defer redisClient.Close()
 
-	// Initialize repositories
-	postRepo := repository.NewPostRepository(db)
-	loyaltyRepo := repository.NewLoyaltyRepository(db)
-	fraudRepo := repository.NewFraudRepository(db)
+	// Initialize JWKS manager for JWT validation
+	jwksURL := os.Getenv("JWKS_URL")
+	if jwksURL == "" {
+		jwksURL = "http://localhost:8080/.well-known/jwks.json"
+	}
+	issuer := os.Getenv("JWT_ISSUER")
+	if issuer == "" {
+		issuer = "bhukkad-auth"
+	}
+	audience := os.Getenv("JWT_AUDIENCE")
+	if audience == "" {
+		audience = "bhukkad-api"
+	}
+	if err := auth.InitJWKSManager(jwksURL, issuer, audience); err != nil {
+		slog.Error("failed to initialize JWKS manager", "error", err)
+		os.Exit(1)
+	}
+
+	// Initialize outbox for reliable event publishing
+	outboxRepo := outbox.NewSQLRepository(sqlDB)
+	outboxClient := outbox.NewClient(outboxRepo)
+
+	// Initialize repositories used by the notification dispatcher.
+	// EngagementService constructs its own domain repositories internally.
 	notificationRepo := repository.NewNotificationRepository(db)
-	orderFromPostRepo := repository.NewOrderFromPostRepository(db)
-	loyaltyReconRepo := repository.NewLoyaltyReconciliationRepository(db)
-	referralTrackingRepo := repository.NewReferralTrackingRepository(db)
-	trendingDishRepo := repository.NewTrendingDishRepository(db)
-	attachmentRepo := repository.NewAttachmentRepository(db)
 
-	// Initialize core services
-	engagementService := service.NewEngagementService(db)
-
-	// Initialize domain services
-	idempotencyService := service.NewOrderFromPostIdempotencyService(db)
-	_ = service.NewPostOrderConversionService(postRepo, orderFromPostRepo, db, idempotencyService)
-	_ = service.NewLoyaltyReconciliationService(loyaltyRepo, loyaltyReconRepo, db)
-	_ = service.NewReferralTrackingService(referralTrackingRepo, loyaltyRepo, db)
-	_ = service.NewFraudScoringEngine(fraudRepo, db)
-	_ = service.NewTrendingDishService(trendingDishRepo, db)
-	_ = service.NewAttachmentService(attachmentRepo, db, 
-		service.NewAttachmentValidator(10*1024*1024, nil, nil),
-		service.NewLocalStorageBackend("/tmp/uploads", "http://localhost:8104/uploads"))
-
-	// Initialize AI services
-	embeddingProvider := ai.NewSimpleEmbeddingProvider(384)
-	vectorStore := ai.NewInMemoryVectorStore()
-	intentClassifier := ai.NewKeywordIntentClassifier()
-	knowledgeSources := ai.DefaultKnowledgeSources()
-	supportBotService := ai.NewSupportBotService(
-		intentClassifier,
-		vectorStore,
-		embeddingProvider,
-		knowledgeSources,
-		db,
-	)
-	knowledgeIngestionService := ai.NewKnowledgeIngestionService(vectorStore, embeddingProvider, knowledgeSources)
-	
-	// Ingest knowledge on startup
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer cancel()
-		knowledgeIngestionService.IngestAll(ctx)
-	}()
+	// Initialize AI services: real OpenAI/pgvector providers when configured,
+	// otherwise deterministic in-memory fallbacks for local development.
+	intentClassifier := ai.NewMLIntentClassifierWithEndpoint(os.Getenv("INTENT_MODEL_ENDPOINT"))
+	var embeddingProvider ai.EmbeddingProvider = ai.NewMockEmbeddingProvider(384)
+	var vectorStore ai.VectorStore = ai.NewInMemoryVectorStore(384)
+	var supportBot ai.SupportBotService = ai.NewMockSupportBotService(intentClassifier)
+	if apiKey := os.Getenv("OPENAI_API_KEY"); apiKey != "" {
+		openAIProvider := ai.NewOpenAIEmbeddingProvider(apiKey, os.Getenv("OPENAI_EMBEDDING_MODEL"))
+		embeddingProvider = openAIProvider
+		vectorStore = ai.NewPGVectorStoreWithPool(db, openAIProvider.Dimension())
+		supportBot = ai.NewSupportBotServiceImpl(apiKey, os.Getenv("OPENAI_MODEL"))
+	}
+	_ = embeddingProvider
+	_ = vectorStore
+	commerceBaseURL := os.Getenv("COMMERCE_SERVICE_URL")
+	if commerceBaseURL == "" {
+		commerceBaseURL = "http://commerce:8080"
+	}
+	commerceClient := ai.NewCommerceOrderClient(commerceBaseURL, os.Getenv("COMMERCE_SERVICE_TOKEN"))
+	catalogBaseURL := os.Getenv("CATALOG_SERVICE_URL")
+	if catalogBaseURL == "" {
+		catalogBaseURL = "http://catalog:8101"
+	}
+	catalogClient := ai.NewCatalogClient(catalogBaseURL, os.Getenv("CATALOG_SERVICE_TOKEN"))
+	engagementBaseURL := os.Getenv("ENGAGEMENT_SERVICE_URL")
+	if engagementBaseURL == "" {
+		engagementBaseURL = "http://localhost:8104"
+	}
 
 	// Initialize live services
-	replayStore := live.NewRedisOrderLiveReplayStore(redisClient)
-	orderLiveRelay := live.NewRedisOrderLiveRelay(redisClient, replayStore)
-	orderLiveSseBridge := live.NewOrderLiveSseBridge(orderLiveRelay, replayStore)
-	kitchenLiveSseBridge := live.NewKitchenLiveSseBridge(redisClient)
-	riderLiveSseBridge := live.NewRiderLiveSseBridge(redisClient)
-	sseHeartbeatScheduler := live.NewSseHeartbeatScheduler(30 * time.Second)
-	sseHeartbeatScheduler.Start(ctx)
-	defer sseHeartbeatScheduler.Stop()
+	orderLiveSseBridge := live.NewOrderLiveSseBridge()
+	kitchenLiveSseBridge := live.NewKitchenLiveSseBridge()
+	riderLiveSseBridge := live.NewRiderLiveSseBridge()
+
+	// Initialize core services (needs live bridges); built before the AI
+	// tool registry so local tools (loyalty, fraud) can delegate to it.
+	engagementService := service.NewEngagementService(db, outboxClient, orderLiveSseBridge, kitchenLiveSseBridge, riderLiveSseBridge)
+
+	toolRegistry := ai.DefaultToolRegistry(
+		commerceClient,
+		commerceClient,
+		ai.NewSupportTicketHTTPClient(engagementBaseURL, ""),
+		vectorStore,
+		embeddingProvider,
+		ai.NewMenuLookupTool(catalogClient),
+		ai.NewRestaurantSearchTool(catalogClient),
+		ai.NewLoyaltyCheckerTool(engagementService),
+		ai.NewFraudCheckerTool(engagementService),
+		ai.NewDeliveryTrackerTool(commerceClient),
+		ai.NewPromotionValidatorTool(commerceClient),
+		ai.NewSurveyGeneratorTool(),
+	)
+	_ = toolRegistry
+	if bot, ok := supportBot.(*ai.SupportBotServiceImpl); ok {
+		bot.SetToolRegistry(toolRegistry)
+	}
+
+	// Initialize engagement event publisher
 
 	// Initialize notification services
 	twilioConfig := notification.TwilioConfig{
@@ -131,14 +169,16 @@ func main() {
 	dispatcher.RegisterChannel(notification.NewResilientNotificationChannel(twilioSender, notificationRepo))
 	dispatcher.RegisterChannel(notification.NewResilientNotificationChannel(emailChannel, notificationRepo))
 	dispatcher.RegisterChannel(notification.NewResilientNotificationChannel(pushChannel, notificationRepo))
+	engagementService.SetNotificationDispatcher(dispatcher)
 
 	// Initialize SSE handlers
-	chatbotSseHandler := service.NewChatbotSSEHandler(orderLiveRelay, replayStore)
+	replayStore := live.NewInMemoryOrderLiveReplayStore()
+	chatbotSseHandler := service.NewChatbotSSEHandler(nil, replayStore)
 
 	// Initialize controllers
 	postController := controller.NewPostController(engagementService)
 	orderFromPostController := controller.NewOrderFromPostController(engagementService)
-	chatbotController := controller.NewChatBotController(engagementService, supportBotService, chatbotSseHandler)
+	chatbotController := controller.NewChatBotController(engagementService, supportBot, chatbotSseHandler)
 	fraudController := controller.NewFraudController(engagementService)
 	growthController := controller.NewGrowthController(engagementService)
 	loyaltySelfController := controller.NewLoyaltySelfController(engagementService)
@@ -190,6 +230,9 @@ func main() {
 	// Register all routes
 	api := app.Group("/api/v1")
 	
+	// Apply auth middleware to all API routes
+	api.Use(auth.AuthMiddleware())
+	
 	postController.RegisterRoutes(api)
 	orderFromPostController.RegisterRoutes(api)
 	chatbotController.RegisterRoutes(api)
@@ -203,14 +246,16 @@ func main() {
 	chatWebSocketController.RegisterRoutes(api)
 
 	// Support tickets
-	api.Get("/support/tickets", func(c *fiber.Ctx) error {
+	listSupportTickets := func(c *fiber.Ctx) error {
 		tickets, err := engagementService.ListSupportTickets(c.Context())
 		if err != nil {
 			return c.Status(500).JSON(fiber.Map{"error": err.Error()})
 		}
 		return c.JSON(fiber.Map{"tickets": tickets})
-	})
-	api.Post("/support/tickets", func(c *fiber.Ctx) error {
+	}
+	api.Get("/support/tickets", listSupportTickets)
+	api.Get("/customers/support/tickets", listSupportTickets)
+	createSupportTicket := func(c *fiber.Ctx) error {
 		var req struct {
 			UserID  int64  `json:"user_id"`
 			Subject string `json:"subject" binding:"required"`
@@ -226,7 +271,9 @@ func main() {
 			return c.Status(500).JSON(fiber.Map{"error": err.Error()})
 		}
 		return c.Status(201).JSON(ticket)
-	})
+	}
+	api.Post("/support/tickets", createSupportTicket)
+	api.Post("/customers/support/tickets", createSupportTicket)
 
 	// Notifications
 	api.Post("/notifications/test", func(c *fiber.Ctx) error {

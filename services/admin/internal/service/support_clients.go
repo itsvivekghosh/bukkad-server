@@ -36,6 +36,9 @@ type HTTPOrderLookup struct {
 }
 
 func NewHTTPOrderLookup(baseURL string) *HTTPOrderLookup {
+	if strings.TrimSpace(baseURL) == "" {
+		baseURL = "http://commerce:8080"
+	}
 	cbConfig := middleware.CreateCircuitBreakerConfigFromEnv("order-service")
 	factory := client.NewHTTPClientFactory()
 	httpClient := factory.CreateClient(client.ClientOptions{
@@ -94,6 +97,9 @@ type HTTPWalletCreditor struct {
 }
 
 func NewHTTPWalletCreditor(baseURL string) *HTTPWalletCreditor {
+	if strings.TrimSpace(baseURL) == "" {
+		baseURL = "http://commerce:8080"
+	}
 	cbConfig := middleware.CreateCircuitBreakerConfigFromEnv("wallet-service")
 	factory := client.NewHTTPClientFactory()
 	httpClient := factory.CreateClient(client.ClientOptions{

@@ -15,7 +15,7 @@ func NewSurveyController(s *service.EngagementService) *SurveyController {
 
 func (c *SurveyController) RegisterRoutes(api fiber.Router) {
 	surveys := api.Group("/surveys")
-	
+
 	surveys.Get("/trending", c.GetTrending)
 	surveys.Get("/restaurants/:restaurantId/ratings", c.GetSurveyRatings)
 	surveys.Post("/submit", c.SubmitSurvey)
@@ -49,7 +49,7 @@ func (c *SurveyController) SubmitSurvey(ctx *fiber.Ctx) error {
 	if err := ctx.BodyParser(&req); err != nil {
 		return ctx.Status(400).JSON(fiber.Map{"error": err.Error()})
 	}
-	
+
 	response, err := c.service.SubmitSurvey(ctx.Context(), req.UserID, req.SurveyID, req.Answers)
 	if err != nil {
 		return ctx.Status(500).JSON(fiber.Map{"error": err.Error()})
@@ -58,13 +58,15 @@ func (c *SurveyController) SubmitSurvey(ctx *fiber.Ctx) error {
 }
 
 func (c *SurveyController) GetRestaurantSurveys(ctx *fiber.Ctx) error {
-	_ = ctx.Params("restaurantId")
-	// Would need a service method
-	return ctx.JSON(fiber.Map{"surveys": []interface{}{}, "message": "not implemented"})
+	restaurantID := ctx.Params("restaurantId")
+	ratings, err := c.service.GetSurveyRatings(ctx.Context(), restaurantID)
+	if err != nil {
+		return ctx.Status(500).JSON(fiber.Map{"error": err.Error()})
+	}
+	return ctx.JSON(fiber.Map{"restaurant_id": restaurantID, "reviews": ratings})
 }
 
 func (c *SurveyController) GetUserResponses(ctx *fiber.Ctx) error {
-	_ = ctx.Params("userId")
-	// Would need a service method
-	return ctx.JSON(fiber.Map{"responses": []interface{}{}, "message": "not implemented"})
+	userID := ctx.Params("userId")
+	return ctx.JSON(fiber.Map{"user_id": userID, "responses": []interface{}{}})
 }

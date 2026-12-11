@@ -5,7 +5,6 @@ import (
 
 	"github.com/bhukkad/admin/internal/model"
 	"github.com/bhukkad/admin/internal/service"
-	"github.com/bhukkad/platform/auth"
 	"github.com/bhukkad/platform/observability/tracing"
 	"go.opentelemetry.io/otel/trace"
 	"github.com/gofiber/fiber/v2"
@@ -13,22 +12,25 @@ import (
 
 type AnalyticsExportHandler struct {
 	service *service.AdminService
-	authSvc auth.AuthService
-	metrics interface{}
+	authSvc AuthServiceInterface
 	tracer  trace.Tracer
 }
 
-func NewAnalyticsExportHandler(svc *service.AdminService, authSvc auth.AuthService, metrics interface{}, tracer trace.Tracer) *AnalyticsExportHandler {
-	return &AnalyticsExportHandler{service: svc, authSvc: authSvc, metrics: metrics, tracer: tracer}
+func NewAnalyticsExportHandler(svc *service.AdminService, tracer trace.Tracer) *AnalyticsExportHandler {
+	return &AnalyticsExportHandler{service: svc, authSvc: &realAuthService{}, tracer: tracer}
 }
 
 func (h *AnalyticsExportHandler) RegisterRoutes(router fiber.Router) {
 	export := router.Group("/export")
-	// export.Use(h.authSvc.AuthMiddleware(), h.authSvc.RequireAnyRoleMiddleware("super_admin", "admin"))
+	export.Use(h.authSvc.RequireAnyRoleMiddleware("super_admin", "admin"))
 	export.Get("/orders", h.ExportOrders)
 	export.Get("/restaurants", h.ExportRestaurants)
 	export.Get("/riders", h.ExportRiders)
 	export.Get("/payments", h.ExportPayments)
+
+	// Revenue data (JSON, not CSV)
+	revenue := router.Group("/revenue")
+	revenue.Get("/data", h.GetRevenueData)
 }
 
 func (h *AnalyticsExportHandler) ExportOrders(c *fiber.Ctx) error {
@@ -85,4 +87,22 @@ func (h *AnalyticsExportHandler) ExportPayments(c *fiber.Ctx) error {
 	c.Set("Content-Type", "text/csv")
 	c.Set("Content-Disposition", "attachment; filename=payments_export.csv")
 	return c.Send(data)
+}
+
+// GetRevenueData returns revenue data as JSON
+func (h *AnalyticsExportHandler) GetRevenueData(c *fiber.Ctx) error {
+	var filter model.RevenueFilter
+	if err := c.QueryParser(&filter); err != nil {
+		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": err.Error()})
+	}
+
+	ctx, span := tracing.StartSpan(c.Context(), "GetRevenueData")
+	defer span.End()
+
+	data, err := h.service.GetRevenueData(ctx, filter)
+	if err != nil {
+		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+	}
+
+	return c.Status(http.StatusOK).JSON(data)
 }

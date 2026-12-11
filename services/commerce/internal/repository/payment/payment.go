@@ -3,6 +3,7 @@ package payment
 import (
 	"context"
 	"fmt"
+	"time"
 
 	delivery_domain "github.com/bhukkad/commerce/internal/domain/delivery"
 	"github.com/bhukkad/commerce/internal/domain/payment"
@@ -75,6 +76,36 @@ func (r *Repository) GetPaymentByIdempotencyKey(ctx context.Context, key string)
 	return &p, nil
 }
 
+func (r *Repository) GetPaymentByGatewayPaymentID(ctx context.Context, gatewayPaymentID string) (*payment.Payment, error) {
+	var p payment.Payment
+	err := r.db.QueryRow(ctx, `SELECT * FROM payments WHERE gateway_payment_id = $1 ORDER BY created_at DESC LIMIT 1`, gatewayPaymentID).Scan(
+		&p.ID, &p.OrderID, &p.CustomerID, &p.Amount, &p.Currency, &p.Status,
+		&p.Provider, &p.ProviderRef, &p.CreatedAt, &p.UpdatedAt, &p.Purpose,
+		&p.PaymentMethod, &p.WalletAmount, &p.GatewayAmount, &p.TransactionID,
+		&p.GatewayOrderID, &p.GatewayPaymentID, &p.IdempotencyKey,
+		&p.PaymentGatewayResponse, &p.CompletedAt,
+	)
+	if err != nil {
+		return nil, err
+	}
+	return &p, nil
+}
+
+func (r *Repository) GetPaymentByGatewayOrderID(ctx context.Context, gatewayOrderID string) (*payment.Payment, error) {
+	var p payment.Payment
+	err := r.db.QueryRow(ctx, `SELECT * FROM payments WHERE gateway_order_id = $1 ORDER BY created_at DESC LIMIT 1`, gatewayOrderID).Scan(
+		&p.ID, &p.OrderID, &p.CustomerID, &p.Amount, &p.Currency, &p.Status,
+		&p.Provider, &p.ProviderRef, &p.CreatedAt, &p.UpdatedAt, &p.Purpose,
+		&p.PaymentMethod, &p.WalletAmount, &p.GatewayAmount, &p.TransactionID,
+		&p.GatewayOrderID, &p.GatewayPaymentID, &p.IdempotencyKey,
+		&p.PaymentGatewayResponse, &p.CompletedAt,
+	)
+	if err != nil {
+		return nil, err
+	}
+	return &p, nil
+}
+
 func (r *Repository) UpdatePayment(ctx context.Context, p *payment.Payment) error {
 	query := `UPDATE payments SET status = $2, provider = $3, provider_ref = $4, transaction_id = $5, gateway_order_id = $6, gateway_payment_id = $7, payment_gateway_response = $8, completed_at = $8, updated_at = NOW() WHERE id = $1`
 	_, err := r.db.Exec(ctx, query, p.ID, p.Status, p.Provider, p.ProviderRef, p.TransactionID, p.GatewayOrderID, p.GatewayPaymentID, p.PaymentGatewayResponse, p.CompletedAt)
@@ -116,11 +147,11 @@ func (r *Repository) TopUpWallet(ctx context.Context, customerID int64, amount d
 
 	// Create transaction record
 	tx := &payment.WalletTransaction{
-		CustomerID:  customerID,
-		Type:        "CREDIT",
-		Amount:      amount,
+		CustomerID:   customerID,
+		Type:         "CREDIT",
+		Amount:       amount,
 		BalanceAfter: decimal.Zero, // Would calculate actual balance
-		Reference:   fmt.Sprintf("TOPUP:%s", paymentMethod),
+		Reference:    fmt.Sprintf("TOPUP:%s", paymentMethod),
 	}
 	return r.CreateWalletTransaction(ctx, tx)
 }
@@ -309,9 +340,42 @@ func (r *Repository) ListSettlementRuns(ctx context.Context, limit, offset int) 
 }
 
 func (r *Repository) CreateRestaurantSettlement(ctx context.Context, s *payment.RestaurantSettlement) (*payment.RestaurantSettlement, error) {
-	query := `INSERT INTO restaurant_settlements (settlement_run_id, restaurant_id, order_count, gross_amount, commission, net_amount, status, created_at) VALUES ($1,$2,$3,$4,$5,$6,$7,NOW()) RETURNING id, created_at`
-	err := r.db.QueryRow(ctx, query, s.SettlementRunID, s.RestaurantID, s.OrderCount, s.GrossAmount, s.Commission, s.NetAmount, s.Status).Scan(&s.ID, &s.CreatedAt)
+	query := `INSERT INTO restaurant_settlements (settlement_run_id, restaurant_id, restaurant_uuid, order_count, gross_amount, commission, net_amount, status, created_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,NOW()) RETURNING id, created_at`
+	err := r.db.QueryRow(ctx, query, s.SettlementRunID, s.RestaurantID, s.RestaurantUUID, s.OrderCount, s.GrossAmount, s.Commission, s.NetAmount, s.Status).Scan(&s.ID, &s.CreatedAt)
 	return s, err
+}
+
+// RestaurantOrderAgg is the per-restaurant order aggregate for a settlement day.
+type RestaurantOrderAgg struct {
+	RestaurantID   int64
+	RestaurantUUID *string
+	OrderCount     int
+	GrossAmount    decimal.Decimal
+}
+
+// AggregateOrdersByRestaurant sums completed/delivered orders created on
+// runDate, grouped by restaurant (numeric id and catalog UUID).
+func (r *Repository) AggregateOrdersByRestaurant(ctx context.Context, runDate time.Time) ([]*RestaurantOrderAgg, error) {
+	query := `
+		SELECT restaurant_id, restaurant_uuid::text, COUNT(*), COALESCE(SUM(total_amount), 0)
+		FROM orders
+		WHERE status IN ('COMPLETED', 'DELIVERED') AND DATE(created_at) = $1
+		GROUP BY restaurant_id, restaurant_uuid
+		ORDER BY restaurant_id`
+	rows, err := r.db.Query(ctx, query, runDate)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	aggs := make([]*RestaurantOrderAgg, 0)
+	for rows.Next() {
+		var a RestaurantOrderAgg
+		if err := rows.Scan(&a.RestaurantID, &a.RestaurantUUID, &a.OrderCount, &a.GrossAmount); err != nil {
+			return nil, err
+		}
+		aggs = append(aggs, &a)
+	}
+	return aggs, rows.Err()
 }
 
 func (r *Repository) GetRestaurantSettlements(ctx context.Context, runID int64) ([]*payment.RestaurantSettlement, error) {
@@ -510,12 +574,12 @@ func (r *Repository) GetDunningRun(ctx context.Context, id int64) (*payment.Dunn
 }
 
 type PaymentFilter struct {
-	CustomerID   *int64
-	OrderID      *int64
-	Status       *string
+	CustomerID    *int64
+	OrderID       *int64
+	Status        *string
 	PaymentMethod *string
-	Limit        int
-	Offset       int
+	Limit         int
+	Offset        int
 }
 
 func (r *Repository) ListPayments(ctx context.Context, filter PaymentFilter) ([]*payment.Payment, error) {

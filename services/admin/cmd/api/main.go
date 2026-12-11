@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"log/slog"
 	"os"
 	"os/signal"
@@ -15,20 +16,22 @@ import (
 	"github.com/bhukkad/admin/internal/handler/growth"
 	"github.com/bhukkad/admin/internal/handler/operations"
 	"github.com/bhukkad/admin/internal/handler/dashboard"
-	"github.com/bhukkad/admin/internal/handler/review"
 	"github.com/bhukkad/admin/internal/handler/promotion"
-	adminAuth "github.com/bhukkad/admin/internal/auth"
+	"github.com/bhukkad/admin/internal/handler/review"
+	"github.com/bhukkad/admin/internal/handler/dispute"
 	"github.com/bhukkad/admin/internal/repository"
 	"github.com/bhukkad/admin/internal/service"
-	platformauth "github.com/bhukkad/platform/auth"
+	pfauth "github.com/bhukkad/platform/auth"
 	"github.com/bhukkad/platform/cache"
 	"github.com/bhukkad/platform/kafka"
 	"github.com/bhukkad/platform/observability/tracing"
+	"github.com/bhukkad/platform/outbox"
 	"github.com/gofiber/fiber/v2"
 	"github.com/gofiber/fiber/v2/middleware/cors"
 	"github.com/gofiber/fiber/v2/middleware/limiter"
 	"github.com/gofiber/fiber/v2/middleware/recover"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/jackc/pgx/v5/stdlib"
 	"github.com/redis/go-redis/v9"
 	"go.opentelemetry.io/otel/trace"
 	"go.uber.org/zap"
@@ -62,6 +65,7 @@ func (w *handlerTracer) StartSpan(ctx context.Context, name string) (interface{}
 }
 
 var db *pgxpool.Pool
+var sqlDB *sql.DB
 
 func main() {
 	ctx := context.Background()
@@ -78,6 +82,10 @@ func main() {
 	}
 	defer db.Close()
 
+	// Create sql.DB wrapper for pgxpool (for outbox)
+	sqlDB = stdlib.OpenDBFromPool(db)
+	defer sqlDB.Close()
+
 	// Initialize repositories
 	adminRepo := repository.NewAdminRepository(db)
 	auditRepo := repository.NewAuditRepository(db)
@@ -93,17 +101,18 @@ func main() {
 	promotionRepo := repository.NewPromotionRepository(db)
 
 	// New repositories
-	// churnScoreRepo := repository.NewChurnScoreRepository(db) // unused for now
-	// analyticsExportRepo := repository.NewAnalyticsExportRepository(db) // unused for now
-	// apiKeyRepo := repository.NewApiKeyRepository(db) // unused for now
-	// consentRepo := repository.NewConsentRepository(db) // unused for now
-	// dataExportRepo := repository.NewDataExportRepository(db) // unused for now
-	// fraudReviewRepo := repository.NewFraudReviewRepository(db) // unused for now
-	// experimentAssignmentRepo := repository.NewExperimentAssignmentRepository(db) // unused for now
+	churnScoreRepo := repository.NewChurnScoreRepository(db)
+	analyticsExportRepo := repository.NewAnalyticsExportRepository(db)
+	apiKeyRepo := repository.NewApiKeyRepository(db)
+	consentRepo := repository.NewConsentRepository(db)
 
 	// Initialize logger
 	logger, _ := zap.NewProduction()
 	defer logger.Sync()
+
+	// Initialize outbox for reliable event publishing
+	outboxRepo := outbox.NewSQLRepository(sqlDB)
+	outboxClient := outbox.NewClient(outboxRepo)
 
 	// Initialize Kafka producer
 	kafkaProducer := kafka.NewProducer([]string{"localhost:9092"}, "admin-events")
@@ -137,89 +146,44 @@ func main() {
 		promotionRepo,
 		kafkaProducer,
 		logger,
+		outboxClient,
 	)
 
-	// analyticsExportSvc := service.NewAnalyticsExportService(
-	// 	db,
-	// 	analyticsRepo,
-	// 	analyticsExportRepo,
-	// 	logger,
-	// )
+	// Initialize admin event publisher
 
-	// churnSvc := service.NewChurnService(
-	// 	db,
-	// 	churnScoreRepo,
-	// 	analyticsRepo,
-	// 	logger,
-	// )
+	analyticsExportSvc := service.NewAnalyticsExportService(
+		db,
+		analyticsRepo,
+		analyticsExportRepo,
+		logger,
+	)
+	adminService.SetAnalyticsExportService(analyticsExportSvc)
 
-	// featureFlagSvc := service.NewFeatureFlagService(
-	// 	db,
-	// 	featureFlagRepo,
-	// 	redisClient,
-	// 	cacheAside,
-	// 	logger,
-	// )
 
-	// experimentAssignmentSvc := service.NewExperimentAssignmentService(
-	// 	db,
-	// 	experimentRepo,
-	// 	experimentAssignmentRepo,
-	// 	logger,
-	// )
 
-	// fraudRiskScoringSvc := service.NewFraudRiskScoringService(
-	// 	db,
-	// 	analyticsRepo,
-	// 	logger,
-	// )
 
-	// fraudAnalyticsSvc := service.NewFraudAnalyticsService(
-	// 	db,
-	// 	analyticsRepo,
-	// 	logger,
-	// )
 
-	// apiKeySvc := service.NewApiKeyService(
-	// 	db,
-	// 	apiKeyRepo,
-	// 	logger,
-	// )
 
-	// tenantMeteringSvc := service.NewTenantMeteringService(
-	// 	db,
-	// 	tenantMeteringRepo,
-	// 	redisClient,
-	// 	logger,
-	// )
 
-	// consentSvc := service.NewConsentService(
-	// 	db,
-	// 	consentRepo,
-	// 	logger,
-	// )
 
-	// dataExportSvc := service.NewDataExportService(
-	// 	db,
-	// 	dataExportRepo,
-	// 	analyticsExportSvc,
-	// 	logger,
-	// )
 
-	// dataRetentionSvc := service.NewDataRetentionService(
-	// 	db,
-	// 	gdprRepo,
-	// 	logger,
-	// )
 
-	supportSvc := service.NewSupportService(
+
+	// Support service (dispute + ticket workflows backing AdminService)
+	supportService := service.NewSupportService(
 		repository.NewDisputeRepository(db),
 		repository.NewSupportTicketRepository(db),
 		auditRepo,
-		nil, // orderLookup
-		nil, // wallet
+		service.NewHTTPOrderLookup(os.Getenv("ORDER_SERVICE_URL")),
+		service.NewHTTPWalletCreditor(os.Getenv("WALLET_SERVICE_URL")),
 		logger,
 	)
+	adminService.SetSupportService(supportService)
+	adminService.SetIdentityMeshClient(service.NewIdentityMeshClient(os.Getenv("IDENTITY_SERVICE_URL"), os.Getenv("IDENTITY_SERVICE_TOKEN")))
+	adminService.SetChurnRepository(churnScoreRepo)
+	adminService.SetConsentRepository(consentRepo)
+	adminService.SetFraudScoringService(service.NewFraudRiskScoringService(db, analyticsRepo, logger))
+	adminService.SetAPIKeyRepository(apiKeyRepo)
 
 	// Initialize JWKS manager for JWT validation
 	jwksURL := os.Getenv("JWKS_URL")
@@ -234,19 +198,10 @@ func main() {
 	if audience == "" {
 		audience = "bhukkad-api"
 	}
-	if err := platformauth.InitJWKSManager(jwksURL, issuer, audience); err != nil {
+	if err := pfauth.InitJWKSManager(jwksURL, issuer, audience); err != nil {
 		slog.Error("failed to initialize JWKS manager", "error", err)
 		os.Exit(1)
 	}
-
-	// Initialize rate limiter (multi-layer: global, tenant, user)
-	// rateLimiter := middleware.NewRateLimiter(redisClient, middleware.DefaultRateLimitConfig())
-
-	// Initialize backpressure middleware
-	// backpressureMiddleware := middleware.NewBackpressureMiddleware(middleware.DefaultBackpressureConfig("admin-service")).Middleware()
-
-	// Initialize circuit breaker middleware for external calls
-	// cbMiddleware := middleware.NewCircuitBreakerMiddleware(middleware.CreateCircuitBreakerConfigFromEnv("admin-service"))
 
 	// Initialize tracer
 	otelTracer := tracing.Tracer("admin-service")
@@ -254,12 +209,8 @@ func main() {
 	// Create a tracer wrapper that implements the handler's tracer interface
 	tracerWrapper := &handlerTracer{Tracer: tracing.Tracer("admin-service")}
 
-	// Initialize auth service
-	adminAuthSvc := adminAuth.NewAdminAuthService(redisClient, logger)
-
 	// Initialize handlers
 	authHandler := auth.NewAuthHandler(adminService, cacheAside, tracerWrapper)
-	adminMissingHandler := handler.NewAdminMissingHandler(adminService, adminAuthSvc, nil, otelTracer)
 	fraudHandler := fraud.NewFraudHandler(adminService, tracerWrapper)
 	userHandler := user.NewUserHandler(adminService, cacheAside, tracerWrapper)
 	operationsHandler := operations.NewOperationsHandler(adminService)
@@ -267,13 +218,25 @@ func main() {
 	dashboardHandler := dashboard.NewDashboardHandler(adminService)
 	reviewHandler := review.NewReviewHandler(adminService, tracerWrapper)
 
-	churnHandler := handler.NewChurnHandler(adminService, adminAuthSvc, nil, otelTracer)
-	dlqHandler := handler.NewDLQHandler(adminService, adminAuthSvc, nil, otelTracer)
-	complianceHandler := handler.NewComplianceHandler(adminService, adminAuthSvc, nil, otelTracer)
-	supportHandler := handler.NewSupportHandler(supportSvc, adminAuthSvc, nil, otelTracer)
-	analyticsExportHandler := handler.NewAnalyticsExportHandler(adminService, adminAuthSvc, nil, otelTracer)
-	experimentHandler := handler.NewExperimentHandler(adminService, adminAuthSvc, nil, otelTracer)
+	churnHandler := handler.NewChurnHandler(adminService, otelTracer)
+	dlqHandler := handler.NewDLQHandler(adminService, otelTracer)
+	complianceHandler := handler.NewComplianceHandler(adminService, otelTracer)
+	supportHandler := handler.NewSupportHandler(adminService, otelTracer)
+	analyticsExportHandler := handler.NewAnalyticsExportHandler(adminService, otelTracer)
+	experimentHandler := handler.NewExperimentHandler(adminService, otelTracer)
 	promotionHandler := promotion.NewPromotionHandler(adminService)
+
+	// Dispute handler
+	disputeHandler := dispute.NewDisputeHandler(adminService)
+
+	// New handlers for additional services
+	featureFlagHandler := handler.NewFeatureFlagHandler(adminService, otelTracer)
+	fraudRiskScoringHandler := handler.NewFraudRiskScoringHandler(adminService)
+	fraudAnalyticsHandler := handler.NewFraudAnalyticsHandler(adminService, otelTracer)
+	apiKeyHandler := handler.NewApiKeyHandler(adminService, otelTracer)
+	tenantMeteringHandler := handler.NewTenantMeteringHandler(adminService, otelTracer)
+	consentHandler := handler.NewConsentHandler(adminService, otelTracer)
+	gdprHandler := handler.NewGDPRHandler(adminService, otelTracer)
 
 	// Create Fiber app
 	app := fiber.New(fiber.Config{
@@ -302,50 +265,74 @@ func main() {
 	// Register routes
 	api := app.Group("/api/v1")
 
-	// Auth routes
+	// Auth routes (login/refresh are public; everything else requires an admin role)
 	authHandler.RegisterRoutes(api)
 
+	// All remaining admin-service routes are admin-only.
+	protected := api.Group("", pfauth.RequireAnyRoleMiddleware("super_admin", "admin"))
+
 	// User routes
-	userHandler.RegisterRoutes(api)
+	userHandler.RegisterRoutes(protected)
 
 	// Fraud routes
-	fraudHandler.RegisterRoutes(api)
+	fraudHandler.RegisterRoutes(protected)
 
 	// Growth routes
-	growthHandler.RegisterRoutes(api)
+	growthHandler.RegisterRoutes(protected)
 
 	// Operations routes
-	operationsHandler.RegisterRoutes(api)
+	operationsHandler.RegisterRoutes(protected)
 
 	// Dashboard routes
-	dashboardHandler.RegisterRoutes(api)
+	dashboardHandler.RegisterRoutes(protected)
 
 	// Review routes
-	reviewHandler.RegisterRoutes(api)
-
-	// Admin missing endpoints (consolidated)
-	adminMissingHandler.RegisterRoutes(api)
-
-	// Churn routes
-	churnHandler.RegisterRoutes(api.Group("/admin"))
-
-	// DLQ routes
-	dlqHandler.RegisterRoutes(api.Group("/admin"))
-
-	// Compliance routes
-	complianceHandler.RegisterRoutes(api)
-
-	// Support routes
-	supportHandler.RegisterRoutes(api)
-
-	// Analytics export routes
-	analyticsExportHandler.RegisterRoutes(api.Group("/admin"))
-
-	// Experiment routes
-	experimentHandler.RegisterRoutes(api.Group("/admin"))
+	reviewHandler.RegisterRoutes(protected)
 
 	// Promotion routes
-	promotionHandler.RegisterRoutes(api)
+	promotionHandler.RegisterRoutes(protected)
+
+	// Dispute routes
+	disputeHandler.RegisterRoutes(protected)
+
+	// Churn routes
+	churnHandler.RegisterRoutes(protected.Group("/admin"))
+
+	// DLQ routes
+	dlqHandler.RegisterRoutes(protected.Group("/admin"))
+
+	// Compliance routes
+	complianceHandler.RegisterRoutes(protected)
+
+	// Support routes
+	supportHandler.RegisterRoutes(protected)
+
+	// Analytics export routes
+	analyticsExportHandler.RegisterRoutes(protected.Group("/admin"))
+
+	// Experiment routes
+	experimentHandler.RegisterRoutes(protected.Group("/admin"))
+
+	// Feature Flag routes
+	featureFlagHandler.RegisterRoutes(protected.Group("/admin"))
+
+	// Fraud Risk Scoring routes
+	fraudRiskScoringHandler.RegisterRoutes(protected.Group("/admin"))
+
+	// Fraud Analytics routes
+	fraudAnalyticsHandler.RegisterRoutes(protected.Group("/admin"))
+
+	// API Key routes
+	apiKeyHandler.RegisterRoutes(protected.Group("/admin"))
+
+	// Tenant Metering routes
+	tenantMeteringHandler.RegisterRoutes(protected.Group("/admin"))
+
+	// Consent routes
+	consentHandler.RegisterRoutes(protected.Group("/admin"))
+
+	// GDPR routes (requests, retention policies, data export jobs)
+	gdprHandler.RegisterRoutes(protected.Group("/admin"))
 
 	// Start server
 	go func() {

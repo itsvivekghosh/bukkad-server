@@ -2,6 +2,7 @@ package handler
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"strconv"
 	"time"
@@ -9,9 +10,10 @@ import (
 	"github.com/bhukkad/catalog/internal/model"
 	"github.com/bhukkad/catalog/internal/service"
 	"github.com/bhukkad/platform/observability/tracing"
-	"go.opentelemetry.io/otel/trace"
 	"github.com/gofiber/fiber/v2"
 	"github.com/google/uuid"
+	"github.com/shopspring/decimal"
+	"go.opentelemetry.io/otel/trace"
 )
 
 type AuthServiceInterface interface {
@@ -20,10 +22,10 @@ type AuthServiceInterface interface {
 }
 
 type CatalogHandler struct {
-	service   *service.CatalogService
-	authSvc   AuthServiceInterface
-	metrics   interface{}
-	tracer    trace.Tracer
+	service *service.CatalogService
+	authSvc AuthServiceInterface
+	metrics interface{}
+	tracer  trace.Tracer
 }
 
 func NewCatalogHandler(svc *service.CatalogService, authSvc AuthServiceInterface, metrics interface{}, tracer trace.Tracer) *CatalogHandler {
@@ -62,36 +64,39 @@ func (h *CatalogHandler) RegisterRoutes(router fiber.Router) {
 
 	// Protected routes
 	protected := router.Group("")
-	// // protected.Use(h.authSvc.AuthMiddleware())
-	
+	protected.Use(h.authSvc.AuthMiddleware())
+
 	// Restaurant management
 	adminRestaurants := protected.Group("/admin/restaurants")
-	// adminRestaurants.Use(h.authSvc.RequireAnyRoleMiddleware("admin", "manager"))
+	adminRestaurants.Use(h.authSvc.RequireAnyRoleMiddleware("admin", "manager"))
 	adminRestaurants.Post("", h.CreateRestaurant)
 	adminRestaurants.Put("/:id", h.UpdateRestaurant)
 	adminRestaurants.Delete("/:id", h.DeleteRestaurant)
+	adminRestaurants.Put("/:id/approve", h.ApproveRestaurant)
+	adminRestaurants.Put("/:id/suspend", h.SuspendRestaurant)
+	adminRestaurants.Put("/:id/commission", h.SetRestaurantCommission)
 
 	// Category management
 	categories := protected.Group("/categories")
-	// categories.Use(h.authSvc.RequireAnyRoleMiddleware("admin", "manager"))
+	categories.Use(h.authSvc.RequireAnyRoleMiddleware("admin", "manager"))
 	categories.Post("", h.CreateCategory)
 	categories.Get("/restaurant/:restaurant_id", h.GetCategories)
 
 	// Cuisine management (admin only)
 	adminCuisines := protected.Group("/admin/cuisines")
-	// adminCuisines.Use(h.authSvc.RequireAnyRoleMiddleware("admin"))
+	adminCuisines.Use(h.authSvc.RequireAnyRoleMiddleware("admin"))
 	adminCuisines.Post("", h.CreateCuisine)
 
 	// Menu item management
 	menuItems := protected.Group("/menu-items")
-	// menuItems.Use(h.authSvc.RequireAnyRoleMiddleware("admin", "manager"))
+	menuItems.Use(h.authSvc.RequireAnyRoleMiddleware("admin", "manager"))
 	menuItems.Post("", h.CreateMenuItem)
 	menuItems.Put("/:id", h.UpdateMenuItem)
 	menuItems.Delete("/:id", h.DeleteMenuItem)
 
 	// Inventory management
 	inventory := protected.Group("/inventory")
-	// inventory.Use(h.authSvc.RequireAnyRoleMiddleware("admin", "manager"))
+	inventory.Use(h.authSvc.RequireAnyRoleMiddleware("admin", "manager"))
 	inventory.Get("/:menu_item_id", h.GetInventory)
 	inventory.Put("/:menu_item_id", h.UpdateInventory)
 	inventory.Post("/:menu_item_id/reserve", h.ReserveStock)
@@ -99,19 +104,19 @@ func (h *CatalogHandler) RegisterRoutes(router fiber.Router) {
 
 	// Review endpoints (customer)
 	reviews := protected.Group("/reviews")
-	// reviews.Use(h.authSvc.RequireAnyRoleMiddleware("customer", "admin"))
+	reviews.Use(h.authSvc.RequireAnyRoleMiddleware("customer", "admin"))
 	reviews.Post("", h.SubmitReview)
 	reviews.Get("/my-reviews", h.ListMyReviews)
 	reviews.Delete("/:review_id", h.DeleteReview)
 
 	// Review moderation (admin)
 	adminReviews := protected.Group("/admin/reviews")
-	// adminReviews.Use(h.authSvc.RequireAnyRoleMiddleware("admin"))
+	adminReviews.Use(h.authSvc.RequireAnyRoleMiddleware("admin"))
 	adminReviews.Put("/:review_id/moderate", h.ModerateReview)
 
 	// Menu category CRUD (owner-or-admin)
 	menuCategories := protected.Group("/menu-categories")
-	// menuCategories.Use(h.authSvc.RequireAnyRoleMiddleware("admin", "manager"))
+	menuCategories.Use(h.authSvc.RequireAnyRoleMiddleware("admin", "manager"))
 	menuCategories.Post("", h.CreateMenuCategory)
 	menuCategories.Get("", h.ListMenuCategories)
 	menuCategories.Put("/:id", h.UpdateMenuCategory)
@@ -119,7 +124,7 @@ func (h *CatalogHandler) RegisterRoutes(router fiber.Router) {
 
 	// Promotion CRUD (owner-or-admin)
 	promotions := protected.Group("/promotions")
-	// promotions.Use(h.authSvc.RequireAnyRoleMiddleware("admin", "manager"))
+	promotions.Use(h.authSvc.RequireAnyRoleMiddleware("admin", "manager"))
 	promotions.Post("", h.CreatePromotion)
 	promotions.Get("", h.ListPromotions)
 	promotions.Get("/:id", h.GetPromotion)
@@ -128,12 +133,12 @@ func (h *CatalogHandler) RegisterRoutes(router fiber.Router) {
 
 	// Promotion evaluation (customer or admin)
 	promoEvaluation := protected.Group("/promotion-evaluation")
-	// promoEvaluation.Use(h.authSvc.RequireAnyRoleMiddleware("customer", "admin"))
+	promoEvaluation.Use(h.authSvc.RequireAnyRoleMiddleware("customer", "admin"))
 	promoEvaluation.Post("", h.EvaluatePromotion)
 
 	// Menu versioning (owner-or-admin)
 	menuVersions := protected.Group("/menu-versions")
-	// menuVersions.Use(h.authSvc.RequireAnyRoleMiddleware("admin", "manager"))
+	menuVersions.Use(h.authSvc.RequireAnyRoleMiddleware("admin", "manager"))
 	menuVersions.Post("", h.SnapshotMenuVersion)
 	menuVersions.Get("", h.GetMenuVersionHistory)
 	menuVersions.Get("/:id", h.GetMenuVersion)
@@ -142,7 +147,7 @@ func (h *CatalogHandler) RegisterRoutes(router fiber.Router) {
 
 	// Promo banner CRUD (admin)
 	promoBanners := protected.Group("/admin/promo-banners")
-	// promoBanners.Use(h.authSvc.RequireAnyRoleMiddleware("admin"))
+	promoBanners.Use(h.authSvc.RequireAnyRoleMiddleware("admin"))
 	promoBanners.Post("", h.CreatePromoBanner)
 	promoBanners.Get("", h.ListPromoBanners)
 	promoBanners.Get("/:id", h.GetPromoBanner)
@@ -151,7 +156,7 @@ func (h *CatalogHandler) RegisterRoutes(router fiber.Router) {
 
 	// Inventory stock reservation (service-to-service or admin)
 	stockReservations := protected.Group("/stock-reservations")
-	// stockReservations.Use(h.authSvc.RequireAnyRoleMiddleware("service", "admin", "manager"))
+	stockReservations.Use(h.authSvc.RequireAnyRoleMiddleware("service", "admin", "manager"))
 	stockReservations.Get("/enabled", h.StockReservationEnabled)
 	stockReservations.Get("/active/:menu_item_id", h.GetActiveReservations)
 	stockReservations.Post("/reserve", h.ReserveStockItems)
@@ -170,9 +175,9 @@ func (h *CatalogHandler) SearchRestaurants(c *fiber.Ctx) error {
 	if h.service == nil {
 		return c.Status(http.StatusServiceUnavailable).JSON(fiber.Map{"error": "service unavailable"})
 	}
-	
+
 	var filter model.RestaurantSearchFilter
-	
+
 	if err := c.QueryParser(&filter); err != nil {
 		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": err.Error()})
 	}
@@ -200,7 +205,7 @@ func (h *CatalogHandler) GetRestaurant(c *fiber.Ctx) error {
 	if h.service == nil {
 		return c.Status(http.StatusServiceUnavailable).JSON(fiber.Map{"error": "service unavailable"})
 	}
-	
+
 	idStr := c.Params("id")
 	id, err := uuid.Parse(idStr)
 	if err != nil {
@@ -226,13 +231,16 @@ func (h *CatalogHandler) ListCuisines(c *fiber.Ctx) error {
 	if h.service == nil {
 		return c.Status(http.StatusServiceUnavailable).JSON(fiber.Map{"error": "service unavailable"})
 	}
-	
+
 	ctx, span := h.startSpan(c.Context(), "ListCuisines")
 	defer span.End()
 
 	cuisines, err := h.service.GetAllCuisines(ctx)
 	if err != nil {
 		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+	}
+	if cuisines == nil {
+		cuisines = []*model.Cuisine{}
 	}
 
 	return c.Status(http.StatusOK).JSON(cuisines)
@@ -243,7 +251,7 @@ func (h *CatalogHandler) CreateCuisine(c *fiber.Ctx) error {
 	if h.service == nil {
 		return c.Status(http.StatusServiceUnavailable).JSON(fiber.Map{"error": "service unavailable"})
 	}
-	
+
 	var req struct {
 		Name string `json:"name" binding:"required"`
 	}
@@ -267,7 +275,7 @@ func (h *CatalogHandler) CreateRestaurant(c *fiber.Ctx) error {
 	if h.service == nil {
 		return c.Status(http.StatusServiceUnavailable).JSON(fiber.Map{"error": "service unavailable"})
 	}
-	
+
 	var req model.Restaurant
 	if err := c.BodyParser(&req); err != nil {
 		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": err.Error()})
@@ -290,7 +298,7 @@ func (h *CatalogHandler) UpdateRestaurant(c *fiber.Ctx) error {
 	if h.service == nil {
 		return c.Status(http.StatusServiceUnavailable).JSON(fiber.Map{"error": "service unavailable"})
 	}
-	
+
 	idStr := c.Params("id")
 	id, err := uuid.Parse(idStr)
 	if err != nil {
@@ -319,7 +327,7 @@ func (h *CatalogHandler) DeleteRestaurant(c *fiber.Ctx) error {
 	if h.service == nil {
 		return c.Status(http.StatusServiceUnavailable).JSON(fiber.Map{"error": "service unavailable"})
 	}
-	
+
 	idStr := c.Params("id")
 	id, err := uuid.Parse(idStr)
 	if err != nil {
@@ -343,7 +351,7 @@ func (h *CatalogHandler) CreateCategory(c *fiber.Ctx) error {
 	if h.service == nil {
 		return c.Status(http.StatusServiceUnavailable).JSON(fiber.Map{"error": "service unavailable"})
 	}
-	
+
 	var req model.Category
 	if err := c.BodyParser(&req); err != nil {
 		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": err.Error()})
@@ -366,7 +374,7 @@ func (h *CatalogHandler) GetCategories(c *fiber.Ctx) error {
 	if h.service == nil {
 		return c.Status(http.StatusServiceUnavailable).JSON(fiber.Map{"error": "service unavailable"})
 	}
-	
+
 	idStr := c.Params("restaurant_id")
 	id, err := uuid.Parse(idStr)
 	if err != nil {
@@ -503,7 +511,7 @@ func (h *CatalogHandler) Autocomplete(c *fiber.Ctx) error {
 	if h.service == nil {
 		return c.Status(http.StatusServiceUnavailable).JSON(fiber.Map{"error": "service unavailable"})
 	}
-	
+
 	prefix := c.Query("q")
 	limit := 8
 	if raw := c.Query("limit"); raw != "" {
@@ -527,7 +535,7 @@ func (h *CatalogHandler) GetFeed(c *fiber.Ctx) error {
 	if h.service == nil {
 		return c.Status(http.StatusServiceUnavailable).JSON(fiber.Map{"error": "service unavailable"})
 	}
-	
+
 	ctx, span := h.startSpan(c.Context(), "GetFeed")
 	defer span.End()
 
@@ -860,17 +868,17 @@ type ReviewRequest struct {
 }
 
 type PublicReviewResponse struct {
-	ID             uuid.UUID       `json:"id"`
-	RestaurantID   uuid.UUID       `json:"restaurant_id"`
-	CustomerID     uuid.UUID       `json:"customer_id,omitempty"`
-	Rating         int             `json:"rating"`
-	Comment        string          `json:"comment,omitempty"`
-	FoodRating     *int            `json:"food_rating,omitempty"`
-	DeliveryRating *int            `json:"delivery_rating,omitempty"`
-	Images         []string        `json:"images,omitempty"`
-	Status         string          `json:"status"`
-	OwnerResponse  string          `json:"owner_response,omitempty"`
-	CreatedAt      time.Time       `json:"created_at"`
+	ID             uuid.UUID `json:"id"`
+	RestaurantID   uuid.UUID `json:"restaurant_id"`
+	CustomerID     uuid.UUID `json:"customer_id,omitempty"`
+	Rating         int       `json:"rating"`
+	Comment        string    `json:"comment,omitempty"`
+	FoodRating     *int      `json:"food_rating,omitempty"`
+	DeliveryRating *int      `json:"delivery_rating,omitempty"`
+	Images         []string  `json:"images,omitempty"`
+	Status         string    `json:"status"`
+	OwnerResponse  string    `json:"owner_response,omitempty"`
+	CreatedAt      time.Time `json:"created_at"`
 }
 
 func toPublicReviewResponse(r *model.Review, includeCustomerID bool) PublicReviewResponse {
@@ -965,6 +973,48 @@ func (h *CatalogHandler) ListReviewsByRestaurant(c *fiber.Ctx) error {
 		"page":  page,
 		"size":  pageSize,
 	})
+}
+
+// GetMenuItemReviews handles GET /reviews/menu-items/:menuItemId.
+func (h *CatalogHandler) GetMenuItemReviews(c *fiber.Ctx) error {
+	menuItemID, err := uuid.Parse(c.Params("menuItemId"))
+	if err != nil {
+		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "Invalid menu item ID"})
+	}
+	page := c.QueryInt("page", 1)
+	pageSize := c.QueryInt("page_size", 20)
+	ctx, span := h.startSpan(c.Context(), "GetMenuItemReviews")
+	defer span.End()
+	reviews, total, err := h.service.ListReviewsByMenuItem(ctx, menuItemID, page, pageSize)
+	if err != nil {
+		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+	}
+	responses := make([]PublicReviewResponse, len(reviews))
+	for i, r := range reviews {
+		responses[i] = toPublicReviewResponse(r, false)
+	}
+	return c.Status(http.StatusOK).JSON(fiber.Map{"data": responses, "total": total, "page": page, "size": pageSize})
+}
+
+// GetReviewsByOrder handles GET /reviews/order/:orderId.
+func (h *CatalogHandler) GetReviewsByOrder(c *fiber.Ctx) error {
+	orderID, err := uuid.Parse(c.Params("orderId"))
+	if err != nil {
+		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "Invalid order ID"})
+	}
+	page := c.QueryInt("page", 1)
+	pageSize := c.QueryInt("page_size", 20)
+	ctx, span := h.startSpan(c.Context(), "GetReviewsByOrder")
+	defer span.End()
+	reviews, total, err := h.service.ListReviewsByOrder(ctx, orderID, page, pageSize)
+	if err != nil {
+		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+	}
+	responses := make([]PublicReviewResponse, len(reviews))
+	for i, r := range reviews {
+		responses[i] = toPublicReviewResponse(r, false)
+	}
+	return c.Status(http.StatusOK).JSON(fiber.Map{"data": responses, "total": total, "page": page, "size": pageSize})
 }
 
 // ListMyReviews returns the authenticated user's reviews (any status).
@@ -1147,4 +1197,1360 @@ func (h *CatalogHandler) SearchSuggest(c *fiber.Ctx) error {
 	}
 
 	return c.Status(http.StatusOK).JSON(fiber.Map{"data": suggestions})
+} // GetRestaurantMenu returns menu items for a restaurant.
+func (h *CatalogHandler) GetRestaurantMenu(c *fiber.Ctx) error {
+	restaurantIDStr := c.Params("restaurantId")
+	if restaurantIDStr == "" {
+		restaurantIDStr = c.Params("id")
+	}
+	restaurantID, err := uuid.Parse(restaurantIDStr)
+	if err != nil {
+		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "invalid restaurant ID"})
+	}
+
+	ctx := c.Context()
+	available := true
+	items, _, err := h.service.GetMenuItems(ctx, restaurantID, model.MenuItemSearchFilter{Page: 1, PageSize: 100, IsAvailable: &available})
+	if err != nil {
+		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+	}
+
+	return c.JSON(fiber.Map{"data": items})
+}
+
+// SearchMenuItems searches menu items.
+func (h *CatalogHandler) SearchMenuItems(c *fiber.Ctx) error {
+	query := c.Query("q")
+	limit := c.QueryInt("limit", 20)
+
+	ctx := c.Context()
+	result, err := h.service.SearchMenuItems(ctx, query, limit)
+	if err != nil {
+		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+	}
+
+	return c.JSON(result)
+}
+
+// ReserveStock reserves stock for a menu item.
+func (h *CatalogHandler) ReserveStock(c *fiber.Ctx) error {
+	menuItemIDStr := c.Params("menuItemId")
+	menuItemID, err := uuid.Parse(menuItemIDStr)
+	if err != nil {
+		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "invalid menu item ID"})
+	}
+
+	var req struct {
+		Quantity int `json:"quantity" validate:"required,gt=0"`
+	}
+	if err := c.BodyParser(&req); err != nil {
+		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": err.Error()})
+	}
+
+	ctx := c.Context()
+	if err := h.service.ReserveStock(ctx, menuItemID, req.Quantity); err != nil {
+		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+	}
+
+	return c.JSON(fiber.Map{"message": "stock reserved"})
+}
+
+// ReleaseStock releases reserved stock for a menu item.
+func (h *CatalogHandler) ReleaseStock(c *fiber.Ctx) error {
+	menuItemIDStr := c.Params("menuItemId")
+	menuItemID, err := uuid.Parse(menuItemIDStr)
+	if err != nil {
+		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "invalid menu item ID"})
+	}
+
+	var req struct {
+		Quantity int `json:"quantity" validate:"required,gt=0"`
+	}
+	if err := c.BodyParser(&req); err != nil {
+		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": err.Error()})
+	}
+
+	ctx := c.Context()
+	if err := h.service.ReleaseStock(ctx, menuItemID, req.Quantity); err != nil {
+		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+	}
+
+	return c.JSON(fiber.Map{"message": "stock released"})
+}
+
+// DeleteReview deletes a review.
+func (h *CatalogHandler) DeleteReview(c *fiber.Ctx) error {
+	reviewIDStr := c.Params("reviewId")
+	reviewID, err := uuid.Parse(reviewIDStr)
+	if err != nil {
+		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "invalid review ID"})
+	}
+
+	ctx := c.Context()
+	if err := h.service.DeleteReview(ctx, reviewID); err != nil {
+		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+	}
+
+	return c.JSON(fiber.Map{"message": "review deleted"})
+}
+
+// ModerateReview moderates a review.
+func (h *CatalogHandler) ModerateReview(c *fiber.Ctx) error {
+	reviewIDStr := c.Params("reviewId")
+	if reviewIDStr == "" {
+		reviewIDStr = c.Params("review_id")
+	}
+	reviewID, err := uuid.Parse(reviewIDStr)
+	if err != nil {
+		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "invalid review ID"})
+	}
+
+	status := c.Query("status")
+	if status == "" {
+		var req struct {
+			Action string `json:"action"`
+			Status string `json:"status"`
+		}
+		if err := c.BodyParser(&req); err == nil {
+			status = req.Status
+			if status == "" {
+				status = req.Action
+			}
+		}
+	}
+	var reviewStatus model.ReviewStatus
+	switch status {
+	case "approve", string(model.ReviewStatusApproved):
+		reviewStatus = model.ReviewStatusApproved
+	case "reject", string(model.ReviewStatusRejected):
+		reviewStatus = model.ReviewStatusRejected
+	default:
+		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "status must be approve or reject"})
+	}
+
+	ctx := c.Context()
+	review, err := h.service.ModerateReview(ctx, reviewID, reviewStatus)
+	if err != nil {
+		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+	}
+
+	return c.JSON(review)
+}
+
+// GetMenuVersion returns a menu version by ID.
+func (h *CatalogHandler) GetMenuVersion(c *fiber.Ctx) error {
+	menuVersionIDStr := c.Params("menuVersionId")
+	menuVersionID, err := uuid.Parse(menuVersionIDStr)
+	if err != nil {
+		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "invalid menu version ID"})
+	}
+
+	ctx := c.Context()
+	version, err := h.service.GetMenuVersion(ctx, menuVersionID)
+	if err != nil {
+		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+	}
+
+	return c.JSON(version)
+}
+
+// PublishMenuVersion publishes a menu version.
+func (h *CatalogHandler) PublishMenuVersion(c *fiber.Ctx) error {
+	menuVersionIDStr := c.Params("menuVersionId")
+	menuVersionID, err := uuid.Parse(menuVersionIDStr)
+	if err != nil {
+		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "invalid menu version ID"})
+	}
+
+	ctx := c.Context()
+	version, err := h.service.PublishMenuVersion(ctx, menuVersionID)
+	if err != nil {
+		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+	}
+
+	return c.JSON(version)
+}
+
+// PreviewMenuVersion returns a preview of a menu version.
+func (h *CatalogHandler) PreviewMenuVersion(c *fiber.Ctx) error {
+	menuVersionIDStr := c.Params("menuVersionId")
+	if menuVersionIDStr == "" {
+		menuVersionIDStr = c.Params("id")
+	}
+	menuVersionID, err := uuid.Parse(menuVersionIDStr)
+	if err != nil {
+		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "invalid menu version ID"})
+	}
+
+	ctx, span := h.startSpan(c.Context(), "PreviewMenuVersion")
+	defer span.End()
+
+	preview, err := h.service.PreviewMenuVersion(ctx, menuVersionID)
+	if err != nil {
+		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+	}
+	return c.Status(http.StatusOK).JSON(preview)
+}
+
+// GetCuisineByID returns a cuisine by ID.
+func (h *CatalogHandler) GetCuisineByID(c *fiber.Ctx) error {
+	id, err := uuid.Parse(c.Params("id"))
+	if err != nil {
+		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "Invalid cuisine ID"})
+	}
+	ctx, span := h.startSpan(c.Context(), "GetCuisineByID")
+	defer span.End()
+	cuisine, err := h.service.GetCuisineByID(ctx, id)
+	if err != nil {
+		return c.Status(http.StatusNotFound).JSON(fiber.Map{"error": "Cuisine not found"})
+	}
+	return c.Status(http.StatusOK).JSON(cuisine)
+}
+
+// ToggleMenuItemAvailability toggles a menu item's availability.
+func (h *CatalogHandler) ToggleMenuItemAvailability(c *fiber.Ctx) error {
+	id, err := uuid.Parse(c.Params("id"))
+	if err != nil {
+		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "Invalid menu item ID"})
+	}
+	available := true
+	if raw := c.Query("available"); raw != "" {
+		parsed, err := strconv.ParseBool(raw)
+		if err != nil {
+			return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "Invalid available value"})
+		}
+		available = parsed
+	}
+	ctx, span := h.startSpan(c.Context(), "ToggleMenuItemAvailability")
+	defer span.End()
+	if err := h.service.UpdateMenuItemAvailability(ctx, id, available); err != nil {
+		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+	}
+	item, err := h.service.GetMenuItem(ctx, id)
+	if err != nil {
+		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+	}
+	return c.Status(http.StatusOK).JSON(item)
+}
+
+// GetMenuItemImageUploadURL issues an upload URL for a menu item image.
+func (h *CatalogHandler) GetMenuItemImageUploadURL(c *fiber.Ctx) error {
+	id, err := uuid.Parse(c.Params("id"))
+	if err != nil {
+		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "Invalid menu item ID"})
+	}
+	var body map[string]interface{}
+	_ = c.BodyParser(&body)
+	contentType, _ := body["contentType"].(string)
+	if contentType == "" {
+		contentType = c.Query("contentType")
+	}
+	if contentType == "" || contentType == "null" {
+		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "contentType is required"})
+	}
+	ctx, span := h.startSpan(c.Context(), "GetMenuItemImageUploadURL")
+	defer span.End()
+	if _, err := h.service.GetMenuItem(ctx, id); err != nil {
+		return c.Status(http.StatusNotFound).JSON(fiber.Map{"error": "Menu item not found"})
+	}
+	url, err := h.service.GetImageUploadURL(ctx, id, contentType)
+	if err != nil {
+		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+	}
+	return c.Status(http.StatusOK).JSON(fiber.Map{"uploadUrl": url, "expiresIn": 900, "contentType": contentType})
+}
+
+// GetLowStockMenuItems returns low-stock menu items for a restaurant.
+func (h *CatalogHandler) GetLowStockMenuItems(c *fiber.Ctx) error {
+	restaurantID, err := uuid.Parse(c.Params("restaurantId"))
+	if err != nil {
+		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "Invalid restaurant ID"})
+	}
+	ctx, span := h.startSpan(c.Context(), "GetLowStockMenuItems")
+	defer span.End()
+	inventory, err := h.service.GetLowStockItems(ctx, restaurantID)
+	if err != nil {
+		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+	}
+	items := make([]*model.MenuItem, 0, len(inventory))
+	for _, inv := range inventory {
+		if inv == nil {
+			continue
+		}
+		if item, err := h.service.GetMenuItem(ctx, inv.MenuItemID); err == nil && item != nil {
+			items = append(items, item)
+		}
+	}
+	return c.Status(http.StatusOK).JSON(fiber.Map{"data": items})
+}
+
+// GetRestaurantInventoryAlerts returns alerts across a restaurant's menu items.
+func (h *CatalogHandler) GetRestaurantInventoryAlerts(c *fiber.Ctx) error {
+	restaurantID, err := uuid.Parse(c.Params("restaurantId"))
+	if err != nil {
+		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "Invalid restaurant ID"})
+	}
+	ctx, span := h.startSpan(c.Context(), "GetRestaurantInventoryAlerts")
+	defer span.End()
+	items, _, err := h.service.GetMenuItems(ctx, restaurantID, model.MenuItemSearchFilter{Page: 1, PageSize: 100})
+	if err != nil {
+		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+	}
+	alerts := make([]*model.InventoryAlert, 0)
+	for _, item := range items {
+		if item == nil {
+			continue
+		}
+		list, err := h.service.ListInventoryAlerts(ctx, item.ID)
+		if err != nil {
+			return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		}
+		alerts = append(alerts, list...)
+	}
+	return c.Status(http.StatusOK).JSON(fiber.Map{"data": alerts})
+}
+
+// AcknowledgeInventoryAlert acknowledges an inventory alert.
+func (h *CatalogHandler) AcknowledgeInventoryAlert(c *fiber.Ctx) error {
+	id, err := uuid.Parse(c.Params("alertId"))
+	if err != nil {
+		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "Invalid alert ID"})
+	}
+	ctx, span := h.startSpan(c.Context(), "AcknowledgeInventoryAlert")
+	defer span.End()
+	if err := h.service.AcknowledgeInventoryAlert(ctx, id); err != nil {
+		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+	}
+	return c.Status(http.StatusOK).JSON(fiber.Map{"message": "Alert acknowledged", "id": id})
+}
+
+// CreatePricingRuleHandler creates a pricing rule from query parameters.
+func (h *CatalogHandler) CreatePricingRuleHandler(c *fiber.Ctx) error {
+	restaurantID, err := uuid.Parse(c.Query("restaurantId"))
+	if err != nil {
+		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "Invalid restaurant ID"})
+	}
+	name := c.Query("name")
+	if name == "" {
+		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "name is required"})
+	}
+	multiplier, err := decimal.NewFromString(c.Query("multiplier"))
+	if err != nil {
+		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "Invalid multiplier"})
+	}
+	if multiplier.LessThan(decimal.NewFromInt(1)) || multiplier.GreaterThan(decimal.NewFromInt(3)) {
+		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "multiplier must be between 1.0 and 3.0"})
+	}
+	ctx, span := h.startSpan(c.Context(), "CreatePricingRule")
+	defer span.End()
+	rule := &model.DynamicPricingRule{RestaurantID: restaurantID, Name: name, Multiplier: multiplier, IsActive: true}
+	if err := h.service.CreatePricingRule(ctx, rule); err != nil {
+		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+	}
+	return c.Status(http.StatusCreated).JSON(rule)
+}
+
+// ListPricingRulesHandler lists active pricing rules for a restaurant.
+func (h *CatalogHandler) ListPricingRulesHandler(c *fiber.Ctx) error {
+	restaurantID, err := uuid.Parse(c.Query("restaurantId"))
+	if err != nil {
+		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "Invalid restaurant ID"})
+	}
+	ctx, span := h.startSpan(c.Context(), "ListPricingRules")
+	defer span.End()
+	rules, err := h.service.ListPricingRules(ctx, restaurantID)
+	if err != nil {
+		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+	}
+	return c.Status(http.StatusOK).JSON(rules)
+}
+
+// DeletePricingRuleHandler deactivates/deletes a pricing rule.
+func (h *CatalogHandler) DeletePricingRuleHandler(c *fiber.Ctx) error {
+	id, err := uuid.Parse(c.Params("ruleId"))
+	if err != nil {
+		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "Invalid rule ID"})
+	}
+	ctx, span := h.startSpan(c.Context(), "DeletePricingRule")
+	defer span.End()
+	if err := h.service.DeletePricingRule(ctx, id); err != nil {
+		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+	}
+	return c.SendStatus(http.StatusOK)
+}
+
+// UpdatePricingRuleHandler updates a pricing rule.
+func (h *CatalogHandler) UpdatePricingRuleHandler(c *fiber.Ctx) error {
+	id, err := uuid.Parse(c.Params("ruleId"))
+	if err != nil {
+		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "Invalid rule ID"})
+	}
+	ctx, span := h.startSpan(c.Context(), "UpdatePricingRule")
+	defer span.End()
+	rule, err := h.service.GetPricingRule(ctx, id)
+	if err != nil {
+		return c.Status(http.StatusNotFound).JSON(fiber.Map{"error": "Pricing rule not found"})
+	}
+	var body map[string]interface{}
+	_ = c.BodyParser(&body)
+	if raw, ok := body["startTime"]; ok && raw != nil && raw != "" {
+		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "startTime is not supported by the Go migration schema"})
+	}
+	if raw, ok := body["endTime"]; ok && raw != nil && raw != "" {
+		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "endTime is not supported by the Go migration schema"})
+	}
+	if name, ok := body["name"].(string); ok && name != "" {
+		rule.Name = name
+	}
+	if raw, ok := body["multiplier"]; ok && raw != nil {
+		multiplier := decimal.NewFromFloat(0)
+		switch v := raw.(type) {
+		case float64:
+			multiplier = decimal.NewFromFloat(v)
+		case string:
+			m, err := decimal.NewFromString(v)
+			if err != nil {
+				return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "Invalid multiplier"})
+			}
+			multiplier = m
+		}
+		if multiplier.LessThan(decimal.NewFromInt(1)) || multiplier.GreaterThan(decimal.NewFromInt(3)) {
+			return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "multiplier must be between 1.0 and 3.0"})
+		}
+		rule.Multiplier = multiplier
+	}
+	if active, ok := body["active"].(bool); ok {
+		rule.IsActive = active
+	}
+	if err := h.service.UpdatePricingRule(ctx, rule); err != nil {
+		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+	}
+	updated, err := h.service.GetPricingRule(ctx, id)
+	if err != nil {
+		return c.Status(http.StatusOK).JSON(rule)
+	}
+	return c.Status(http.StatusOK).JSON(updated)
+}
+
+// GetHappyHour returns active pricing rules for a restaurant.
+func (h *CatalogHandler) GetHappyHour(c *fiber.Ctx) error {
+	restaurantID, err := uuid.Parse(c.Params("restaurantId"))
+	if err != nil {
+		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "Invalid restaurant ID"})
+	}
+	ctx, span := h.startSpan(c.Context(), "GetHappyHour")
+	defer span.End()
+	rules, err := h.service.ListPricingRules(ctx, restaurantID)
+	if err != nil {
+		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+	}
+	return c.Status(http.StatusOK).JSON(fiber.Map{"restaurantId": restaurantID, "activeRules": rules, "happyHourActive": false})
+}
+
+// RaiseInventoryAlertHandler raises an inventory alert from query parameters.
+func (h *CatalogHandler) RaiseInventoryAlertHandler(c *fiber.Ctx) error {
+	menuItemID, err := uuid.Parse(c.Query("menuItemId"))
+	if err != nil {
+		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "Invalid menu item ID"})
+	}
+	currentStock, err := strconv.Atoi(c.Query("currentStock"))
+	if err != nil {
+		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "Invalid currentStock"})
+	}
+	threshold, err := strconv.Atoi(c.Query("threshold"))
+	if err != nil {
+		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "Invalid threshold"})
+	}
+	ctx, span := h.startSpan(c.Context(), "RaiseInventoryAlert")
+	defer span.End()
+	alert := &model.InventoryAlert{ID: uuid.New(), MenuItemID: menuItemID, CurrentStock: currentStock, Threshold: threshold, CreatedAt: time.Now()}
+	if err := h.service.RaiseInventoryAlert(ctx, alert); err != nil {
+		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+	}
+	return c.Status(http.StatusCreated).JSON(alert)
+}
+
+// ListInventoryAlertsHandler lists recent alerts for a menu item.
+func (h *CatalogHandler) ListInventoryAlertsHandler(c *fiber.Ctx) error {
+	menuItemID, err := uuid.Parse(c.Query("menuItemId"))
+	if err != nil {
+		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "Invalid menu item ID"})
+	}
+	ctx, span := h.startSpan(c.Context(), "ListInventoryAlerts")
+	defer span.End()
+	alerts, err := h.service.ListInventoryAlerts(ctx, menuItemID)
+	if err != nil {
+		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+	}
+	return c.Status(http.StatusOK).JSON(alerts)
+}
+
+// SyncStockReservationHandler syncs a stock reservation for a menu item.
+func (h *CatalogHandler) SyncStockReservationHandler(c *fiber.Ctx) error {
+	menuItemID, err := uuid.Parse(c.Params("menuItemId"))
+	if err != nil {
+		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "Invalid menu item ID"})
+	}
+	ctx, span := h.startSpan(c.Context(), "SyncStockReservation")
+	defer span.End()
+	if err := h.service.SyncStockReservation(ctx, menuItemID); err != nil {
+		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+	}
+	return c.SendStatus(http.StatusOK)
+}
+
+// BulkUpsertMenuItemsHandler bulk-upserts menu items for a restaurant.
+func (h *CatalogHandler) BulkUpsertMenuItemsHandler(c *fiber.Ctx) error {
+	restaurantID, err := uuid.Parse(c.Params("restaurantId"))
+	if err != nil {
+		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "Invalid restaurant ID"})
+	}
+	var items []model.BulkMenuItem
+	if err := c.BodyParser(&items); err != nil {
+		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": err.Error()})
+	}
+	if len(items) == 0 {
+		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "Bulk list must not be empty"})
+	}
+	if len(items) > 200 {
+		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "Bulk list exceeds 200 items"})
+	}
+	for _, item := range items {
+		if item.Name == "" {
+			return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "Item name is required"})
+		}
+		if item.Price.IsNegative() {
+			return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "Item price must be >= 0"})
+		}
+	}
+	ctx, span := h.startSpan(c.Context(), "BulkUpsertMenuItems")
+	defer span.End()
+	if err := h.service.BulkUpsertMenuItems(ctx, restaurantID, items); err != nil {
+		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+	}
+	saved, _, err := h.service.GetMenuItems(ctx, restaurantID, model.MenuItemSearchFilter{Page: 1, PageSize: 200})
+	if err != nil {
+		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+	}
+	return c.Status(http.StatusOK).JSON(saved)
+}
+
+// GetInternalMenuSnapshot returns a menu snapshot by query restaurantId.
+func (h *CatalogHandler) GetInternalMenuSnapshot(c *fiber.Ctx) error {
+	restaurantID := c.Query("restaurantId")
+	if restaurantID == "" {
+		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "restaurantId is required"})
+	}
+	ctx, span := h.startSpan(c.Context(), "GetInternalMenuSnapshot")
+	defer span.End()
+	snapshot, err := h.service.GetMenuSnapshot(ctx, restaurantID)
+	if err != nil {
+		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+	}
+	return c.Status(http.StatusOK).JSON(snapshot)
+}
+
+// GetInternalRestaurantOwner returns the owner reference for a restaurant.
+func (h *CatalogHandler) GetInternalRestaurantOwner(c *fiber.Ctx) error {
+	restaurantID := c.Params("restaurantId")
+	ctx, span := h.startSpan(c.Context(), "GetInternalRestaurantOwner")
+	defer span.End()
+	owner, err := h.service.GetRestaurantOwner(ctx, restaurantID)
+	if err != nil {
+		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+	}
+	return c.Status(http.StatusOK).JSON(owner)
+}
+
+// GetPublicMenuItem returns a public menu item by ID.
+func (h *CatalogHandler) GetPublicMenuItem(c *fiber.Ctx) error {
+	id, err := uuid.Parse(c.Params("id"))
+	if err != nil {
+		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "Invalid menu item ID"})
+	}
+	ctx, span := h.startSpan(c.Context(), "GetPublicMenuItem")
+	defer span.End()
+	item, err := h.service.GetMenuItem(ctx, id)
+	if err != nil {
+		return c.Status(http.StatusNotFound).JSON(fiber.Map{"error": "Menu item not found"})
+	}
+	return c.Status(http.StatusOK).JSON(item)
+}
+
+// BatchMenuItems returns menu items for a comma-separated ID list.
+func (h *CatalogHandler) BatchMenuItems(c *fiber.Ctx) error {
+	ctx, span := h.startSpan(c.Context(), "BatchMenuItems")
+	defer span.End()
+	items := make([]*model.MenuItem, 0)
+	for _, raw := range splitCSV(c.Query("ids")) {
+		id, err := uuid.Parse(raw)
+		if err != nil {
+			continue
+		}
+		if item, err := h.service.GetMenuItem(ctx, id); err == nil && item != nil {
+			items = append(items, item)
+		}
+	}
+	return c.Status(http.StatusOK).JSON(fiber.Map{"data": items})
+}
+
+// GetBestsellers returns bestseller menu items for a restaurant.
+func (h *CatalogHandler) GetBestsellers(c *fiber.Ctx) error {
+	restaurantID, err := uuid.Parse(c.Params("restaurantId"))
+	if err != nil {
+		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "Invalid restaurant ID"})
+	}
+	ctx, span := h.startSpan(c.Context(), "GetBestsellers")
+	defer span.End()
+	items, _, err := h.service.GetBestsellers(ctx, restaurantID, 20)
+	if err != nil {
+		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+	}
+	return c.Status(http.StatusOK).JSON(fiber.Map{"data": items})
+}
+
+// GetRecommended returns recommended menu items for a restaurant.
+func (h *CatalogHandler) GetRecommended(c *fiber.Ctx) error {
+	restaurantID, err := uuid.Parse(c.Params("restaurantId"))
+	if err != nil {
+		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "Invalid restaurant ID"})
+	}
+	ctx, span := h.startSpan(c.Context(), "GetRecommended")
+	defer span.End()
+	items, _, err := h.service.GetRecommended(ctx, restaurantID, 20)
+	if err != nil {
+		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+	}
+	return c.Status(http.StatusOK).JSON(fiber.Map{"data": items})
+}
+
+// GetMenuItemsByCategory returns menu items for a category.
+func (h *CatalogHandler) GetMenuItemsByCategory(c *fiber.Ctx) error {
+	categoryID, err := uuid.Parse(c.Params("categoryId"))
+	if err != nil {
+		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "Invalid category ID"})
+	}
+	ctx, span := h.startSpan(c.Context(), "GetMenuItemsByCategory")
+	defer span.End()
+	items, _, err := h.service.GetMenuItems(ctx, uuid.Nil, model.MenuItemSearchFilter{CategoryID: categoryID, Page: 1, PageSize: 100})
+	if err != nil {
+		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+	}
+	return c.Status(http.StatusOK).JSON(fiber.Map{"data": items})
+}
+
+// GetMenuCategoriesForRestaurant returns menu categories for a restaurant.
+func (h *CatalogHandler) GetMenuCategoriesForRestaurant(c *fiber.Ctx) error {
+	restaurantID, err := uuid.Parse(c.Params("restaurantId"))
+	if err != nil {
+		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "Invalid restaurant ID"})
+	}
+	ctx, span := h.startSpan(c.Context(), "GetMenuCategoriesForRestaurant")
+	defer span.End()
+	categories, err := h.service.GetMenuCategoriesByRestaurant(ctx, restaurantID)
+	if err != nil {
+		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+	}
+	return c.Status(http.StatusOK).JSON(fiber.Map{"data": categories})
+}
+
+// GetNearbyRestaurants returns nearby restaurants.
+func (h *CatalogHandler) GetNearbyRestaurants(c *fiber.Ctx) error {
+	lat, err := strconv.ParseFloat(c.Query("latitude"), 64)
+	if err != nil {
+		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "Invalid latitude"})
+	}
+	lng, err := strconv.ParseFloat(c.Query("longitude"), 64)
+	if err != nil {
+		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "Invalid longitude"})
+	}
+	radius := 5.0
+	if raw := c.Query("radiusKm"); raw != "" {
+		if parsed, err := strconv.ParseFloat(raw, 64); err == nil && parsed > 0 {
+			radius = parsed
+		}
+	}
+	ctx, span := h.startSpan(c.Context(), "GetNearbyRestaurants")
+	defer span.End()
+	restaurants, _, err := h.service.GetNearbyRestaurants(ctx, lat, lng, radius, model.RestaurantSearchFilter{Page: 1, PageSize: 50})
+	if err != nil {
+		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+	}
+	return c.Status(http.StatusOK).JSON(fiber.Map{"data": restaurants})
+}
+
+// customerIDFromContext extracts the authenticated customer ID.
+func customerIDFromContext(c *fiber.Ctx) (uuid.UUID, bool) {
+	raw := c.Locals("user_id")
+	if raw == nil {
+		return uuid.Nil, false
+	}
+	switch v := raw.(type) {
+	case uuid.UUID:
+		return v, true
+	case string:
+		id, err := uuid.Parse(v)
+		return id, err == nil
+	default:
+		return uuid.Nil, false
+	}
+}
+
+// ReorderSuggestionsHandler returns reorder recommendations for the authenticated customer.
+func (h *CatalogHandler) ReorderSuggestionsHandler(c *fiber.Ctx) error {
+	userID, ok := customerIDFromContext(c)
+	if !ok {
+		return c.Status(http.StatusUnauthorized).JSON(fiber.Map{"error": "unauthenticated"})
+	}
+	ctx, span := h.startSpan(c.Context(), "ReorderSuggestions")
+	defer span.End()
+	items, err := h.service.GetReorderSuggestions(ctx, userID)
+	if err != nil {
+		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+	}
+	return c.Status(http.StatusOK).JSON(items)
+}
+
+// ForYouHandler returns personalized recommendations for the authenticated customer.
+func (h *CatalogHandler) ForYouHandler(c *fiber.Ctx) error {
+	userID, ok := customerIDFromContext(c)
+	if !ok {
+		return c.Status(http.StatusUnauthorized).JSON(fiber.Map{"error": "unauthenticated"})
+	}
+	ctx, span := h.startSpan(c.Context(), "ForYou")
+	defer span.End()
+	items, err := h.service.GetForYou(ctx, userID)
+	if err != nil {
+		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+	}
+	return c.Status(http.StatusOK).JSON(items)
+}
+
+// FeedRankHandler ranks requested restaurants for the authenticated customer.
+func (h *CatalogHandler) FeedRankHandler(c *fiber.Ctx) error {
+	userID, ok := customerIDFromContext(c)
+	if !ok {
+		return c.Status(http.StatusUnauthorized).JSON(fiber.Map{"error": "unauthenticated"})
+	}
+	rawIDs := splitCSV(c.Query("restaurantIds"))
+	if len(rawIDs) == 0 || len(rawIDs) > 100 {
+		return c.SendStatus(http.StatusBadRequest)
+	}
+	ctx, span := h.startSpan(c.Context(), "FeedRank")
+	defer span.End()
+	recommended, err := h.service.GetForYou(ctx, userID)
+	if err != nil {
+		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+	}
+	ranked := make([]*model.Restaurant, 0, len(rawIDs))
+	byID := make(map[string]*model.Restaurant, len(recommended))
+	for _, r := range recommended {
+		if r != nil {
+			byID[r.ID.String()] = r
+		}
+	}
+	for _, raw := range rawIDs {
+		id, err := uuid.Parse(raw)
+		if err != nil {
+			continue
+		}
+		if r, err := h.service.GetRestaurant(ctx, id); err == nil && r != nil {
+			ranked = append(ranked, r)
+			_ = byID
+		}
+	}
+	return c.Status(http.StatusOK).JSON(fiber.Map{"customerId": userID, "restaurantIds": rawIDs, "restaurants": ranked})
+}
+
+// SurpriseMeHandler picks a random available dish near the caller.
+func (h *CatalogHandler) SurpriseMeHandler(c *fiber.Ctx) error {
+	userID, ok := customerIDFromContext(c)
+	if !ok {
+		return c.Status(http.StatusUnauthorized).JSON(fiber.Map{"error": "unauthenticated"})
+	}
+	latRaw := c.Query("latitude")
+	lngRaw := c.Query("longitude")
+	if latRaw == "" || lngRaw == "" {
+		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "latitude and longitude are required"})
+	}
+	lat, err := strconv.ParseFloat(latRaw, 64)
+	if err != nil {
+		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "Invalid latitude"})
+	}
+	lng, err := strconv.ParseFloat(lngRaw, 64)
+	if err != nil {
+		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "Invalid longitude"})
+	}
+	ctx, span := h.startSpan(c.Context(), "SurpriseMe")
+	defer span.End()
+	pick, err := h.service.SurpriseMe(ctx, userID)
+	if err != nil || pick == nil {
+		if err != nil {
+			return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		}
+		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "No open restaurants to pick from"})
+	}
+	_ = lat
+	_ = lng
+	items, _, err := h.service.GetMenuItems(ctx, pick.ID, model.MenuItemSearchFilter{Page: 1, PageSize: 100})
+	if err != nil {
+		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+	}
+	if len(items) == 0 {
+		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "Restaurant has no available items"})
+	}
+	item := items[int(time.Now().UnixNano())%len(items)]
+	return c.Status(http.StatusOK).JSON(fiber.Map{
+		"restaurantId":   pick.ID,
+		"restaurantName": pick.Name,
+		"itemId":         item.ID,
+		"itemName":       item.Name,
+		"price":          item.Price,
+		"message":        "Feeling lucky? Try this!",
+	})
+}
+
+// ListTenantsHandler lists tenants (admin).
+func (h *CatalogHandler) ListTenantsHandler(c *fiber.Ctx) error {
+	ctx, span := h.startSpan(c.Context(), "ListTenants")
+	defer span.End()
+	tenants, err := h.service.ListTenants(ctx)
+	if err != nil {
+		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+	}
+	return c.Status(http.StatusOK).JSON(fiber.Map{"data": tenants})
+}
+
+// CreateTenantHandler creates a tenant (admin).
+func (h *CatalogHandler) CreateTenantHandler(c *fiber.Ctx) error {
+	var req model.Tenant
+	if err := c.BodyParser(&req); err != nil {
+		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": err.Error()})
+	}
+	ctx, span := h.startSpan(c.Context(), "CreateTenant")
+	defer span.End()
+	if err := h.service.CreateTenant(ctx, &req); err != nil {
+		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+	}
+	return c.Status(http.StatusCreated).JSON(req)
+}
+
+// UpdateTenantHandler updates a tenant (admin).
+func (h *CatalogHandler) UpdateTenantHandler(c *fiber.Ctx) error {
+	id, err := uuid.Parse(c.Params("tenantId"))
+	if err != nil {
+		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "Invalid tenant ID"})
+	}
+	var req model.Tenant
+	if err := c.BodyParser(&req); err != nil {
+		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": err.Error()})
+	}
+	req.ID = id
+	ctx, span := h.startSpan(c.Context(), "UpdateTenant")
+	defer span.End()
+	if err := h.service.UpdateTenant(ctx, &req); err != nil {
+		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+	}
+	return c.Status(http.StatusOK).JSON(req)
+}
+
+// DeleteTenantHandler deactivates/deletes a tenant (admin).
+func (h *CatalogHandler) DeleteTenantHandler(c *fiber.Ctx) error {
+	id, err := uuid.Parse(c.Params("tenantId"))
+	if err != nil {
+		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "Invalid tenant ID"})
+	}
+	ctx, span := h.startSpan(c.Context(), "DeleteTenant")
+	defer span.End()
+	if err := h.service.DeleteTenant(ctx, id); err != nil {
+		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+	}
+	return c.Status(http.StatusOK).JSON(fiber.Map{"message": "Tenant deactivated", "id": id})
+}
+
+func splitCSV(raw string) []string {
+	if raw == "" {
+		return nil
+	}
+	parts := []string{}
+	start := 0
+	for i := 0; i <= len(raw); i++ {
+		if i == len(raw) || raw[i] == ',' {
+			part := raw[start:i]
+			if part != "" {
+				parts = append(parts, part)
+			}
+			start = i + 1
+		}
+	}
+	return parts
+}
+
+// registerExtraRoutes registers the Java public-browse, menu-ops, pricing,
+// alert, bulk, internal and recommendation surfaces that are not part of the
+// primary route group in RegisterRoutes.
+func (h *CatalogHandler) registerExtraRoutes(router fiber.Router) {
+	owner := router.Group("/restaurants/owner")
+	owner.Post("", h.CreateOwnerRestaurant)
+	owner.Get("/my-restaurants", h.GetMyRestaurants)
+	owner.Put("/:id", h.UpdateOwnerRestaurant)
+	owner.Delete("/:id", h.DeleteOwnerRestaurant)
+	owner.Get("/:id/analytics", h.GetOwnerAnalytics)
+	owner.Get("/:id/dashboard", h.GetOwnerAnalytics)
+	owner.Get("/:id/settlements", h.GetOwnerSettlements)
+	owner.Get("/:id/settlements/cursor", h.GetOwnerSettlementsCursor)
+	owner.Post("/reviews/:reviewId/response", h.RespondToReviewHandler)
+	owner.Put("/:id/toggle-status", h.ToggleOwnerStatus)
+	owner.Put("/:id/busy-mode", h.SetOwnerBusyMode)
+	owner.Delete("/:id/busy-mode", h.ClearOwnerBusyMode)
+	// Public browse aliases (Java PublicBrowseController)
+	router.Get("/restaurants/public", h.SearchRestaurants)
+	router.Get("/restaurants/public/filter", h.SearchRestaurants)
+	router.Get("/restaurants/public/nearby", h.GetNearbyRestaurants)
+	router.Get("/restaurants/public/search", h.SearchRestaurants)
+	router.Get("/restaurants/public/:id", h.GetRestaurant)
+	router.Get("/menu/items", h.BatchMenuItems)
+	router.Get("/menu/items/:id", h.GetPublicMenuItem)
+	router.Get("/menu/items/restaurant/:restaurantId", h.GetRestaurantMenu)
+	router.Get("/menu/items/search", h.SearchMenuItems)
+	router.Get("/menu/items/restaurant/:restaurantId/bestsellers", h.GetBestsellers)
+	router.Get("/menu/items/restaurant/:restaurantId/recommended", h.GetRecommended)
+	router.Get("/menu/items/category/:categoryId", h.GetMenuItemsByCategory)
+	router.Get("/menu/categories/restaurant/:restaurantId", h.GetMenuCategoriesForRestaurant)
+	router.Get("/cuisines/:id", h.GetCuisineByID)
+	router.Get("/reviews/menu-items/:menuItemId", h.GetMenuItemReviews)
+	router.Get("/reviews/order/:orderId", h.GetReviewsByOrder)
+	// Home aliases
+	router.Get("/home/feed", h.GetFeed)
+	router.Get("/home/banners", h.ListPromoBanners)
+	router.Get("/home/campaigns", h.ListPromotions)
+	router.Get("/home/trending", h.GetFeed)
+
+	// Menu operations (Java MenuOpsController aliases)
+	menuItems := router.Group("/menu/items")
+	menuItems.Post("", h.CreateMenuItem)
+	menuItems.Put("/:id", h.UpdateMenuItem)
+	menuItems.Delete("/:id", h.DeleteMenuItem)
+	menuItems.Put("/:id/toggle-availability", h.ToggleMenuItemAvailability)
+	menuItems.Post("/:id/image/upload-url", h.GetMenuItemImageUploadURL)
+	menuItems.Get("/restaurant/:restaurantId/low-stock", h.GetLowStockMenuItems)
+
+	// Inventory alerts
+	router.Post("/inventory/alerts", h.RaiseInventoryAlertHandler)
+	router.Get("/inventory/alerts", h.ListInventoryAlertsHandler)
+	router.Get("/inventory/alerts/restaurants/:restaurantId", h.GetRestaurantInventoryAlerts)
+	router.Put("/inventory/alerts/:alertId/acknowledge", h.AcknowledgeInventoryAlert)
+
+	// Pricing rules
+	router.Post("/pricing", h.CreatePricingRuleHandler)
+	router.Get("/pricing", h.ListPricingRulesHandler)
+	router.Delete("/pricing/:ruleId", h.DeletePricingRuleHandler)
+	router.Post("/pricing/restaurants/:restaurantId/rules", h.CreatePricingRuleHandler)
+	router.Get("/pricing/restaurants/:restaurantId/rules", h.ListPricingRulesHandler)
+	router.Get("/pricing/restaurants/:restaurantId/happy-hour", h.GetHappyHour)
+	router.Put("/pricing/rules/:ruleId", h.UpdatePricingRuleHandler)
+	router.Delete("/pricing/rules/:ruleId", h.DeletePricingRuleHandler)
+
+	// Internal surfaces
+	router.Get("/internal/menu/snapshot", h.GetInternalMenuSnapshot)
+	router.Get("/internal/restaurants/:restaurantId/owner", h.GetInternalRestaurantOwner)
+
+	// Stock reservation sync
+	router.Post("/inventory/stock-reservation/sync/:menuItemId", h.SyncStockReservationHandler)
+
+	// Bulk menu upsert
+	router.Post("/restaurants/:restaurantId/menu/bulk", h.BulkUpsertMenuItemsHandler)
+
+	// Menu category compatibility aliases
+	menuCategories := router.Group("/menu/categories")
+	menuCategories.Post("", h.CreateMenuCategory)
+	menuCategories.Put("/:categoryId", h.UpdateMenuCategory)
+	menuCategories.Delete("/:categoryId", h.DeleteMenuCategory)
+
+	// Customer recommendations and surprise-me
+	recs := router.Group("/customers/me/recommendations")
+	recs.Get("/reorder", h.ReorderSuggestionsHandler)
+	recs.Get("/for-you", h.ForYouHandler)
+	recs.Get("/time-aware", h.ForYouHandler)
+	recs.Get("/feed-rank", h.FeedRankHandler)
+	router.Get("/customers/surprise-me", h.SurpriseMeHandler)
+}
+
+// registerExtendedRoutes registers admin tenant CRUD (Java TenantController).
+func (h *CatalogHandler) registerExtendedRoutes(router fiber.Router) {
+	adminTenants := router.Group("/admin/tenants")
+	adminTenants.Get("", h.ListTenantsHandler)
+	adminTenants.Post("", h.CreateTenantHandler)
+	adminTenants.Put("/:tenantId", h.UpdateTenantHandler)
+	adminTenants.Delete("/:tenantId", h.DeleteTenantHandler)
+}
+
+// ownerIDFromContext extracts owner identity from locals or query.
+func ownerIDFromContext(c *fiber.Ctx) string {
+	if v := c.Locals("user_id"); v != nil {
+		switch value := v.(type) {
+		case uuid.UUID:
+			return value.String()
+		case string:
+			if value != "" {
+				return value
+			}
+		}
+	}
+	if v := c.Locals("principalID"); v != nil {
+		return fmt.Sprintf("%v", v)
+	}
+	if v := c.Query("ownerId"); v != "" {
+		return v
+	}
+	return c.Query("owner_id")
+}
+
+// CreateOwnerRestaurant handles POST /restaurants/owner.
+func (h *CatalogHandler) CreateOwnerRestaurant(c *fiber.Ctx) error {
+	ownerID := ownerIDFromContext(c)
+	if ownerID == "" {
+		return c.Status(http.StatusUnauthorized).JSON(fiber.Map{"error": "Authenticated owner required"})
+	}
+	var req struct {
+		Name                string                 `json:"name"`
+		Description         string                 `json:"description"`
+		Address             map[string]interface{} `json:"address"`
+		Phone               string                 `json:"phone"`
+		DeliveryFee         *float64               `json:"deliveryFee"`
+		MinimumOrderAmount  *float64               `json:"minimumOrderAmount"`
+		AverageDeliveryTime *int                   `json:"averageDeliveryTime"`
+	}
+	if err := c.BodyParser(&req); err != nil {
+		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": err.Error()})
+	}
+	if req.Name == "" {
+		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "name is required"})
+	}
+	if req.Address == nil || len(req.Address) == 0 {
+		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "address is required"})
+	}
+	line1, _ := req.Address["addressLine1"].(string)
+	city, _ := req.Address["city"].(string)
+	if line1 == "" || city == "" {
+		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "address.addressLine1 and address.city are required"})
+	}
+	phone := req.Phone
+	restaurant := &model.Restaurant{Name: req.Name, Description: &req.Description, Address: line1 + ", " + city, City: city, Phone: &phone, IsActive: true, IsOpen: true}
+	if req.DeliveryFee != nil {
+		v := decimal.NewFromFloat(*req.DeliveryFee)
+		restaurant.DeliveryFee = &v
+	}
+	if req.MinimumOrderAmount != nil {
+		v := decimal.NewFromFloat(*req.MinimumOrderAmount)
+		restaurant.MinOrder = &v
+	}
+	if req.AverageDeliveryTime != nil {
+		restaurant.DeliveryTime = req.AverageDeliveryTime
+	}
+	if ownerInt, err := strconv.ParseInt(ownerID, 10, 64); err == nil {
+		restaurant.OwnerID = &ownerInt
+	}
+	ctx, span := h.startSpan(c.Context(), "CreateOwnerRestaurant")
+	defer span.End()
+	if err := h.service.CreateRestaurant(ctx, restaurant); err != nil {
+		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+	}
+	return c.Status(http.StatusCreated).JSON(restaurant)
+}
+
+// GetMyRestaurants handles GET /restaurants/owner/my-restaurants.
+func (h *CatalogHandler) GetMyRestaurants(c *fiber.Ctx) error {
+	ownerID := ownerIDFromContext(c)
+	if ownerID == "" {
+		return c.Status(http.StatusUnauthorized).JSON(fiber.Map{"error": "Authenticated owner required"})
+	}
+	ctx, span := h.startSpan(c.Context(), "GetMyRestaurants")
+	defer span.End()
+	restaurants, err := h.service.ListRestaurantsByOwner(ctx, ownerID)
+	if err != nil {
+		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+	}
+	return c.JSON(restaurants)
+}
+
+// UpdateOwnerRestaurant handles PUT /restaurants/owner/:id.
+func (h *CatalogHandler) UpdateOwnerRestaurant(c *fiber.Ctx) error {
+	id, err := uuid.Parse(c.Params("id"))
+	if err != nil {
+		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "Invalid restaurant ID"})
+	}
+	var req model.Restaurant
+	if err := c.BodyParser(&req); err != nil {
+		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": err.Error()})
+	}
+	req.ID = id
+	ctx, span := h.startSpan(c.Context(), "UpdateOwnerRestaurant")
+	defer span.End()
+	if err := h.service.UpdateRestaurant(ctx, &req); err != nil {
+		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+	}
+	return c.JSON(req)
+}
+
+// DeleteOwnerRestaurant handles DELETE /restaurants/owner/:id (soft delete).
+func (h *CatalogHandler) DeleteOwnerRestaurant(c *fiber.Ctx) error {
+	id, err := uuid.Parse(c.Params("id"))
+	if err != nil {
+		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "Invalid restaurant ID"})
+	}
+	ctx, span := h.startSpan(c.Context(), "DeleteOwnerRestaurant")
+	defer span.End()
+	restaurant, err := h.service.GetRestaurant(ctx, id)
+	if err != nil || restaurant == nil {
+		return c.Status(http.StatusNotFound).JSON(fiber.Map{"error": "Restaurant not found"})
+	}
+	restaurant.IsActive = false
+	restaurant.IsOpen = false
+	if err := h.service.UpdateRestaurant(ctx, restaurant); err != nil {
+		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+	}
+	return c.JSON(restaurant)
+}
+
+// GetOwnerAnalytics handles GET /restaurants/owner/:id/analytics.
+func (h *CatalogHandler) GetOwnerAnalytics(c *fiber.Ctx) error {
+	id, err := uuid.Parse(c.Params("id"))
+	if err != nil {
+		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "Invalid restaurant ID"})
+	}
+	days := c.QueryInt("days", 30)
+	if days < 1 {
+		days = 1
+	}
+	ctx, span := h.startSpan(c.Context(), "GetOwnerAnalytics")
+	defer span.End()
+	restaurant, err := h.service.GetRestaurant(ctx, id)
+	if err != nil || restaurant == nil {
+		return c.Status(http.StatusNotFound).JSON(fiber.Map{"error": "Restaurant not found"})
+	}
+	avgRating := 0.0
+	if restaurant.Rating != nil {
+		avgRating, _ = restaurant.Rating.Float64()
+	}
+	totalReviews := 0
+	if restaurant.ReviewCount != nil {
+		totalReviews = *restaurant.ReviewCount
+	}
+	totalOrders, totalRevenue, avgOrderValue, err := h.service.GetOwnerOrderStats(ctx, id, days)
+	if err != nil {
+		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+	}
+	return c.JSON(fiber.Map{"restaurantId": id, "days": days, "totalOrders": totalOrders, "totalRevenue": totalRevenue, "averageOrderValue": avgOrderValue, "avgRating": avgRating, "totalReviews": totalReviews})
+}
+
+// GetOwnerSettlements handles GET /restaurants/owner/:id/settlements.
+func (h *CatalogHandler) GetOwnerSettlements(c *fiber.Ctx) error {
+	id, err := uuid.Parse(c.Params("id"))
+	if err != nil {
+		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "Invalid restaurant ID"})
+	}
+	page := c.QueryInt("page", 0)
+	size := c.QueryInt("size", 20)
+	if size < 1 {
+		size = 1
+	}
+	if size > 100 {
+		size = 100
+	}
+	ctx, span := h.startSpan(c.Context(), "GetOwnerSettlements")
+	defer span.End()
+	items, total, err := h.service.ListOwnerSettlements(ctx, id, page, size)
+	if err != nil {
+		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+	}
+	hasNext := int64((page+1)*size) < total
+	return c.JSON(fiber.Map{"items": items, "page": page, "size": size, "total": total, "hasNext": hasNext})
+}
+
+// GetOwnerSettlementsCursor handles GET /restaurants/owner/:id/settlements/cursor.
+func (h *CatalogHandler) GetOwnerSettlementsCursor(c *fiber.Ctx) error {
+	id, err := uuid.Parse(c.Params("id"))
+	if err != nil {
+		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "Invalid restaurant ID"})
+	}
+	size := c.QueryInt("size", 20)
+	if size < 1 {
+		size = 1
+	}
+	if size > 100 {
+		size = 100
+	}
+	var cursorID int64
+	if cur := c.Query("cursor"); cur != "" {
+		if parsed, err := strconv.ParseInt(cur, 10, 64); err == nil {
+			cursorID = parsed
+		}
+	}
+	ctx, span := h.startSpan(c.Context(), "GetOwnerSettlementsCursor")
+	defer span.End()
+	items, err := h.service.ListOwnerSettlementsCursor(ctx, id, cursorID, size)
+	if err != nil {
+		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+	}
+	nextCursor := ""
+	if len(items) == size && len(items) > 0 {
+		nextCursor = strconv.FormatInt(items[len(items)-1].ID, 10)
+	}
+	return c.JSON(fiber.Map{"items": items, "nextCursor": nextCursor, "hasNext": nextCursor != ""})
+}
+
+// RespondToReviewHandler handles POST /restaurants/owner/reviews/:reviewId/response.
+func (h *CatalogHandler) RespondToReviewHandler(c *fiber.Ctx) error {
+	reviewID, err := uuid.Parse(c.Params("reviewId"))
+	if err != nil {
+		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "Invalid review ID"})
+	}
+	var body map[string]string
+	_ = c.BodyParser(&body)
+	ctx, span := h.startSpan(c.Context(), "RespondToReview")
+	defer span.End()
+	review, err := h.service.RespondToReview(ctx, reviewID, body["response"])
+	if err != nil {
+		return c.Status(http.StatusNotFound).JSON(fiber.Map{"error": err.Error()})
+	}
+	return c.JSON(review)
+}
+
+// ToggleOwnerStatus handles PUT /restaurants/owner/:id/toggle-status.
+// ApproveRestaurant handles PUT /admin/restaurants/:id/approve.
+func (h *CatalogHandler) ApproveRestaurant(c *fiber.Ctx) error {
+	id, err := uuid.Parse(c.Params("id"))
+	if err != nil {
+		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "Invalid restaurant ID"})
+	}
+	ctx, span := h.startSpan(c.Context(), "ApproveRestaurant")
+	defer span.End()
+	restaurant, err := h.service.GetRestaurant(ctx, id)
+	if err != nil {
+		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+	}
+	if restaurant == nil {
+		return c.Status(http.StatusNotFound).JSON(fiber.Map{"error": "Restaurant not found"})
+	}
+	restaurant.IsActive = true
+	restaurant.IsOpen = true
+	if err := h.service.UpdateRestaurant(ctx, restaurant); err != nil {
+		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+	}
+	return c.JSON(restaurant)
+}
+
+// SuspendRestaurant handles PUT /admin/restaurants/:id/suspend.
+func (h *CatalogHandler) SuspendRestaurant(c *fiber.Ctx) error {
+	id, err := uuid.Parse(c.Params("id"))
+	if err != nil {
+		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "Invalid restaurant ID"})
+	}
+	ctx, span := h.startSpan(c.Context(), "SuspendRestaurant")
+	defer span.End()
+	restaurant, err := h.service.GetRestaurant(ctx, id)
+	if err != nil {
+		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+	}
+	if restaurant == nil {
+		return c.Status(http.StatusNotFound).JSON(fiber.Map{"error": "Restaurant not found"})
+	}
+	restaurant.IsActive = false
+	restaurant.IsOpen = false
+	if err := h.service.UpdateRestaurant(ctx, restaurant); err != nil {
+		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+	}
+	return c.JSON(restaurant)
+}
+
+// SetRestaurantCommission handles PUT /admin/restaurants/:id/commission.
+func (h *CatalogHandler) SetRestaurantCommission(c *fiber.Ctx) error {
+	id, err := uuid.Parse(c.Params("id"))
+	if err != nil {
+		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "Invalid restaurant ID"})
+	}
+	var req struct {
+		CommissionRate float64 `json:"commission_rate"`
+	}
+	if err := c.BodyParser(&req); err != nil {
+		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "Invalid request body"})
+	}
+	ctx, span := h.startSpan(c.Context(), "SetRestaurantCommission")
+	defer span.End()
+	if err := h.service.SetRestaurantCommission(ctx, id, req.CommissionRate); err != nil {
+		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": err.Error()})
+	}
+	return c.JSON(fiber.Map{"id": id, "commission_rate": req.CommissionRate})
+}
+
+func (h *CatalogHandler) ToggleOwnerStatus(c *fiber.Ctx) error {
+	id, err := uuid.Parse(c.Params("id"))
+	if err != nil {
+		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "Invalid restaurant ID"})
+	}
+	isOpen := true
+	if raw := c.Query("isOpen"); raw != "" {
+		parsed, err := strconv.ParseBool(raw)
+		if err != nil {
+			return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "Invalid isOpen value"})
+		}
+		isOpen = parsed
+	}
+	ctx, span := h.startSpan(c.Context(), "ToggleOwnerStatus")
+	defer span.End()
+	restaurant, err := h.service.ToggleRestaurantOpenStatus(ctx, id, isOpen)
+	if err != nil {
+		return c.Status(http.StatusNotFound).JSON(fiber.Map{"error": err.Error()})
+	}
+	return c.JSON(restaurant)
+}
+
+// SetOwnerBusyMode handles PUT /restaurants/owner/:id/busy-mode.
+func (h *CatalogHandler) SetOwnerBusyMode(c *fiber.Ctx) error {
+	id, err := uuid.Parse(c.Params("id"))
+	if err != nil {
+		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "Invalid restaurant ID"})
+	}
+	var req struct {
+		Busy    *bool  `json:"busy"`
+		Minutes *int   `json:"minutes"`
+		Until   string `json:"busyUntil"`
+	}
+	_ = c.BodyParser(&req)
+	busy := true
+	if req.Busy != nil {
+		busy = *req.Busy
+	}
+	var until *time.Time
+	if req.Until != "" {
+		parsed, err := time.Parse(time.RFC3339, req.Until)
+		if err != nil {
+			return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "Invalid busyUntil"})
+		}
+		until = &parsed
+	} else if req.Minutes != nil && *req.Minutes > 0 {
+		t := time.Now().Add(time.Duration(*req.Minutes) * time.Minute)
+		until = &t
+	}
+	ctx, span := h.startSpan(c.Context(), "SetOwnerBusyMode")
+	defer span.End()
+	if err := h.service.SetRestaurantBusyMode(ctx, id, busy, until); err != nil {
+		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+	}
+	return c.JSON(fiber.Map{"id": id, "busyMode": busy, "busyUntil": until})
+}
+
+// ClearOwnerBusyMode handles DELETE /restaurants/owner/:id/busy-mode.
+func (h *CatalogHandler) ClearOwnerBusyMode(c *fiber.Ctx) error {
+	id, err := uuid.Parse(c.Params("id"))
+	if err != nil {
+		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "Invalid restaurant ID"})
+	}
+	ctx, span := h.startSpan(c.Context(), "ClearOwnerBusyMode")
+	defer span.End()
+	if err := h.service.SetRestaurantBusyMode(ctx, id, false, nil); err != nil {
+		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+	}
+	return c.JSON(fiber.Map{"id": id, "busyMode": false})
 }

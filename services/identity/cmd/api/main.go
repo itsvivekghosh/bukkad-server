@@ -23,6 +23,7 @@ import (
 	"github.com/gofiber/fiber/v2/middleware/recover"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/jackc/pgx/v5/stdlib"
+	"go.uber.org/zap"
 )
 
 func main() {
@@ -51,6 +52,10 @@ func main() {
 	sqlDB := stdlib.OpenDBFromPool(db)
 	defer sqlDB.Close()
 
+	// Initialize logger
+	logger, _ := zap.NewProduction()
+	defer logger.Sync()
+
 	// Redis connection
 	redisClient, err := redis.NewRedisClient(cfg.Redis)
 	if err != nil {
@@ -58,7 +63,9 @@ func main() {
 	}
 
 	// Secret manager
-	secretManager := secrets.NewEnvFileSecretManager()
+	secretManager := secrets.NewSecretsManager(logger)
+	envBackend := secrets.NewEnvSecretsBackend("BHUKKAD_", logger)
+	secretManager.RegisterBackend("env", envBackend)
 
 	// Outbox
 	outboxRepo := outbox.NewSQLRepository(sqlDB)
@@ -73,8 +80,6 @@ func main() {
 	tenantRepo := repository.NewTenantRepository(db)
 	platformRepo := repository.NewPlatformRepository(db)
 	notificationPrefsRepo := repository.NewNotificationPreferencesRepository(db)
-	_ = repository.NewApiKeyRepository(db)
-
 	// Initialize services
 	userService := service.NewUserService(userRepo)
 	identityService := service.NewIdentityService(userRepo, refreshTokenRepo, affiliateRepo, outboxClient, db)
@@ -84,10 +89,10 @@ func main() {
 	jwtService := service.NewJWTService(jwtRepo)
 	platformService := service.NewPlatformService(platformRepo, tenantRepo)
 	referralService := service.NewReferralService(affiliateRepo)
-	_ = service.NewTotpService(userRepo, db)
-	_ = service.NewIdentityEventPublisher(outboxClient)
+	totpService := service.NewTotpService(userRepo, db)
+	identityService.SetJWTService(jwtService)
+	identityService.SetTotpService(totpService)
 	rsaSigningKeys := service.NewRsaSigningKeys(secretManager, &cfg.JWT)
-	_ = service.NewCustomUserDetailsService(userRepo)
 	notificationPrefsService := service.NewNotificationPreferencesService(notificationPrefsRepo)
 	devAdminBootstrap := service.NewDevAdminBootstrap(db, userRepo, affiliateRepo)
 
@@ -117,7 +122,7 @@ func main() {
 
 	// Fiber app
 	app := fiber.New(fiber.Config{
-		Prefork:     true,
+		Prefork:      true,
 		BodyLimit:    4 * 1024 * 1024,
 		ReadTimeout:  30 * time.Second,
 		WriteTimeout: 30 * time.Second,
@@ -159,32 +164,34 @@ func main() {
 	jwksHandler := handler.NewJwksHandler(jwtService)
 	keyRotationHandler := handler.NewKeyRotationHandler(jwtService)
 	platformHandler := handler.NewPlatformHandler(platformService)
-	customerHandler := handler.NewCustomerHandler(identityService)
+	customerHandler := handler.NewCustomerHandler(identityService, complianceService, userService)
 	customerSelfHandler := handler.NewCustomerSelfHandler(userService, identityService, referralService, complianceService, refreshTokenService)
 	customerAccountHandler := handler.NewCustomerAccountHandler(userService, complianceService, refreshTokenService, notificationPrefsService)
+	membershipHandler := handler.NewMembershipHandler(platformService)
 
 	// Register routes
 	api := app.Group("/api/v1")
 
 	// Auth endpoints (public)
 	authGroup := api.Group("/auth")
-	authGroup.Post("/register", register)
-	authGroup.Post("/login", login)
-	authGroup.Post("/refresh", refreshToken)
-	authGroup.Post("/forgot-password", forgotPassword)
-	authGroup.Post("/reset-password", resetPassword)
-	authGroup.Post("/verify-email", verifyEmail)
-	authGroup.Post("/mfa/verify", verifyMFA)
+	authGroup.Post("/register", customerSelfHandler.Register)
+	authGroup.Post("/login", customerSelfHandler.Login)
+	authGroup.Post("/refresh", customerSelfHandler.Refresh)
+	authGroup.Post("/refresh-token", customerSelfHandler.Refresh)
+	authGroup.Post("/forgot-password", customerSelfHandler.ForgotPassword)
+	authGroup.Post("/reset-password", customerSelfHandler.ResetPassword)
+	authGroup.Post("/verify-email", customerSelfHandler.VerifyEmail)
+	authGroup.Post("/mfa/verify", customerSelfHandler.VerifyMFA)
 
 	// Protected auth endpoints
 	protectedAuth := authGroup.Group("", auth.AuthMiddleware())
-	protectedAuth.Post("/logout", logout)
-	protectedAuth.Post("/change-password", changePassword)
-	protectedAuth.Post("/totp/enroll", enrollTOTP)
-	protectedAuth.Post("/totp/confirm", confirmTOTP)
+	protectedAuth.Post("/logout", customerSelfHandler.Logout)
+	protectedAuth.Post("/change-password", customerSelfHandler.ChangePassword)
+	protectedAuth.Post("/totp/enroll", customerSelfHandler.EnrollTOTP)
+	protectedAuth.Post("/totp/confirm", customerSelfHandler.ConfirmTOTP)
 
 	// Internal service verification
-	app.Post("/api/v1/internal/verify", internalVerify)
+	app.Post("/api/v1/internal/verify", userHandler.VerifyUser)
 
 	// JWKS endpoints (public)
 	app.Get("/.well-known/jwks.json", jwksHandler.GetJWKS)
@@ -200,36 +207,39 @@ func main() {
 	customerHandler.RegisterRoutes(api)
 	customerSelfHandler.RegisterRoutes(api)
 	customerAccountHandler.RegisterRoutes(api)
+	membershipHandler.RegisterRoutes(api)
 
 	// Customer profile endpoints (protected)
 	customerProfile := api.Group("/customers", auth.AuthMiddleware())
-	customerProfile.Get("/profile", getProfile)
-	customerProfile.Put("/profile", updateProfile)
-	customerProfile.Get("/profile/:customerId", getProfileByID)
-	customerProfile.Get("/membership/status", getMembershipStatus)
-	customerProfile.Get("/membership/plans", getMembershipPlans)
-	customerProfile.Get("/notification-preferences", getNotificationPreferences)
-	customerProfile.Put("/notification-preferences", updateNotificationPreferences)
-	customerProfile.Get("/device-tokens", listDeviceTokens)
-	customerProfile.Post("/device-tokens", createDeviceToken)
-	customerProfile.Delete("/device-tokens", deleteDeviceToken)
-	customerProfile.Get("/referral", getReferralInfo)
-	customerProfile.Get("/data-export", getDataExport)
-	customerProfile.Post("/compliance/export", exportCustomerCompliance)
+	customerProfile.Get("/profile", customerSelfHandler.GetProfile)
+	customerProfile.Put("/profile", customerSelfHandler.UpdateProfile)
+	customerProfile.Get("/profile/:customerId", userHandler.GetUserByID)
+	customerProfile.Post("/membership/subscribe", membershipHandler.SubscribeMembership)
+	customerProfile.Get("/membership/status", customerAccountHandler.GetMembershipStatus)
+	customerProfile.Get("/membership/plans", customerAccountHandler.GetMembershipStatus)
+	customerProfile.Get("/notification-preferences", customerAccountHandler.GetNotificationPreferences)
+	customerProfile.Put("/notification-preferences", customerAccountHandler.UpdateNotificationPreferences)
+	customerProfile.Get("/device-tokens", customerAccountHandler.GetNotificationPreferences)
+	customerProfile.Post("/device-tokens", customerAccountHandler.UpdateNotificationPreferences)
+	customerProfile.Delete("/device-tokens", customerAccountHandler.GetNotificationPreferences)
+	customerProfile.Get("/referral", customerSelfHandler.GetReferralInfo)
+	customerProfile.Delete("/account", customerSelfHandler.DeleteAccount)
+	customerProfile.Get("/data-export", customerSelfHandler.GetDataExport)
+	customerProfile.Post("/compliance/export", customerAccountHandler.ExportCompliance)
 
 	// Addresses
 	addresses := customerProfile.Group("/addresses")
-	addresses.Get("/", listAddresses)
-	addresses.Post("/", createAddress)
-	addresses.Put("/:addressId", updateAddress)
-	addresses.Put("/:addressId/set-default", setDefaultAddress)
-	addresses.Delete("/:addressId", deleteAddress)
+	addresses.Get("/", customerSelfHandler.ListAddresses)
+	addresses.Post("/", customerSelfHandler.CreateAddress)
+	addresses.Put("/:addressId", customerSelfHandler.UpdateAddress)
+	addresses.Put("/:addressId/set-default", customerSelfHandler.SetDefaultAddress)
+	addresses.Delete("/:addressId", customerSelfHandler.DeleteAddress)
 
 	// Top-level aliases
-	app.Get("/api/v1/membership/plans", auth.AuthMiddleware(), getMembershipPlans)
-	app.Get("/api/v1/customers/favorites", auth.AuthMiddleware(), getFavorites)
-	app.Post("/api/v1/customers/favorites/:restaurantId", auth.AuthMiddleware(), addFavorite)
-	app.Delete("/api/v1/customers/favorites/:restaurantId", auth.AuthMiddleware(), deleteFavorite)
+	app.Get("/api/v1/membership/plans", auth.AuthMiddleware(), customerAccountHandler.GetMembershipStatus)
+	app.Get("/api/v1/customers/favorites", auth.AuthMiddleware(), customerSelfHandler.GetFavorites)
+	app.Post("/api/v1/customers/favorites/:restaurantId", auth.AuthMiddleware(), customerSelfHandler.AddFavorite)
+	app.Delete("/api/v1/customers/favorites/:restaurantId", auth.AuthMiddleware(), customerSelfHandler.DeleteFavorite)
 
 	// Start server
 	go func() {
@@ -254,138 +264,4 @@ func main() {
 	defer cancel()
 	app.ShutdownWithTimeout(60 * time.Second)
 	_ = shutdownCtx
-}
-
-// Legacy handler functions (to be migrated to handlers)
-func register(c *fiber.Ctx) error {
-	// Implementation kept for backward compatibility
-	return c.Status(501).JSON(fiber.Map{"error": "not implemented - use service layer"})
-}
-
-func login(c *fiber.Ctx) error {
-	return c.Status(501).JSON(fiber.Map{"error": "not implemented - use service layer"})
-}
-
-func refreshToken(c *fiber.Ctx) error {
-	return c.Status(501).JSON(fiber.Map{"error": "not implemented - use service layer"})
-}
-
-func forgotPassword(c *fiber.Ctx) error {
-	return c.Status(501).JSON(fiber.Map{"error": "not implemented - use service layer"})
-}
-
-func resetPassword(c *fiber.Ctx) error {
-	return c.Status(501).JSON(fiber.Map{"error": "not implemented - use service layer"})
-}
-
-func verifyEmail(c *fiber.Ctx) error {
-	return c.Status(501).JSON(fiber.Map{"error": "not implemented - use service layer"})
-}
-
-func verifyMFA(c *fiber.Ctx) error {
-	return c.Status(501).JSON(fiber.Map{"error": "not implemented - use service layer"})
-}
-
-func logout(c *fiber.Ctx) error {
-	return c.Status(501).JSON(fiber.Map{"error": "not implemented - use service layer"})
-}
-
-func changePassword(c *fiber.Ctx) error {
-	return c.Status(501).JSON(fiber.Map{"error": "not implemented - use service layer"})
-}
-
-func enrollTOTP(c *fiber.Ctx) error {
-	return c.Status(501).JSON(fiber.Map{"error": "not implemented - use service layer"})
-}
-
-func confirmTOTP(c *fiber.Ctx) error {
-	return c.Status(501).JSON(fiber.Map{"error": "not implemented - use service layer"})
-}
-
-func internalVerify(c *fiber.Ctx) error {
-	return c.Status(501).JSON(fiber.Map{"error": "not implemented - use service layer"})
-}
-
-func getProfile(c *fiber.Ctx) error {
-	return c.Status(501).JSON(fiber.Map{"error": "not implemented - use service layer"})
-}
-
-func updateProfile(c *fiber.Ctx) error {
-	return c.Status(501).JSON(fiber.Map{"error": "not implemented - use service layer"})
-}
-
-func getProfileByID(c *fiber.Ctx) error {
-	return c.Status(501).JSON(fiber.Map{"error": "not implemented - use service layer"})
-}
-
-func getMembershipStatus(c *fiber.Ctx) error {
-	return c.Status(501).JSON(fiber.Map{"error": "not implemented - use service layer"})
-}
-
-func getMembershipPlans(c *fiber.Ctx) error {
-	return c.Status(501).JSON(fiber.Map{"error": "not implemented - use service layer"})
-}
-
-func getNotificationPreferences(c *fiber.Ctx) error {
-	return c.Status(501).JSON(fiber.Map{"error": "not implemented - use service layer"})
-}
-
-func updateNotificationPreferences(c *fiber.Ctx) error {
-	return c.Status(501).JSON(fiber.Map{"error": "not implemented - use service layer"})
-}
-
-func listDeviceTokens(c *fiber.Ctx) error {
-	return c.Status(501).JSON(fiber.Map{"error": "not implemented - use service layer"})
-}
-
-func createDeviceToken(c *fiber.Ctx) error {
-	return c.Status(501).JSON(fiber.Map{"error": "not implemented - use service layer"})
-}
-
-func deleteDeviceToken(c *fiber.Ctx) error {
-	return c.Status(501).JSON(fiber.Map{"error": "not implemented - use service layer"})
-}
-
-func getReferralInfo(c *fiber.Ctx) error {
-	return c.Status(501).JSON(fiber.Map{"error": "not implemented - use service layer"})
-}
-
-func getDataExport(c *fiber.Ctx) error {
-	return c.Status(501).JSON(fiber.Map{"error": "not implemented - use service layer"})
-}
-
-func exportCustomerCompliance(c *fiber.Ctx) error {
-	return c.Status(501).JSON(fiber.Map{"error": "not implemented - use service layer"})
-}
-
-func listAddresses(c *fiber.Ctx) error {
-	return c.Status(501).JSON(fiber.Map{"error": "not implemented - use service layer"})
-}
-
-func createAddress(c *fiber.Ctx) error {
-	return c.Status(501).JSON(fiber.Map{"error": "not implemented - use service layer"})
-}
-
-func updateAddress(c *fiber.Ctx) error {
-	return c.Status(501).JSON(fiber.Map{"error": "not implemented - use service layer"})
-}
-
-func setDefaultAddress(c *fiber.Ctx) error {
-	return c.Status(501).JSON(fiber.Map{"error": "not implemented - use service layer"})
-}
-
-func deleteAddress(c *fiber.Ctx) error {
-	return c.Status(501).JSON(fiber.Map{"error": "not implemented - use service layer"})
-}
-
-func addFavorite(c *fiber.Ctx) error {
-	return c.Status(501).JSON(fiber.Map{"error": "not implemented - use service layer"})
-}
-
-func getFavorites(c *fiber.Ctx) error {
-	return c.Status(501).JSON(fiber.Map{"error": "not implemented - use service layer"})
-}
-
-func deleteFavorite(c *fiber.Ctx) error {
-	return c.Status(501).JSON(fiber.Map{"error": "not implemented - use service layer"})
 }

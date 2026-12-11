@@ -279,7 +279,7 @@ type metadataCarrier struct {
 }
 
 func (m metadataCarrier) Get(key string) string {
-	values := m.Get(key)
+	values := m.MD.Get(key)
 	if len(values) > 0 {
 		return string(values[0])
 	}
@@ -287,7 +287,7 @@ func (m metadataCarrier) Get(key string) string {
 }
 
 func (m metadataCarrier) Set(key, value string) {
-	m.Set(key, value)
+	m.MD.Set(key, value)
 }
 
 func (m metadataCarrier) Keys() []string {
