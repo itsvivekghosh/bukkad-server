@@ -13,9 +13,9 @@ import (
 	"github.com/bhukkad/catalog/internal/model"
 	"github.com/bhukkad/catalog/internal/repository"
 	"github.com/bhukkad/platform/kafka"
-	"go.uber.org/zap"
 	"github.com/google/uuid"
 	"github.com/shopspring/decimal"
+	"go.uber.org/zap"
 )
 
 func boolPtr(b bool) *bool {
@@ -37,16 +37,18 @@ type CatalogService struct {
 	logger          *zap.Logger
 
 	// Extended repositories (optional; set via NewCatalogServiceExtended).
-	menuCategoryRepo       repository.MenuCategoryRepository
-	promotionRepo          repository.PromotionRepository
-	experimentRepo         repository.ExperimentRepository
-	reservationRepo        repository.ReservationRepository
-	menuVersionRepo        repository.MenuVersionRepository
+	menuCategoryRepo        repository.MenuCategoryRepository
+	promotionRepo           repository.PromotionRepository
+	experimentRepo          repository.ExperimentRepository
+	reservationRepo         repository.ReservationRepository
+	menuVersionRepo         repository.MenuVersionRepository
 	customizationChoiceRepo repository.CustomizationChoiceRepository
 	customizationOptionRepo repository.CustomizationOptionRepository
-	tenantRepo             repository.TenantRepository
-	stockReservationRepo   repository.StockReservationRepository
-	extendedRepo           *repository.ExtendedRepository
+	tenantRepo              repository.TenantRepository
+	stockReservationRepo    repository.StockReservationRepository
+	extendedRepo            *repository.ExtendedRepository
+	imagePresigner          ImagePresigner
+	imageBucket             string
 
 	autocomplete *autocompleteIndex
 }
@@ -102,15 +104,15 @@ func NewCatalogService(
 // CatalogServiceDeps bundles the extended repositories used by the ported
 // business logic. Keeping them in a struct avoids a long positional signature.
 type CatalogServiceDeps struct {
-	MenuCategoryRepo       repository.MenuCategoryRepository
-	PromotionRepo          repository.PromotionRepository
-	ExperimentRepo         repository.ExperimentRepository
-	ReservationRepo        repository.ReservationRepository
-	MenuVersionRepo        repository.MenuVersionRepository
+	MenuCategoryRepo        repository.MenuCategoryRepository
+	PromotionRepo           repository.PromotionRepository
+	ExperimentRepo          repository.ExperimentRepository
+	ReservationRepo         repository.ReservationRepository
+	MenuVersionRepo         repository.MenuVersionRepository
 	CustomizationChoiceRepo repository.CustomizationChoiceRepository
 	CustomizationOptionRepo repository.CustomizationOptionRepository
-	TenantRepo             repository.TenantRepository
-	StockReservationRepo   repository.StockReservationRepository
+	TenantRepo              repository.TenantRepository
+	StockReservationRepo    repository.StockReservationRepository
 }
 
 // NewCatalogServiceExtended constructs a CatalogService with the extended
@@ -171,9 +173,32 @@ func (s *CatalogService) GetRestaurant(ctx context.Context, id uuid.UUID) (*mode
 	return s.restaurantRepo.GetRestaurantByID(ctx, id)
 }
 
+// GetOwnerOrderStats aggregates commerce orders for owner analytics.
+func (s *CatalogService) GetOwnerOrderStats(ctx context.Context, id uuid.UUID, days int) (int64, float64, float64, error) {
+	return s.restaurantRepo.GetOwnerOrderStats(ctx, id, days)
+}
+
+// ListOwnerSettlements returns paginated owner settlements.
+func (s *CatalogService) ListOwnerSettlements(ctx context.Context, id uuid.UUID, page, size int) ([]*model.OwnerSettlement, int64, error) {
+	return s.restaurantRepo.ListOwnerSettlements(ctx, id, page, size)
+}
+
+// ListOwnerSettlementsCursor returns owner settlements after a cursor ID.
+func (s *CatalogService) ListOwnerSettlementsCursor(ctx context.Context, id uuid.UUID, cursorID int64, size int) ([]*model.OwnerSettlement, error) {
+	return s.restaurantRepo.ListOwnerSettlementsCursor(ctx, id, cursorID, size)
+}
+
 func (s *CatalogService) UpdateRestaurant(ctx context.Context, restaurant *model.Restaurant) error {
 	restaurant.UpdatedAt = time.Now()
 	return s.restaurantRepo.UpdateRestaurant(ctx, restaurant)
+}
+
+// SetRestaurantCommission validates and persists a commission rate (0-100%).
+func (s *CatalogService) SetRestaurantCommission(ctx context.Context, id uuid.UUID, rate float64) error {
+	if rate < 0 || rate > 100 {
+		return fmt.Errorf("commission rate must be between 0 and 100")
+	}
+	return s.restaurantRepo.UpdateRestaurantCommission(ctx, id, rate)
 }
 
 func (s *CatalogService) DeleteRestaurant(ctx context.Context, id uuid.UUID) error {
@@ -388,6 +413,10 @@ func (s *CatalogService) GetAllCuisines(ctx context.Context) ([]*model.Cuisine, 
 	return s.cuisineRepo.GetAllCuisines(ctx)
 }
 
+func (s *CatalogService) GetCuisineByID(ctx context.Context, id uuid.UUID) (*model.Cuisine, error) {
+	return s.cuisineRepo.GetCuisineByID(ctx, id)
+}
+
 func (s *CatalogService) CreateCuisine(ctx context.Context, name string) (*model.Cuisine, error) {
 	// Check if cuisine already exists
 	existing, err := s.cuisineRepo.GetCuisineByName(ctx, name)
@@ -441,10 +470,10 @@ func (s *CatalogService) CreateMenuItem(ctx context.Context, item *model.MenuIte
 	s.inventoryRepo.CreateInventory(ctx, inventory)
 
 	s.publishEvent(ctx, "menu_item.created", item.ID.String(), map[string]interface{}{
-		"name":           item.Name,
-		"restaurant_id":  item.RestaurantID.String(),
-		"category_id":    item.CategoryID.String(),
-		"price":          item.Price,
+		"name":          item.Name,
+		"restaurant_id": item.RestaurantID.String(),
+		"category_id":   item.CategoryID.String(),
+		"price":         item.Price,
 	})
 
 	return nil
@@ -618,11 +647,27 @@ func (s *CatalogService) DeleteImage(ctx context.Context, id uuid.UUID) error {
 	return s.imageRepo.DeleteImage(ctx, id)
 }
 
+// ImagePresigner issues presigned PUT URLs for menu-item images.
+type ImagePresigner interface {
+	PresignedPutObject(ctx context.Context, bucket, key, contentType string, expiry time.Duration) (string, error)
+}
+
+// SetImagePresigner wires S3 presigning for menu-item image uploads.
+func (s *CatalogService) SetImagePresigner(presigner ImagePresigner, bucket string) {
+	s.imagePresigner = presigner
+	s.imageBucket = bucket
+}
+
 // GetImageUploadURL generates a presigned URL for image upload
-func (s *CatalogService) GetImageUploadURL(ctx context.Context, id uuid.UUID) (string, error) {
-	// Generate a presigned upload URL for the menu item image
-	// This is a placeholder - in production, this would generate a presigned S3 URL
-	return fmt.Sprintf("https://s3.example.com/upload/menu-items/%s?token=presigned", id.String()), nil
+func (s *CatalogService) GetImageUploadURL(ctx context.Context, id uuid.UUID, contentType string) (string, error) {
+	if s.imagePresigner == nil || s.imageBucket == "" {
+		return "", fmt.Errorf("image upload storage not configured")
+	}
+	if strings.TrimSpace(contentType) == "" {
+		return "", fmt.Errorf("contentType is required")
+	}
+	key := fmt.Sprintf("menu-items/%s/%s.jpg", id.String(), uuid.NewString())
+	return s.imagePresigner.PresignedPutObject(ctx, s.imageBucket, key, contentType, 15*time.Minute)
 }
 
 // Event publishing
@@ -633,13 +678,13 @@ func (s *CatalogService) publishEvent(ctx context.Context, eventType, entityID s
 		"timestamp":  time.Now().UTC(),
 		"metadata":   metadata,
 	}
-	
+
 	eventBytes, err := json.Marshal(event)
 	if err != nil {
 		s.logger.Error("failed to marshal event", zap.Error(err))
 		return
 	}
-	
+
 	if err := s.kafkaProducer.Publish(ctx, []byte(entityID), eventBytes); err != nil {
 		s.logger.Error("failed to publish event", zap.Error(err))
 	}
@@ -1407,6 +1452,20 @@ func (s *CatalogService) ListApprovedReviewsByRestaurant(ctx context.Context, re
 	return s.ListReviewsByRestaurant(ctx, filter)
 }
 
+func (s *CatalogService) ListReviewsByMenuItem(ctx context.Context, menuItemID uuid.UUID, page, pageSize int) ([]*model.Review, int64, error) {
+	if s.reviewRepo == nil {
+		return nil, 0, fmt.Errorf("review repository not configured")
+	}
+	return s.reviewRepo.ListReviewsByMenuItem(ctx, menuItemID, page, pageSize)
+}
+
+func (s *CatalogService) ListReviewsByOrder(ctx context.Context, orderID uuid.UUID, page, pageSize int) ([]*model.Review, int64, error) {
+	if s.reviewRepo == nil {
+		return nil, 0, fmt.Errorf("review repository not configured")
+	}
+	return s.reviewRepo.ListReviewsByOrder(ctx, orderID, page, pageSize)
+}
+
 func (s *CatalogService) ListReviewsByCustomer(ctx context.Context, customerID uuid.UUID, page, pageSize int) ([]*model.Review, int64, error) {
 	if s.reviewRepo == nil {
 		return nil, 0, fmt.Errorf("review repository not configured")
@@ -1507,6 +1566,7 @@ func decodeSnapshot(snapshotJSON string) (map[string]interface{}, error) {
 	}
 	return snapshot, nil
 }
+
 // SetExtendedRepository wires the extended repository (pricing/alerts/tenants/bulk).
 func (s *CatalogService) SetExtendedRepository(r *repository.ExtendedRepository) {
 	s.extendedRepo = r
@@ -1528,6 +1588,21 @@ func (s *CatalogService) ListPricingRules(ctx context.Context, restaurantID uuid
 		return nil, fmt.Errorf("extended repo not configured")
 	}
 	return s.extendedRepo.ListPricingRules(ctx, restaurantID)
+}
+
+func (s *CatalogService) GetPricingRule(ctx context.Context, id uuid.UUID) (*model.DynamicPricingRule, error) {
+	if s.extendedRepo == nil {
+		return nil, fmt.Errorf("extended repo not configured")
+	}
+	return s.extendedRepo.GetPricingRule(ctx, id)
+}
+
+func (s *CatalogService) UpdatePricingRule(ctx context.Context, p *model.DynamicPricingRule) error {
+	if s.extendedRepo == nil {
+		return fmt.Errorf("extended repo not configured")
+	}
+	p.UpdatedAt = time.Now()
+	return s.extendedRepo.UpdatePricingRule(ctx, p)
 }
 
 func (s *CatalogService) DeletePricingRule(ctx context.Context, id uuid.UUID) error {
@@ -1595,22 +1670,92 @@ func (s *CatalogService) BulkUpsertMenuItems(ctx context.Context, restaurantID u
 }
 
 // Recommendations / SurpriseMe (simple heuristics over existing data)
+func (s *CatalogService) restaurantsFromCustomerReviews(ctx context.Context, userID uuid.UUID, limit int) ([]*model.Restaurant, error) {
+	if s.reviewRepo == nil {
+		return nil, nil
+	}
+	reviews, _, err := s.reviewRepo.ListReviewsByCustomer(ctx, userID, 1, 100)
+	if err != nil {
+		return nil, err
+	}
+	seen := make(map[uuid.UUID]bool)
+	result := make([]*model.Restaurant, 0)
+	for _, review := range reviews {
+		if review == nil || seen[review.RestaurantID] {
+			continue
+		}
+		seen[review.RestaurantID] = true
+		restaurant, err := s.restaurantRepo.GetRestaurantByID(ctx, review.RestaurantID)
+		if err != nil || restaurant == nil {
+			continue
+		}
+		result = append(result, restaurant)
+		if limit > 0 && len(result) >= limit {
+			break
+		}
+	}
+	return result, nil
+}
+
 func (s *CatalogService) GetReorderSuggestions(ctx context.Context, userID uuid.UUID) ([]*model.Restaurant, error) {
+	restaurants, err := s.restaurantsFromCustomerReviews(ctx, userID, 10)
+	if err != nil {
+		return nil, err
+	}
+	if len(restaurants) > 0 {
+		return restaurants, nil
+	}
 	rs, _, err := s.restaurantRepo.SearchRestaurants(ctx, model.RestaurantSearchFilter{Page: 1, PageSize: 10})
 	return rs, err
 }
 
 func (s *CatalogService) GetForYou(ctx context.Context, userID uuid.UUID) ([]*model.Restaurant, error) {
-	rs, _, err := s.restaurantRepo.SearchRestaurants(ctx, model.RestaurantSearchFilter{Page: 1, PageSize: 10})
-	return rs, err
+	restaurants, err := s.restaurantsFromCustomerReviews(ctx, userID, 10)
+	if err != nil {
+		return nil, err
+	}
+	if len(restaurants) >= 10 {
+		return restaurants, nil
+	}
+	seen := make(map[uuid.UUID]bool, len(restaurants))
+	for _, r := range restaurants {
+		seen[r.ID] = true
+	}
+	isOpen := true
+	topRated, _, err := s.restaurantRepo.SearchRestaurants(ctx, model.RestaurantSearchFilter{Page: 1, PageSize: 20, IsOpen: &isOpen, SortBy: "rating", SortOrder: "desc"})
+	if err != nil {
+		return restaurants, nil
+	}
+	for _, r := range topRated {
+		if r == nil || seen[r.ID] {
+			continue
+		}
+		seen[r.ID] = true
+		restaurants = append(restaurants, r)
+		if len(restaurants) >= 10 {
+			break
+		}
+	}
+	return restaurants, nil
 }
 
 func (s *CatalogService) SurpriseMe(ctx context.Context, userID uuid.UUID) (*model.Restaurant, error) {
-	rs, _, err := s.restaurantRepo.SearchRestaurants(ctx, model.RestaurantSearchFilter{Page: 1, PageSize: 10})
-	if err != nil || len(rs) == 0 {
+	isOpen := true
+	rs, _, err := s.restaurantRepo.SearchRestaurants(ctx, model.RestaurantSearchFilter{Page: 1, PageSize: 20, IsOpen: &isOpen})
+	if err != nil {
 		return nil, err
 	}
-	return rs[0], nil
+	if len(rs) == 0 {
+		return nil, nil
+	}
+	var sum byte
+	for _, b := range userID[:] {
+		sum += b
+	}
+	if userID == uuid.Nil {
+		sum = byte(time.Now().UnixNano())
+	}
+	return rs[int(sum)%len(rs)], nil
 }
 
 // ==================== MISSING ENDPOINT SERVICE METHODS ====================
@@ -1774,7 +1919,7 @@ func (s *CatalogService) AssignExperimentVariant(ctx context.Context, experiment
 	if s.experimentRepo == nil {
 		return "", fmt.Errorf("experiment repository not configured")
 	}
-	
+
 	exp, err := s.experimentRepo.GetExperimentByKey(ctx, experimentKey)
 	if err != nil {
 		return "", err
@@ -1782,13 +1927,13 @@ func (s *CatalogService) AssignExperimentVariant(ctx context.Context, experiment
 	if exp == nil || !exp.IsActive {
 		return "control", nil
 	}
-	
+
 	// Check if user already has assignment
 	existing, err := s.experimentRepo.GetExperimentAssignment(ctx, experimentKey, userID)
 	if err == nil && existing != nil {
 		return existing.Variant, nil
 	}
-	
+
 	// Assign variant based on traffic split
 	bucket := int(userID.ID() % 100) // Simple deterministic assignment
 	variant := "control"
@@ -1802,7 +1947,7 @@ func (s *CatalogService) AssignExperimentVariant(ctx context.Context, experiment
 			}
 		}
 	}
-	
+
 	assignment := &model.ExperimentAssignment{
 		ID:            uuid.New(),
 		ExperimentKey: experimentKey,
@@ -1812,12 +1957,12 @@ func (s *CatalogService) AssignExperimentVariant(ctx context.Context, experiment
 		AssignedAt:    time.Now(),
 		CreatedAt:     time.Now(),
 	}
-	
+
 	err = s.experimentRepo.CreateExperimentAssignment(ctx, assignment)
 	if err != nil {
 		return "", err
 	}
-	
+
 	return variant, nil
 }
 
@@ -1955,4 +2100,48 @@ func (s *CatalogService) GetMenuCategoriesByRestaurant(ctx context.Context, rest
 		SortOrder:    "asc",
 	}
 	return s.menuCategoryRepo.ListMenuCategoriesByRestaurant(ctx, filter)
+}
+
+// ListRestaurantsByOwner returns restaurants owned by the given owner identifier.
+func (s *CatalogService) ListRestaurantsByOwner(ctx context.Context, ownerID string) ([]*model.Restaurant, error) {
+	return s.restaurantRepo.ListRestaurantsByOwnerText(ctx, ownerID)
+}
+
+// ToggleRestaurantOpenStatus sets a restaurant's open flag.
+func (s *CatalogService) ToggleRestaurantOpenStatus(ctx context.Context, restaurantID uuid.UUID, isOpen bool) (*model.Restaurant, error) {
+	restaurant, err := s.restaurantRepo.GetRestaurantByID(ctx, restaurantID)
+	if err != nil {
+		return nil, err
+	}
+	if restaurant == nil {
+		return nil, fmt.Errorf("restaurant not found")
+	}
+	restaurant.IsOpen = isOpen
+	restaurant.UpdatedAt = time.Now()
+	if err := s.restaurantRepo.UpdateRestaurant(ctx, restaurant); err != nil {
+		return nil, err
+	}
+	return restaurant, nil
+}
+
+// SetRestaurantBusyMode sets or clears busy mode for a restaurant.
+func (s *CatalogService) SetRestaurantBusyMode(ctx context.Context, restaurantID uuid.UUID, busy bool, until *time.Time) error {
+	return s.restaurantRepo.SetRestaurantBusyMode(ctx, restaurantID, busy, until)
+}
+
+// RespondToReview saves an owner response on a review.
+func (s *CatalogService) RespondToReview(ctx context.Context, reviewID uuid.UUID, response string) (*model.Review, error) {
+	review, err := s.reviewRepo.GetReviewByID(ctx, reviewID)
+	if err != nil {
+		return nil, err
+	}
+	if review == nil {
+		return nil, fmt.Errorf("review not found")
+	}
+	review.OwnerResponse = response
+	review.UpdatedAt = time.Now()
+	if err := s.reviewRepo.UpdateReview(ctx, review); err != nil {
+		return nil, err
+	}
+	return review, nil
 }

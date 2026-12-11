@@ -1,0 +1,335 @@
+
+// CompareCuisine compares cuisines.
+func (h *CatalogHandler) CompareCuisine(c *fiber.Ctx) error {
+	cuisineIDStr := c.Params("cuisineId")
+	cuisineID, err := uuid.Parse(cuisineIDStr)
+	if err != nil {
+		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "invalid cuisine ID"})
+	}
+
+	cuisine, err := h.service.GetCuisineByID(ctx, cuisineID)
+	if err != nil {
+		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+	}
+
+	return c.JSON(cuisine)
+}
+
+// GetDynamicPricingRule returns pricing rules for a restaurant.
+func (h *CatalogHandler) GetDynamicPricingRule(c *fiber.Ctx) error {
+	ruleIDStr := c.Params("ruleId")
+	ruleID, err := uuid.Parse(ruleIDStr)
+	if err != nil {
+		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "invalid rule ID"})
+	}
+
+	rule, err := h.service.GetPricingRule(ctx, ruleID)
+	if err != nil {
+		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+	}
+
+	return c.JSON(rule)
+}
+
+// DeleteDynamicPricingRule deletes a pricing rule.
+func (h *CatalogHandler) DeleteDynamicPricingRule(c *fiber.Ctx) error {
+	ruleIDStr := c.Params("ruleId")
+	ruleID, err := uuid.Parse(ruleIDStr)
+	if err != nil {
+		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "invalid rule ID"})
+	}
+
+	if err := h.service.DeletePricingRule(ctx, ruleIDUUID); err != nil {
+		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+	}
+
+	return c.Status(http.StatusOK).JSON(fiber.Map{"message": "pricing rule deleted"})
+}
+
+// GetMenuSnapshot returns a menu snapshot for a restaurant.
+func (h *CatalogHandler) GetMenuSnapshot(c *fiber.Ctx) error {
+	restaurantIDStr := c.Params("restaurantId")
+	restaurantID, err := uuid.Parse(restaurantIDStr)
+	if err != nil {
+		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "invalid restaurant ID"})
+	}
+
+	snapshot, err := h.service.GetMenuSnapshot(ctx, restaurantID)
+	if err != nil {
+		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+	}
+
+	return c.JSON(snapshot)
+}
+
+// GetRestaurantOwner returns owner info for a restaurant.
+func (h *CatalogHandler) GetRestaurantOwner(c *fiber.Ctx) error {
+	restaurantIDStr := c.Params("restaurantId")
+	restaurantID, err := uuid.Parse(restaurantIDStr)
+	if err != nil {
+		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "invalid restaurant ID"})
+	}
+
+	owner, err := h.service.GetRestaurantOwner(ctx, restaurantID)
+	if err != nil {
+		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+	}
+
+	return c.JSON(owner)
+}
+
+// BulkCreateMenuItems creates multiple menu items in bulk.
+func (h *CatalogHandler) BulkCreateMenuItems(c *fiber.Ctx) error {
+	var req struct {
+		Items []model.MenuItem `json:"items" validate:"required"`
+	}
+	if err := c.BodyParser(&req); err != nil {
+		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": err.Error()})
+	}
+
+	if len(req.Items) == 0 {
+		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "at least one menu item is required"})
+	}
+
+	items, err := h.service.BulkCreateMenuItems(ctx, req.Items)
+	if err != nil {
+		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+	}
+
+	return c.Status(http.StatusCreated).JSON(fiber.Map{"data": items, "count": len(items)})
+}
+
+// GetCategoryCompatPricing returns category compatibility pricing.
+func (h *CatalogHandler) GetCategoryCompatPricing(c *fiber.Ctx) error {
+	categoryIDStr := c.Params("id")
+	categoryID, err := uuid.Parse(categoryIDStr)
+	if err != nil {
+		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "invalid category ID"})
+	}
+
+	pricing, err := h.service.GetCategoryCompatPricing(ctx, categoryID)
+	if err != nil {
+		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+	}
+
+	return c.JSON(pricing)
+}
+
+// ActivateMenuItem activates a menu item.
+func (h *CatalogHandler) ActivateMenuItem(c *fiber.Ctx) error {
+	menuItemIDStr := c.Params("menuItemId")
+	menuItemID, err := uuid.Parse(menuItemIDStr)
+	if err != nil {
+		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "invalid menu item ID"})
+	}
+
+	if err := h.service.ActivateMenuItem(ctx, menuItemID); err != nil {
+		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+	}
+
+	return c.JSON(fiber.Map{"message": "menu item activated"})
+}
+
+// DeactivateMenuItem deactivates a menu item.
+func (h *CatalogHandler) DeactivateMenuItem(c *fiber.Ctx) error {
+	menuItemIDStr := c.Params("menuItemId")
+	menuItemID, err := uuid.Parse(menuItemIDStr)
+	if err != nil {
+		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "invalid menu item ID"})
+	}
+
+	if err := h.service.DeactivateMenuItem(ctx, menuItemID); err != nil {
+		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+	}
+
+	return c.JSON(fiber.Map{"message": "menu item deactivated"})
+}
+
+// DuplicateMenuItem duplicates a menu item.
+func (h *CatalogHandler) DuplicateMenuItem(c *fiber.Ctx) error {
+	menuItemIDStr := c.Params("menuItemId")
+	menuItemID, err := uuid.Parse(menuItemIDStr)
+	if err != nil {
+		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "invalid menu item ID"})
+	}
+
+	newItem, err := h.service.DuplicateMenuItem(ctx, menuItemID)
+	if err != nil {
+		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+	}
+
+	return c.Status(http.StatusCreated).JSON(newItem)
+}
+
+// GetMenuItemStats returns statistics for a menu item.
+func (h *CatalogHandler) GetMenuItemStats(c *fiber.Ctx) error {
+	menuItemIDStr := c.Params("menuItemId")
+	menuItemID, err := uuid.Parse(menuItemIDStr)
+	if err != nil {
+		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "invalid menu item ID"})
+	}
+
+	stats, err := h.service.GetMenuItemStats(ctx, menuItemID)
+	if err != nil {
+		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+	}
+
+	return c.JSON(stats)
+}
+
+// GetMenuItemPriceHistory returns price history for a menu item.
+func (h *CatalogHandler) GetMenuItemPriceHistory(c *fiber.Ctx) error {
+	menuItemIDStr := c.Params("menuItemId")
+	menuItemID, err := uuid.Parse(menuItemIDStr)
+	if err != nil {
+		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "invalid menu item ID"})
+	}
+
+	history, err := h.service.GetMenuItemPriceHistory(ctx, menuItemID)
+	if err != nil {
+		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+	}
+
+	return c.JSON(history)
+}
+
+// PreviewMenuVersion returns a preview of a menu version.
+func (h *CatalogHandler) PreviewMenuVersion(c *fiber.Ctx) error {
+	menuVersionIDStr := c.Params("menuVersionId")
+	menuVersionID, err := uuid.Parse(menuVersionIDStr)
+	if err != nil {
+		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "invalid menu version ID"})
+	}
+
+	preview, err := h.service.GetMenuVersionPreview(ctx, menuVersionID)
+	if err != nil {
+		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+	}
+
+	return c.JSON(preview)
+}
+
+// GetRecommendationsByRestaurant returns recommendations for a restaurant.
+func (h *CatalogHandler) GetRecommendationsByRestaurant(c *fiber.Ctx) error {
+	restaurantIDStr := c.Params("restaurantId")
+	restaurantID, err := uuid.Parse(restaurantIDStr)
+	if err != nil {
+		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "invalid restaurant ID"})
+	}
+
+	limit := c.QueryInt("limit", 20)
+	recommendations, err := h.service.GetRecommendationsByRestaurant(ctx, restaurantID, limit)
+	if err != nil {
+		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+	}
+
+	return c.JSON(fiber.Map{"data": recommendations})
+}
+
+// GetPersonalizedRecommendations returns personalized recommendations for a user.
+func (h *CatalogHandler) GetPersonalizedRecommendations(c *fiber.Ctx) error {
+	userIDStr := c.Query("userId")
+	userID, err := uuid.Parse(userIDStr)
+	if err != nil {
+		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "invalid user ID"})
+	}
+
+	limit := c.QueryInt("limit", 20)
+	recommendations, err := h.service.GetPersonalizedRecommendations(ctx, userID, limit)
+	if err != nil {
+		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+	}
+
+	return c.JSON(fiber.Map{"data": recommendations})
+}
+
+// GetTrendingRecommendations returns trending recommendations for a restaurant.
+func (h *CatalogHandler) GetTrendingRecommendations(c *fiber.Ctx) error {
+	restaurantIDStr := c.Params("restaurantId")
+	restaurantID, err := uuid.Parse(restaurantIDStr)
+	if err != nil {
+		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "invalid restaurant ID"})
+	}
+
+	limit := c.QueryInt("limit", 20)
+	recommendations, err := h.service.GetTrendingRecommendations(ctx, restaurantID, limit)
+	if err != nil {
+		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+	}
+
+	return c.JSON(fiber.Map{"data": recommendations})
+}
+
+// GetSimilarRecommendations returns similar items to a menu item.
+func (h *CatalogHandler) GetSimilarRecommendations(c *fiber.Ctx) error {
+	menuItemIDStr := c.Params("menuItemId")
+	menuItemID, err := uuid.Parse(menuItemIDStr)
+	if err != nil {
+		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "invalid menu item ID"})
+	}
+
+	limit := c.QueryInt("limit", 20)
+	recommendations, err := h.service.GetSimilarRecommendations(ctx, menuItemID, limit)
+	if err != nil {
+		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+	}
+
+	return c.JSON(fiber.Map{"data": recommendations})
+}
+
+// GetSurpriseMe returns surprise meal recommendations.
+func (h *CatalogHandler) GetSurpriseMe(c *fiber.Ctx) error {
+	userIDStr := c.Query("userId")
+	userID := uuid.Nil
+	if userIDStr != "" {
+		var err error
+		userID, err = uuid.Parse(userIDStr)
+		if err != nil {
+			return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "invalid user ID"})
+		}
+	}
+
+	limit := c.QueryInt("limit", 5)
+	surprise, err := h.service.GetSurpriseMe(ctx, userID, limit)
+	if err != nil {
+		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+	}
+
+	return c.JSON(fiber.Map{"data": surprise})
+}
+
+// UpdateTenant updates a tenant.
+func (h *CatalogHandler) UpdateTenant(c *fiber.Ctx) error {
+	tenantIDStr := c.Params("tenantId")
+	tenantID, err := uuid.Parse(tenantIDStr)
+	if err != nil {
+		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "invalid tenant ID"})
+	}
+
+	var req model.UpdateTenantRequest
+	if err := c.BodyParser(&req); err != nil {
+		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": err.Error()})
+	}
+
+	tenant, err := h.service.UpdateTenant(ctx, tenantID, &req)
+	if err != nil {
+		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+	}
+
+	return c.JSON(fiber.Map{"data": tenant})
+}
+
+// DeleteTenant deletes a tenant.
+func (h *CatalogHandler) DeleteTenant(c *fiber.Ctx) error {
+	tenantIDStr := c.Params("tenantId")
+	tenantID, err := uuid.Parse(tenantIDStr)
+	if err != nil {
+		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "invalid tenant ID"})
+	}
+
+	if err := h.service.DeleteTenant(ctx, tenantID); err != nil {
+		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+	}
+
+	return c.JSON(fiber.Map{"message": "tenant deleted successfully"})
+}

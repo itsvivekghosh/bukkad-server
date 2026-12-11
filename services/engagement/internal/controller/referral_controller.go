@@ -15,19 +15,19 @@ func NewReferralController(s *service.EngagementService) *ReferralController {
 
 func (c *ReferralController) RegisterRoutes(api fiber.Router) {
 	referrals := api.Group("/referrals")
-	
+
 	// Customer referral code
 	referrals.Get("/customers/:customerId/code", c.GetReferralCode)
 	referrals.Post("/customers/:customerId/code", c.GenerateReferralCode)
 	referrals.Get("/customers/:customerId/stats", c.GetReferralStats)
 	referrals.Get("/customers/:customerId/history", c.GetReferralHistory)
 	referrals.Get("/customers/:customerId/info", c.GetReferralInfo)
-	
+
 	// Apply referral
 	referrals.Post("/apply", c.ApplyReferral)
 	referrals.Post("/validate", c.ValidateReferral)
 	referrals.Get("/validate/:code", c.ValidateReferralCode)
-	
+
 	// Affiliates
 	referrals.Get("/affiliates", c.ListAffiliates)
 	referrals.Post("/affiliates", c.CreateAffiliate)
@@ -35,10 +35,10 @@ func (c *ReferralController) RegisterRoutes(api fiber.Router) {
 	referrals.Put("/affiliates/:affiliateId", c.UpdateAffiliate)
 	referrals.Delete("/affiliates/:affiliateId", c.DeleteAffiliate)
 	referrals.Get("/affiliates/:affiliateId/stats", c.GetAffiliateStats)
-	
+
 	// Rewards
 	referrals.Get("/rewards", c.GetRewards)
-	
+
 	// Internal endpoints
 	referrals.Post("/internal/affiliate-signup", c.InternalAffiliateSignup)
 	referrals.Post("/internal/apply", c.InternalApplyReferral)
@@ -73,9 +73,12 @@ func (c *ReferralController) GetReferralStats(ctx *fiber.Ctx) error {
 }
 
 func (c *ReferralController) GetReferralHistory(ctx *fiber.Ctx) error {
-	_ = ctx.Params("customerId")
-	// Would need a service method
-	return ctx.JSON(fiber.Map{"history": []interface{}{}, "message": "not implemented"})
+	customerID := ctx.Params("customerId")
+	history, err := c.service.GetReferralHistory(ctx.Context(), customerID)
+	if err != nil {
+		return ctx.Status(500).JSON(fiber.Map{"error": err.Error()})
+	}
+	return ctx.JSON(fiber.Map{"customer_id": customerID, "history": history})
 }
 
 func (c *ReferralController) GetReferralInfo(ctx *fiber.Ctx) error {
@@ -95,7 +98,7 @@ func (c *ReferralController) ApplyReferral(ctx *fiber.Ctx) error {
 	if err := ctx.BodyParser(&req); err != nil {
 		return ctx.Status(400).JSON(fiber.Map{"error": err.Error()})
 	}
-	
+
 	err := c.service.ApplyReferral(ctx.Context(), req.CustomerID, req.Code)
 	if err != nil {
 		return ctx.Status(400).JSON(fiber.Map{"error": err.Error()})
@@ -110,7 +113,7 @@ func (c *ReferralController) ValidateReferral(ctx *fiber.Ctx) error {
 	if err := ctx.BodyParser(&req); err != nil {
 		return ctx.Status(400).JSON(fiber.Map{"error": err.Error()})
 	}
-	
+
 	valid, err := c.service.ValidateReferral(ctx.Context(), req.Code)
 	if err != nil {
 		return ctx.Status(500).JSON(fiber.Map{"error": err.Error()})
@@ -142,7 +145,7 @@ func (c *ReferralController) CreateAffiliate(ctx *fiber.Ctx) error {
 	if err := ctx.BodyParser(&req); err != nil {
 		return ctx.Status(400).JSON(fiber.Map{"error": err.Error()})
 	}
-	
+
 	rc, err := c.service.CreateAffiliate(ctx.Context(), req.UserID)
 	if err != nil {
 		return ctx.Status(500).JSON(fiber.Map{"error": err.Error()})
@@ -151,9 +154,12 @@ func (c *ReferralController) CreateAffiliate(ctx *fiber.Ctx) error {
 }
 
 func (c *ReferralController) GetAffiliate(ctx *fiber.Ctx) error {
-	_ = ctx.Params("affiliateId")
-	// Would need a service method
-	return ctx.JSON(fiber.Map{"message": "not implemented"})
+	affiliateID := ctx.Params("affiliateId")
+	rc, err := c.service.GetReferralCode(ctx.Context(), affiliateID)
+	if err != nil {
+		return ctx.Status(404).JSON(fiber.Map{"error": "affiliate not found"})
+	}
+	return ctx.JSON(rc)
 }
 
 func (c *ReferralController) UpdateAffiliate(ctx *fiber.Ctx) error {
@@ -162,7 +168,7 @@ func (c *ReferralController) UpdateAffiliate(ctx *fiber.Ctx) error {
 	if err := ctx.BodyParser(&req); err != nil {
 		return ctx.Status(400).JSON(fiber.Map{"error": err.Error()})
 	}
-	
+
 	err := c.service.UpdateAffiliate(ctx.Context(), affiliateID, req)
 	if err != nil {
 		return ctx.Status(500).JSON(fiber.Map{"error": err.Error()})
@@ -203,7 +209,7 @@ func (c *ReferralController) InternalAffiliateSignup(ctx *fiber.Ctx) error {
 	if err := ctx.BodyParser(&req); err != nil {
 		return ctx.Status(400).JSON(fiber.Map{"error": err.Error()})
 	}
-	
+
 	rc, err := c.service.InternalAffiliateSignup(ctx.Context(), req.UserID)
 	if err != nil {
 		return ctx.Status(500).JSON(fiber.Map{"error": err.Error()})
@@ -219,7 +225,7 @@ func (c *ReferralController) InternalApplyReferral(ctx *fiber.Ctx) error {
 	if err := ctx.BodyParser(&req); err != nil {
 		return ctx.Status(400).JSON(fiber.Map{"error": err.Error()})
 	}
-	
+
 	err := c.service.InternalApplyReferral(ctx.Context(), req.UserID, req.Code)
 	if err != nil {
 		return ctx.Status(400).JSON(fiber.Map{"error": err.Error()})
@@ -234,7 +240,7 @@ func (c *ReferralController) InternalGenerateCode(ctx *fiber.Ctx) error {
 	if err := ctx.BodyParser(&req); err != nil {
 		return ctx.Status(400).JSON(fiber.Map{"error": err.Error()})
 	}
-	
+
 	code, err := c.service.InternalGenerateCode(ctx.Context(), req.UserID)
 	if err != nil {
 		return ctx.Status(500).JSON(fiber.Map{"error": err.Error()})

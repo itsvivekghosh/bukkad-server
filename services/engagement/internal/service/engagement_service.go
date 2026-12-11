@@ -5,9 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/bhukkad/engagement/internal/repository"
+	"github.com/bhukkad/engagement/internal/service/live"
+	notificationpkg "github.com/bhukkad/engagement/internal/service/notification"
+	"github.com/bhukkad/platform/outbox"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -32,11 +36,27 @@ type EngagementService struct {
 	referralTrackingRepo *repository.ReferralTrackingRepository
 	trendingDishRepo     *repository.TrendingDishRepository
 	attachmentRepo       *repository.AttachmentRepository
+	attachmentService    *AttachmentService
 	supportTicketRepo    *repository.SupportTicketRepository
+	supportRoomRepo      *repository.SupportRoomRepository
+	campaignRepo         *repository.CampaignRepository
+	orderLiveBridge      *live.OrderLiveSseBridge
+	kitchenLiveBridge    *live.KitchenLiveSseBridge
+	riderLiveBridge      *live.RiderLiveSseBridge
 	db                   *pgxpool.Pool
+	outboxClient         *outbox.Client
+	notificationDispatcher *notificationpkg.NotificationDispatcher
 }
 
-func NewEngagementService(db *pgxpool.Pool) *EngagementService {
+func NewEngagementService(db *pgxpool.Pool, outboxClient *outbox.Client, orderLiveBridge *live.OrderLiveSseBridge, kitchenLiveBridge *live.KitchenLiveSseBridge, riderLiveBridge *live.RiderLiveSseBridge) *EngagementService {
+	attachmentRepo := repository.NewAttachmentRepository(db)
+	attachmentService := NewAttachmentService(
+		attachmentRepo,
+		db,
+		NewAttachmentValidator(10*1024*1024, nil, nil),
+		NewLocalStorageBackend("/tmp/uploads", "http://localhost:8104/uploads"),
+	)
+
 	return &EngagementService{
 		postRepo:             repository.NewPostRepository(db),
 		loyaltyRepo:          repository.NewLoyaltyRepository(db),
@@ -48,10 +68,22 @@ func NewEngagementService(db *pgxpool.Pool) *EngagementService {
 		loyaltyReconRepo:     repository.NewLoyaltyReconciliationRepository(db),
 		referralTrackingRepo: repository.NewReferralTrackingRepository(db),
 		trendingDishRepo:     repository.NewTrendingDishRepository(db),
-		attachmentRepo:       repository.NewAttachmentRepository(db),
+		attachmentRepo:       attachmentRepo,
+		attachmentService:    attachmentService,
 		supportTicketRepo:    repository.NewSupportTicketRepository(db),
+		supportRoomRepo:      repository.NewSupportRoomRepository(db),
+		campaignRepo:         repository.NewCampaignRepository(db),
+		orderLiveBridge:      orderLiveBridge,
+		kitchenLiveBridge:    kitchenLiveBridge,
+		riderLiveBridge:      riderLiveBridge,
 		db:                   db,
+		outboxClient:         outboxClient,
 	}
+}
+
+// SetNotificationDispatcher wires the channel dispatcher used for sends.
+func (s *EngagementService) SetNotificationDispatcher(d *notificationpkg.NotificationDispatcher) {
+	s.notificationDispatcher = d
 }
 
 // ==================== LOYALTY SERVICE ====================
@@ -71,15 +103,10 @@ func (s *EngagementService) RedeemLoyaltyPoints(ctx context.Context, userID stri
 	if points <= 0 {
 		return 0, ErrInvalidInput
 	}
-	current, err := s.loyaltyRepo.GetPoints(ctx, userID)
-	if err != nil {
-		return 0, err
-	}
-	if current < points {
+	newTotal, err := s.loyaltyRepo.RedeemPoints(ctx, userID, points)
+	if errors.Is(err, repository.ErrInsufficientPoints) {
 		return 0, ErrInsufficientPoints
 	}
-	newTotal := current - points
-	err = s.loyaltyRepo.SetPoints(ctx, userID, newTotal)
 	return newTotal, err
 }
 
@@ -164,55 +191,32 @@ func (s *EngagementService) GenerateReferral(ctx context.Context, userID string)
 
 // ==================== CAMPAIGN SERVICE ====================
 
-type Campaign struct {
-	ID          string    `json:"id"`
-	Name        string    `json:"name"`
-	Description string    `json:"description"`
-	Discount    float64   `json:"discount"`
-	StartDate   time.Time `json:"start_date"`
-	EndDate     time.Time `json:"end_date"`
-	IsActive    bool      `json:"is_active"`
-	CreatedAt   time.Time `json:"created_at"`
-	UpdatedAt   time.Time `json:"updated_at"`
+func (s *EngagementService) GetActiveCampaigns(ctx context.Context) ([]*repository.Campaign, error) {
+	return s.campaignRepo.GetActiveCampaigns(ctx)
 }
 
-func (s *EngagementService) GetActiveCampaigns(ctx context.Context) ([]*Campaign, error) {
-	// TODO: Implement campaign repository
-	// For now return mock data
-	now := time.Now()
-	return []*Campaign{
-		{
-			ID:          "camp-1",
-			Name:        "Welcome Discount",
-			Description: "10% off first order",
-			Discount:    0.10,
-			StartDate:   now.AddDate(0, -1, 0),
-			EndDate:     now.AddDate(0, 1, 0),
-			IsActive:    true,
-			CreatedAt:   now,
-			UpdatedAt:   now,
-		},
-	}, nil
-}
-
-func (s *EngagementService) GetCampaign(ctx context.Context, campaignID string) (*Campaign, error) {
-	// TODO: Implement campaign repository
-	return &Campaign{
-		ID:          campaignID,
-		Name:        "Welcome Discount",
-		Description: "10% off first order",
-		Discount:    0.10,
-		StartDate:   time.Now().AddDate(0, -1, 0),
-		EndDate:     time.Now().AddDate(0, 1, 0),
-		IsActive:    true,
-		CreatedAt:   time.Now(),
-		UpdatedAt:   time.Now(),
-	}, nil
+func (s *EngagementService) GetCampaign(ctx context.Context, campaignID string) (*repository.Campaign, error) {
+	return s.campaignRepo.GetCampaign(ctx, campaignID)
 }
 
 func (s *EngagementService) GetBestDiscount(ctx context.Context) (float64, error) {
-	// TODO: Implement campaign repository
-	return 0.15, nil
+	return s.campaignRepo.GetBestDiscount(ctx)
+}
+
+func (s *EngagementService) CreateCampaign(ctx context.Context, c *repository.Campaign) error {
+	return s.campaignRepo.CreateCampaign(ctx, c)
+}
+
+func (s *EngagementService) UpdateCampaign(ctx context.Context, c *repository.Campaign) error {
+	return s.campaignRepo.UpdateCampaign(ctx, c)
+}
+
+func (s *EngagementService) DeleteCampaign(ctx context.Context, id string) error {
+	return s.campaignRepo.DeleteCampaign(ctx, id)
+}
+
+func (s *EngagementService) ListCampaigns(ctx context.Context, limit, offset int) ([]*repository.Campaign, error) {
+	return s.campaignRepo.ListCampaigns(ctx, limit, offset)
 }
 
 // ==================== FRAUD SERVICE ====================
@@ -339,7 +343,25 @@ func (s *EngagementService) GetChatMessages(ctx context.Context, sessionID strin
 }
 
 func (s *EngagementService) AddMessageAttachments(ctx context.Context, messageID string, attachments []string) error {
-	// TODO: Implement attachment storage
+	// Store attachment URLs as metadata on the message
+	// In a real implementation, this would upload files and store the URLs
+	// For now, we just validate and record the attachment references
+	for _, url := range attachments {
+		attachment := &repository.Attachment{
+			ID:         uuid.New().String(),
+			EntityType: "chat_message",
+			EntityID:   messageID,
+			URL:        url,
+			FileName:   url,
+			FileSize:   0,
+			MimeType:   "application/octet-stream",
+			UploadedBy: "system",
+			CreatedAt:  time.Now(),
+		}
+		if err := s.attachmentRepo.Create(ctx, attachment); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
@@ -359,7 +381,26 @@ func (s *EngagementService) CreatePost(ctx context.Context, userID, content, res
 		UpdatedAt:     time.Now(),
 	}
 	err := s.postRepo.Create(ctx, post)
-	return post, err
+	if err != nil {
+		return nil, err
+	}
+	
+	// Publish PostCreated event to outbox
+	if s.outboxClient != nil {
+		payload := map[string]interface{}{
+			"post_id":       post.ID,
+			"user_id":       post.UserID,
+			"restaurant_id": post.RestaurantID,
+			"content":       post.Content,
+			"created_at":    post.CreatedAt,
+		}
+		if err := s.outboxClient.Enqueue(ctx, post.ID, "post", "PostCreated", payload); err != nil {
+			// Log but don't fail the request
+			fmt.Printf("failed to enqueue PostCreated event: %v\n", err)
+		}
+	}
+	
+	return post, nil
 }
 
 func (s *EngagementService) GetPost(ctx context.Context, postID string) (*repository.SocialPost, error) {
@@ -406,17 +447,56 @@ func (s *EngagementService) GetTrending(ctx context.Context) ([]*repository.Soci
 }
 
 func (s *EngagementService) OrderFromPost(ctx context.Context, postID, userID string) (string, error) {
-	// TODO: Implement order from post logic
-	return "order-" + uuid.New().String()[:8], nil
+	// Delegate to the full conversion logic with idempotency
+	result, err := s.ConvertPostToOrder(ctx, ConversionInput{
+		PostID:       postID,
+		UserID:       userID,
+		IdempotencyKey: fmt.Sprintf("order-%s-%s", postID, userID),
+	})
+	if err != nil {
+		return "", err
+	}
+	return result.OrderID, nil
 }
 
 // ==================== SURVEY SERVICE ====================
 
 func (s *EngagementService) GetSurveyRatings(ctx context.Context, restaurantID string) (map[string]interface{}, error) {
-	// TODO: Implement survey ratings aggregation
+	// Query actual survey responses from database
+	rows, err := s.db.Query(ctx, `
+		SELECT answers FROM survey_responses sr
+		JOIN surveys s ON sr.survey_id = s.id
+		WHERE s.restaurant_id = $1`, restaurantID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var totalRating float64
+	var count int
+	for rows.Next() {
+		var answersJSON []byte
+		if err := rows.Scan(&answersJSON); err != nil {
+			continue
+		}
+		// Parse answers for rating - assuming "rating" key in JSON
+		var answers map[string]interface{}
+		if err := json.Unmarshal(answersJSON, &answers); err == nil {
+			if rating, ok := answers["rating"].(float64); ok {
+				totalRating += rating
+				count++
+			}
+		}
+	}
+
+	avgRating := 0.0
+	if count > 0 {
+		avgRating = totalRating / float64(count)
+	}
+
 	return map[string]interface{}{
-		"average_rating": 4.5,
-		"total_reviews":  100,
+		"average_rating": avgRating,
+		"total_reviews":  count,
 	}, nil
 }
 
@@ -436,73 +516,136 @@ func (s *EngagementService) SubmitSurvey(ctx context.Context, userID, surveyID s
 // ==================== NOTIFICATION SERVICE ====================
 
 func (s *EngagementService) TestNotification(ctx context.Context, userID, channel, template string) error {
+	_, err := s.SendNotification(ctx, userID, channel, "Test Notification", "This is a test notification", template, nil)
+	return err
+}
+
+func (s *EngagementService) ListUserNotifications(ctx context.Context, userID, channel string) ([]*repository.Notification, error) {
+	return s.notificationRepo.GetByUser(ctx, userID, channel)
+}
+
+func (s *EngagementService) GetUnreadNotificationCount(ctx context.Context, userID string) (int64, error) {
+	return s.notificationRepo.CountPendingByUser(ctx, userID)
+}
+
+func (s *EngagementService) SendNotification(ctx context.Context, userID, channel, subject, body, template string, data map[string]interface{}) (*repository.Notification, error) {
+	if userID == "" || channel == "" || body == "" {
+		return nil, fmt.Errorf("user_id, channel and body are required")
+	}
+	var payload repository.JSONB
+	if data != nil {
+		encoded, err := json.Marshal(data)
+		if err != nil {
+			return nil, err
+		}
+		payload = repository.JSONB(encoded)
+	}
 	n := &repository.Notification{
 		ID:        uuid.New().String(),
 		UserID:    userID,
 		Channel:   channel,
 		Template:  template,
-		Subject:   "Test Notification",
-		Body:      "This is a test notification",
+		Subject:   subject,
+		Body:      body,
 		Status:    "pending",
-		Data:      nil,
+		Data:      payload,
 		CreatedAt: time.Now(),
 	}
-	return s.notificationRepo.Create(ctx, n)
+	if err := s.notificationRepo.Create(ctx, n); err != nil {
+		return nil, err
+	}
+	if s.notificationDispatcher != nil {
+		if err := s.notificationDispatcher.Send(ctx, n); err != nil {
+			return n, err
+		}
+	}
+	return n, nil
+}
+
+func (s *EngagementService) BroadcastNotifications(ctx context.Context, userIDs []string, channel, subject, body string, data map[string]interface{}) (int, error) {
+	if len(userIDs) == 0 {
+		return 0, fmt.Errorf("user_ids is required")
+	}
+	sent := 0
+	var firstErr error
+	for _, userID := range userIDs {
+		if _, err := s.SendNotification(ctx, userID, channel, subject, body, "", data); err != nil {
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
+		}
+		sent++
+	}
+	return sent, firstErr
 }
 
 // ==================== SUPPORT CHAT SERVICE ====================
 
-type SupportRoom struct {
-	ID        string    `json:"id"`
-	UserID    string    `json:"user_id"`
-	Status    string    `json:"status"`
-	CreatedAt time.Time `json:"created_at"`
-	UpdatedAt time.Time `json:"updated_at"`
-}
-
-func (s *EngagementService) CreateSupportRoom(ctx context.Context, userID string) (*SupportRoom, error) {
-	room := &SupportRoom{
+func (s *EngagementService) CreateSupportRoom(ctx context.Context, userID string) (*repository.SupportRoom, error) {
+	room := &repository.SupportRoom{
 		ID:        uuid.New().String(),
 		UserID:    userID,
 		Status:    "open",
 		CreatedAt: time.Now(),
 		UpdatedAt: time.Now(),
 	}
-	// TODO: Implement support room repository
+	if err := s.supportRoomRepo.Create(ctx, room); err != nil {
+		return nil, err
+	}
 	return room, nil
 }
 
-func (s *EngagementService) ListSupportRooms(ctx context.Context, userID string) ([]*SupportRoom, error) {
-	// TODO: Implement
-	return []*SupportRoom{}, nil
+func (s *EngagementService) ListSupportRooms(ctx context.Context, userID string) ([]*repository.SupportRoom, error) {
+	return s.supportRoomRepo.ListByUser(ctx, userID, 50, 0)
 }
 
-func (s *EngagementService) GetSupportRoom(ctx context.Context, roomID string) (*SupportRoom, error) {
-	return &SupportRoom{ID: roomID, Status: "open"}, nil
+func (s *EngagementService) GetSupportRoom(ctx context.Context, roomID string) (*repository.SupportRoom, error) {
+	return s.supportRoomRepo.GetByID(ctx, roomID)
 }
 
 func (s *EngagementService) SendSupportMessage(ctx context.Context, roomID, senderID, content string) error {
-	// TODO: Implement
-	return nil
+	msg := &repository.SupportMessage{
+		ID:        uuid.New().String(),
+		RoomID:    roomID,
+		SenderID:  senderID,
+		Content:   content,
+		CreatedAt: time.Now(),
+	}
+	return s.supportRoomRepo.AddMessage(ctx, msg)
 }
 
-func (s *EngagementService) GetSupportMessages(ctx context.Context, roomID string) ([]*repository.ChatMessage, error) {
-	return s.chatRepo.GetMessages(ctx, roomID)
+func (s *EngagementService) GetSupportMessages(ctx context.Context, roomID string) ([]*repository.SupportMessage, error) {
+	return s.supportRoomRepo.GetMessages(ctx, roomID, 100, 0)
 }
 
 // ==================== LIVE BROADCAST SERVICE ====================
 
 func (s *EngagementService) KitchenBroadcast(ctx context.Context, restaurantID, message string) error {
-	// TODO: Implement WebSocket broadcast
-	return nil
+	if s.kitchenLiveBridge == nil {
+		return nil // Bridge not initialized, skip
+	}
+	return s.kitchenLiveBridge.BroadcastToRestaurant(restaurantID, "message", map[string]interface{}{
+		"message": message,
+	})
 }
 
 func (s *EngagementService) OrderBroadcast(ctx context.Context, orderID, message string) error {
-	return nil
+	if s.orderLiveBridge == nil {
+		return nil // Bridge not initialized, skip
+	}
+	return s.orderLiveBridge.BroadcastToOrder(orderID, "message", map[string]interface{}{
+		"message": message,
+	})
 }
 
 func (s *EngagementService) RiderBroadcast(ctx context.Context, agentID, message string) error {
-	return nil
+	if s.riderLiveBridge == nil {
+		return nil // Bridge not initialized, skip
+	}
+	return s.riderLiveBridge.BroadcastToRider(agentID, "message", map[string]interface{}{
+		"message": message,
+	})
 }
 
 func (s *EngagementService) SendBotMessage(ctx context.Context, sessionID, message string) error {
@@ -513,8 +656,7 @@ func (s *EngagementService) SendBotMessage(ctx context.Context, sessionID, messa
 // ==================== REFERRAL SERVICE ====================
 
 func (s *EngagementService) ListAffiliates(ctx context.Context) ([]*repository.ReferralCode, error) {
-	// TODO: Implement
-	return []*repository.ReferralCode{}, nil
+	return s.loyaltyRepo.ListReferralCodes(ctx, 100)
 }
 
 func (s *EngagementService) CreateAffiliate(ctx context.Context, userID string) (*repository.ReferralCode, error) {
@@ -522,16 +664,26 @@ func (s *EngagementService) CreateAffiliate(ctx context.Context, userID string) 
 }
 
 func (s *EngagementService) UpdateAffiliate(ctx context.Context, affiliateID string, updates map[string]interface{}) error {
-	// TODO: Implement
-	return nil
+	code, _ := updates["code"].(string)
+	if code == "" {
+		return fmt.Errorf("only code updates are supported for affiliates")
+	}
+	if _, err := s.loyaltyRepo.GetReferralCode(ctx, affiliateID); err != nil {
+		return err
+	}
+	return s.loyaltyRepo.UpdateReferralCode(ctx, affiliateID, code)
 }
 
 func (s *EngagementService) DeleteAffiliate(ctx context.Context, affiliateID string) error {
-	return nil
+	return s.loyaltyRepo.DeleteReferralCode(ctx, affiliateID)
 }
 
 func (s *EngagementService) GetAffiliateStats(ctx context.Context, affiliateID string) (map[string]interface{}, error) {
-	return map[string]interface{}{"affiliate_id": affiliateID}, nil
+	rc, err := s.loyaltyRepo.GetReferralCode(ctx, affiliateID)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]interface{}{"user_id": rc.UserID, "code": rc.Code, "referrals_count": rc.ReferralsCount, "bonus_earned": rc.BonusEarned}, nil
 }
 
 func (s *EngagementService) InternalAffiliateSignup(ctx context.Context, userID string) (*repository.ReferralCode, error) {
@@ -591,40 +743,108 @@ func (s *EngagementService) GetLiveConnectionStats(ctx context.Context) (map[str
 // ==================== SUPPORT TICKET SERVICE METHODS ====================
 
 type SupportTicket struct {
-	ID        int64   `json:"id"`
-	UserID    *int64  `json:"user_id"`
-	Subject   string  `json:"subject"`
-	Status    string  `json:"status"`
-	CreatedAt string  `json:"created_at"`
+	ID         int64   `json:"id"`
+	UserID     *int64  `json:"user_id"`
+	Subject    string  `json:"subject"`
+	Status     string  `json:"status"`
+	Priority   string  `json:"priority"`
+	AssignedTo *string `json:"assigned_to,omitempty"`
+	CreatedAt  string  `json:"created_at"`
+	UpdatedAt  string  `json:"updated_at,omitempty"`
+	ClosedAt   *string `json:"closed_at,omitempty"`
+}
+
+func mapSupportTicket(t *repository.SupportTicket) SupportTicket {
+	if t == nil {
+		return SupportTicket{}
+	}
+	out := SupportTicket{ID: t.ID, UserID: t.UserID, Subject: t.Subject, Status: t.Status, Priority: t.Priority, AssignedTo: t.AssignedTo}
+	if !t.CreatedAt.IsZero() {
+		out.CreatedAt = t.CreatedAt.Format(time.RFC3339)
+	}
+	if !t.UpdatedAt.IsZero() {
+		out.UpdatedAt = t.UpdatedAt.Format(time.RFC3339)
+	}
+	if t.ClosedAt != nil {
+		s := t.ClosedAt.Format(time.RFC3339)
+		out.ClosedAt = &s
+	}
+	return out
 }
 
 func (s *EngagementService) ListSupportTickets(ctx context.Context) ([]SupportTicket, error) {
-	rows, err := s.db.Query(ctx, `SELECT id, user_id, subject, status, created_at FROM support_rooms ORDER BY created_at DESC LIMIT 100`)
+	rows, err := s.supportTicketRepo.List(ctx, 100, 0)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	tickets := []SupportTicket{}
-	for rows.Next() {
-		var t SupportTicket
-		var createdAt time.Time
-		if err := rows.Scan(&t.ID, &t.UserID, &t.Subject, &t.Status, &createdAt); err != nil {
-			continue
-		}
-		t.CreatedAt = createdAt.Format(time.RFC3339)
-		tickets = append(tickets, t)
+	tickets := make([]SupportTicket, 0, len(rows))
+	for _, row := range rows {
+		tickets = append(tickets, mapSupportTicket(row))
 	}
 	return tickets, nil
 }
 
 func (s *EngagementService) CreateSupportTicket(ctx context.Context, userID int64, subject string) (SupportTicket, error) {
-	var t SupportTicket
-	var createdAt time.Time
-	err := s.db.QueryRow(ctx,
-		`INSERT INTO support_rooms (user_id, subject, status) VALUES ($1, $2, 'open') RETURNING id, user_id, subject, status, created_at`,
-		userID, subject).Scan(&t.ID, &t.UserID, &t.Subject, &t.Status, &createdAt)
-	t.CreatedAt = createdAt.Format(time.RFC3339)
-	return t, err
+	now := time.Now()
+	ticket := &repository.SupportTicket{UserID: &userID, Subject: subject, Status: "OPEN", Priority: "NORMAL", CreatedAt: now, UpdatedAt: now}
+	id, err := s.supportTicketRepo.Create(ctx, ticket)
+	if err != nil {
+		return SupportTicket{}, err
+	}
+	ticket.ID = id
+	return mapSupportTicket(ticket), nil
+}
+
+func (s *EngagementService) GetSupportTicket(ctx context.Context, id int64) (SupportTicket, error) {
+	ticket, err := s.supportTicketRepo.GetByID(ctx, id)
+	if err != nil {
+		return SupportTicket{}, err
+	}
+	if ticket == nil {
+		return SupportTicket{}, fmt.Errorf("support ticket not found: %d", id)
+	}
+	return mapSupportTicket(ticket), nil
+}
+
+func (s *EngagementService) UpdateSupportTicket(ctx context.Context, id int64, subject, priority, status string) (SupportTicket, error) {
+	if status != "" {
+		switch strings.ToUpper(status) {
+		case "OPEN", "IN_PROGRESS", "RESOLVED", "CLOSED":
+			status = strings.ToUpper(status)
+		default:
+			return SupportTicket{}, fmt.Errorf("invalid ticket status: %s", status)
+		}
+	}
+	if priority != "" {
+		switch strings.ToUpper(priority) {
+		case "LOW", "NORMAL", "HIGH", "URGENT":
+			priority = strings.ToUpper(priority)
+		default:
+			return SupportTicket{}, fmt.Errorf("invalid ticket priority: %s", priority)
+		}
+	}
+	if err := s.supportTicketRepo.Update(ctx, id, subject, priority, status); err != nil {
+		return SupportTicket{}, err
+	}
+	return s.GetSupportTicket(ctx, id)
+}
+
+func (s *EngagementService) AssignSupportTicket(ctx context.Context, id int64, assignedTo string) (SupportTicket, error) {
+	if assignedTo == "" {
+		return SupportTicket{}, fmt.Errorf("assignedTo is required")
+	}
+	if err := s.supportTicketRepo.Assign(ctx, id, assignedTo); err != nil {
+		return SupportTicket{}, err
+	}
+	return s.GetSupportTicket(ctx, id)
+}
+
+func (s *EngagementService) ResolveSupportTicket(ctx context.Context, id int64) (SupportTicket, error) {
+	now := time.Now()
+	if err := s.supportTicketRepo.UpdateStatus(ctx, id, "RESOLVED", &now); err != nil {
+		return SupportTicket{}, err
+	}
+	return s.GetSupportTicket(ctx, id)
 }
 
 // ==================== ORDER FROM POST SERVICE METHODS ====================
@@ -695,6 +915,24 @@ func (s *EngagementService) ConvertPostToOrder(ctx context.Context, input Conver
 		return ConversionResult{}, fmt.Errorf("failed to store conversion: %w", err)
 	}
 	
+	// Publish OrderFromPost event to outbox
+	if s.outboxClient != nil {
+		payload := map[string]interface{}{
+			"conversion_id":  conversion.ID,
+			"post_id":        input.PostID,
+			"user_id":        input.UserID,
+			"order_id":       orderID,
+			"restaurant_id":  input.RestaurantID,
+			"idempotency_key": input.IdempotencyKey,
+			"status":         "COMPLETED",
+			"created_at":     conversion.CreatedAt,
+		}
+		if err := s.outboxClient.Enqueue(ctx, conversion.ID, "order_from_post", "OrderFromPost", payload); err != nil {
+			// Log but don't fail the request
+			fmt.Printf("failed to enqueue OrderFromPost event: %v\n", err)
+		}
+	}
+	
 	return ConversionResult{
 		OrderID:        orderID,
 		PostID:         input.PostID,
@@ -714,8 +952,25 @@ func (s *EngagementService) GetConversionByIdempotencyKey(ctx context.Context, k
 // ==================== LOYALTY RECONCILIATION SERVICE METHODS ====================
 
 func (s *EngagementService) GetLoyaltyHistory(ctx context.Context, userID string) ([]map[string]interface{}, error) {
-	// Would need a loyalty_transactions table
-	return []map[string]interface{}{}, nil
+	history, err := s.loyaltyRepo.GetHistory(ctx, userID, 100)
+	if err != nil {
+		return nil, err
+	}
+	result := make([]map[string]interface{}, 0, len(history))
+	for _, t := range history {
+		entry := map[string]interface{}{
+			"id":         t.ID,
+			"user_id":    t.UserID,
+			"type":       t.Type,
+			"points":     t.Points,
+			"created_at": t.CreatedAt,
+		}
+		if t.ReferenceID != nil {
+			entry["reference_id"] = *t.ReferenceID
+		}
+		result = append(result, entry)
+	}
+	return result, nil
 }
 
 func (s *EngagementService) ReconcileLoyalty(ctx context.Context, userID string) (map[string]interface{}, error) {
@@ -749,27 +1004,69 @@ func (s *EngagementService) GetReferralHistory(ctx context.Context, userID strin
 }
 
 func (s *EngagementService) GetReferralLeaderboard(ctx context.Context) ([]map[string]interface{}, error) {
-	// Would need a query to get top referrers
-	return []map[string]interface{}{}, nil
+	entries, err := s.referralTrackingRepo.GetLeaderboard(ctx, 20)
+	if err != nil {
+		return nil, err
+	}
+	result := make([]map[string]interface{}, 0, len(entries))
+	for i, e := range entries {
+		result = append(result, map[string]interface{}{
+			"rank":             i + 1,
+			"referrer_user_id": e.ReferrerUserID,
+			"referral_code":    e.ReferralCode,
+			"referrals_count":  e.ReferralsCount,
+			"bonus_awarded":    e.BonusAwarded,
+		})
+	}
+	return result, nil
 }
 
 // ==================== GROWTH METRICS SERVICE METHODS ====================
 
 func (s *EngagementService) GetGrowthOverview(ctx context.Context) (map[string]interface{}, error) {
+	total, active, newToday, err := s.loyaltyRepo.GrowthMetrics(ctx)
+	if err != nil {
+		return nil, err
+	}
+	retention := 0.0
+	if total > 0 {
+		retention = float64(active) / float64(total)
+	}
 	return map[string]interface{}{
-		"total_users":        0,
-		"active_users":       0,
-		"new_users_today":    0,
-		"retention_rate":     0.0,
+		"total_users":     total,
+		"active_users":    active,
+		"new_users_today": newToday,
+		"retention_rate":  retention,
 	}, nil
 }
 
 func (s *EngagementService) GetRetentionMetrics(ctx context.Context) (map[string]interface{}, error) {
-	return map[string]interface{}{}, nil
+	total, active, _, err := s.loyaltyRepo.GrowthMetrics(ctx)
+	if err != nil {
+		return nil, err
+	}
+	retention := 0.0
+	if total > 0 {
+		retention = float64(active) / float64(total)
+	}
+	return map[string]interface{}{
+		"total_users":    total,
+		"retained_users": active,
+		"active_users":   active,
+		"retention_rate": retention,
+	}, nil
 }
 
 func (s *EngagementService) GetAcquisitionMetrics(ctx context.Context) (map[string]interface{}, error) {
-	return map[string]interface{}{}, nil
+	totalReferrals, totalBonus, newToday, err := s.loyaltyRepo.AcquisitionMetrics(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]interface{}{
+		"total_referrals":   totalReferrals,
+		"total_bonus":       totalBonus,
+		"new_referrals_today": newToday,
+	}, nil
 }
 
 // ==================== REWARDS SERVICE METHODS ====================

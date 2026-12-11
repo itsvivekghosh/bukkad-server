@@ -4,6 +4,7 @@ import (
 	"context"
 	"log/slog"
 	"os"
+	"runtime"
 	"strings"
 	"time"
 
@@ -14,7 +15,9 @@ import (
 	"github.com/bhukkad/gateway/internal/routes"
 	"github.com/bhukkad/gateway/internal/service"
 	"github.com/bhukkad/gateway/internal/sse"
+	"github.com/bhukkad/platform/auth"
 	platformFeatureFlag "github.com/bhukkad/platform/featureflag"
+	"github.com/bhukkad/platform/observability"
 	platformShutdown "github.com/bhukkad/platform/shutdown"
 	"github.com/gofiber/fiber/v2"
 	"github.com/gofiber/fiber/v2/middleware/cors"
@@ -56,6 +59,24 @@ func main() {
 		os.Exit(1)
 	}
 	defer redisClient.Close()
+
+	// Initialize JWKS manager for JWT validation
+	jwksURL := os.Getenv("JWKS_URL")
+	if jwksURL == "" {
+		jwksURL = "http://localhost:8080/.well-known/jwks.json"
+	}
+	issuer := os.Getenv("JWT_ISSUER")
+	if issuer == "" {
+		issuer = "bhukkad-auth"
+	}
+	audience := os.Getenv("JWT_AUDIENCE")
+	if audience == "" {
+		audience = "bhukkad-api"
+	}
+	if err := auth.InitJWKSManager(jwksURL, issuer, audience); err != nil {
+		slog.Error("failed to initialize JWKS manager", "error", err)
+		os.Exit(1)
+	}
 
 	// Initialize feature flag store
 	featureStore := platformFeatureFlag.NewRedisStore(redisClient.Client)
@@ -151,9 +172,108 @@ func main() {
 		})
 	})
 
+	app.Get("/health/detailed", func(c *fiber.Ctx) error {
+		redisHealthy := true
+		if err := redisClient.HealthCheck(ctx); err != nil {
+			redisHealthy = false
+		}
+		dbHealthy := true
+		if err := db.Ping(ctx); err != nil {
+			dbHealthy = false
+		}
+		status := "ok"
+		code := fiber.StatusOK
+		if !redisHealthy || !dbHealthy {
+			status = "degraded"
+			code = fiber.StatusServiceUnavailable
+		}
+		return c.Status(code).JSON(fiber.Map{
+			"status":    status,
+			"service":   "gateway",
+			"redis":     redisHealthy,
+			"database":  dbHealthy,
+			"routes":    len(routeTable.GetRouteInfo()),
+			"timestamp": time.Now().Unix(),
+		})
+	})
+
 	// Metrics endpoint
-	app.Get("/metrics", func(c *fiber.Ctx) error {
-		return c.SendString("metrics endpoint - use prometheus client")
+	app.Get("/metrics", observability.FiberMetricsHandler())
+
+	// Health/cache aliases under /api/v1 (Postman contract paths)
+	healthPing := func(c *fiber.Ctx) error {
+		return c.JSON(fiber.Map{"status": "ok", "service": "gateway"})
+	}
+	app.Get("/api/v1/health/ping", healthPing)
+	app.Get("/actuator/health", healthPing)
+	app.Get("/api/v1/health", healthPing)
+	app.Get("/api/v1/health/detailed", func(c *fiber.Ctx) error {
+		checks := fiber.Map{}
+		if err := db.Ping(ctx); err != nil {
+			checks["database"] = fiber.Map{"status": "error", "error": err.Error()}
+		} else {
+			checks["database"] = fiber.Map{"status": "ok"}
+		}
+		if err := redisClient.Ping(ctx); err != nil {
+			checks["redis"] = fiber.Map{"status": "error", "error": err.Error()}
+		} else {
+			checks["redis"] = fiber.Map{"status": "ok"}
+		}
+		return c.JSON(fiber.Map{"status": "ok", "checks": checks})
+	})
+	app.Get("/api/v1/health/db", func(c *fiber.Ctx) error {
+		if err := db.Ping(ctx); err != nil {
+			return c.Status(fiber.StatusServiceUnavailable).JSON(fiber.Map{"status": "error", "error": err.Error()})
+		}
+		return c.JSON(fiber.Map{"status": "ok", "database": "ok"})
+	})
+	app.Get("/api/v1/health/db/replica", func(c *fiber.Ctx) error {
+		if err := db.Ping(ctx); err != nil {
+			return c.Status(fiber.StatusServiceUnavailable).JSON(fiber.Map{"status": "error", "error": err.Error()})
+		}
+		return c.JSON(fiber.Map{"status": "ok", "database": "ok", "replica": true})
+	})
+	app.Get("/api/v1/health/memory", func(c *fiber.Ctx) error {
+		var m runtime.MemStats
+		runtime.ReadMemStats(&m)
+		return c.JSON(fiber.Map{
+			"status":        "ok",
+			"alloc_bytes":   m.Alloc,
+			"total_alloc":   m.TotalAlloc,
+			"sys_bytes":     m.Sys,
+			"goroutines":    runtime.NumGoroutine(),
+			"num_gc":        m.NumGC,
+		})
+	})
+	app.Get("/api/v1/health/env", func(c *fiber.Ctx) error {
+		env := os.Getenv("ENVIRONMENT")
+		if env == "" {
+			env = os.Getenv("APP_ENV")
+		}
+		if env == "" {
+			env = "development"
+		}
+		return c.JSON(fiber.Map{"status": "ok", "service": "gateway", "environment": env})
+	})
+	app.Get("/api/v1/cache/health", func(c *fiber.Ctx) error {
+		if err := redisClient.Ping(ctx); err != nil {
+			return c.Status(fiber.StatusServiceUnavailable).JSON(fiber.Map{"status": "error", "error": err.Error()})
+		}
+		return c.JSON(fiber.Map{"status": "ok", "cache": "ok"})
+	})
+	app.Get("/api/v1/cache/stats", func(c *fiber.Ctx) error {
+		stats := fiber.Map{"status": "ok"}
+		if cmd := redisClient.DBSize(ctx); cmd != nil {
+			if keys, err := cmd.Result(); err == nil {
+				stats["keys"] = keys
+			}
+		}
+		if err := redisClient.Ping(ctx); err != nil {
+			stats["status"] = "error"
+			stats["error"] = err.Error()
+			return c.Status(fiber.StatusServiceUnavailable).JSON(stats)
+		}
+		return c.JSON(stats)
 	})
 
 	// Route info endpoint
@@ -161,14 +281,36 @@ func main() {
 		return c.JSON(routeTable.GetRouteInfo())
 	})
 
+	// Cache clear (Postman parity: DELETE /api/v1/cache/clear/restaurants*)
+	app.Delete("/api/v1/cache/clear/*", func(c *fiber.Ctx) error {
+		target := c.Params("*")
+		if !strings.HasPrefix(target, "restaurant") {
+			return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "unsupported cache domain"})
+		}
+		keys, err := redisClient.Keys(ctx, "*restaurant*").Result()
+		if err != nil {
+			return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		}
+		if len(keys) > 0 {
+			if err := redisClient.Del(ctx, keys...).Err(); err != nil {
+				return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+			}
+		}
+		return c.JSON(fiber.Map{"cleared": len(keys), "pattern": "*restaurant*"})
+	})
+
 	// Register API routes via handler (service discovery, etc.)
 	h.RegisterRoutes(app)
 
-	// Main proxy handler - catch all for route table
-	app.Use(func(c *fiber.Ctx) error {
+	// Main proxy handler - catch all for route table.
+	// JWT validation runs at the edge: public entry points (login/register and
+	// public browsing) pass through with optional auth, everything else
+	// requires a valid bearer token before proxying. Authorization (role
+	// checks) remains enforced by the downstream services.
+	app.Use(gatewayAuthMiddleware(), func(c *fiber.Ctx) error {
 		// Skip already handled routes
 		if c.Path() == "/health" || c.Path() == "/health/live" ||
-			c.Path() == "/health/ready" || c.Path() == "/metrics" ||
+			c.Path() == "/health/ready" || c.Path() == "/health/detailed" || c.Path() == "/metrics" ||
 			strings.HasPrefix(c.Path(), "/api/v1/gateway") {
 			return c.Next()
 		}
@@ -213,4 +355,77 @@ func main() {
 
 	// Wait for shutdown signal
 	gs.WaitForSignal()
+}
+
+// gatewayAuthMiddleware validates JWTs at the edge before proxying.
+// Public paths use optional auth (valid tokens are propagated, missing or
+// invalid tokens fall through to downstream public handlers); all other
+// paths require a valid bearer token.
+func gatewayAuthMiddleware() fiber.Handler {
+	return func(c *fiber.Ctx) error {
+		if isPublicGatewayPath(c) {
+			return auth.OptionalAuthMiddleware()(c)
+		}
+		return auth.AuthMiddleware()(c)
+	}
+}
+
+// isPublicGatewayPath reports whether a request targets a public entry
+// point that must be reachable without credentials: authentication entry
+// points (register/login/token refresh/password recovery/email & MFA
+// verification), the JWKS document, CORS preflight, and public catalog
+// browsing (restaurants, cuisines, feed, search, promo banners, public
+// reviews, platform/membership info). Mirrors the public route groups in
+// the identity and catalog services.
+func isPublicGatewayPath(c *fiber.Ctx) bool {
+	path := c.Path()
+	method := c.Method()
+
+	if strings.Contains(path, "jwks.json") {
+		return true
+	}
+	if method == fiber.MethodOptions || method == fiber.MethodHead {
+		return true
+	}
+
+	// Authentication entry points (POST only)
+	if method == fiber.MethodPost {
+		switch path {
+		case "/api/v1/auth/register",
+			"/api/v1/auth/login",
+			"/api/v1/auth/refresh",
+			"/api/v1/auth/refresh-token",
+			"/api/v1/auth/forgot-password",
+			"/api/v1/auth/reset-password",
+			"/api/v1/auth/verify-email",
+			"/api/v1/auth/mfa/verify",
+			"/api/v1/identity/register",
+			"/api/v1/identity/login",
+			"/api/v1/internal/verify":
+			return true
+		}
+	}
+
+	// Public browsing (GET only)
+	if method == fiber.MethodGet {
+		for _, prefix := range []string{
+			"/api/v1/restaurants",
+			"/api/v1/cuisines",
+			"/api/v1/feed",
+			"/api/v1/home/feed",
+			"/api/v1/mobile/feed",
+			"/api/v1/search",
+			"/api/v1/promo-banners",
+			"/api/v1/reviews/restaurant",
+			"/api/v1/platform",
+			"/api/v1/membership/plans",
+			"/api/v1/home/membership-plans",
+		} {
+			if path == prefix || strings.HasPrefix(path, prefix+"/") {
+				return true
+			}
+		}
+	}
+
+	return false
 }

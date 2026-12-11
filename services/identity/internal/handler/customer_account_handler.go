@@ -5,6 +5,7 @@ import (
 
 	"github.com/bhukkad/identity/internal/service"
 	"github.com/gofiber/fiber/v2"
+	"github.com/google/uuid"
 )
 
 type CustomerAccountHandler struct {
@@ -29,7 +30,7 @@ func NewCustomerAccountHandler(
 }
 
 func (h *CustomerAccountHandler) RegisterRoutes(router fiber.Router) {
-	account := router.Group("/api/v1/customers/me/account")
+	account := router.Group("/customers/me/account")
 	account.Get("/notification-preferences", h.GetNotificationPreferences)
 	account.Put("/notification-preferences", h.UpdateNotificationPreferences)
 	account.Get("/membership/status", h.GetMembershipStatus)
@@ -91,7 +92,16 @@ func (h *CustomerAccountHandler) ExportCompliance(c *fiber.Ctx) error {
 }
 
 func (h *CustomerAccountHandler) GetDataExport(c *fiber.Ctx) error {
-	userID := c.Locals("user_id").(string)
-	// Would call service to get full data export
-	return c.JSON(fiber.Map{"message": "data export", "user_id": userID})
+	userIDStr := c.Locals("user_id").(string)
+	userID, err := uuid.Parse(userIDStr)
+	if err != nil {
+		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "invalid user ID"})
+	}
+
+	data, err := h.userService.GetUserDataForExport(c.Context(), userID)
+	if err != nil {
+		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+	}
+
+	return c.JSON(data)
 }

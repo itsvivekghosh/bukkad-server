@@ -2,11 +2,13 @@ package repository
 
 import (
 	"context"
+	"encoding/json"
 	"time"
 
 	"github.com/bhukkad/catalog/internal/model"
 	"github.com/bhukkad/catalog/internal/infrastructure/database"
 	"github.com/google/uuid"
+	"github.com/redis/go-redis/v9"
 )
 
 // StockReservationRepository handles stock reservation operations with Redis mirror
@@ -24,12 +26,13 @@ type StockReservationRepository interface {
 }
 
 type stockReservationRepository struct {
-	db *database.Pool
+	db    *database.Pool
+	redis *redis.Client
 }
 
-// NewStockReservationRepository constructs a StockReservationRepository backed by pgx.
-func NewStockReservationRepository(db *database.Pool) StockReservationRepository {
-	return &stockReservationRepository{db: db}
+// NewStockReservationRepository constructs a StockReservationRepository backed by pgx and Redis.
+func NewStockReservationRepository(db *database.Pool, redisClient *redis.Client) StockReservationRepository {
+	return &stockReservationRepository{db: db, redis: redisClient}
 }
 
 const stockReservationColumns = `id, menu_item_id, quantity, order_id, status, expires_at, created_at, updated_at`
@@ -46,12 +49,39 @@ func scanStockReservation(row interface{ Scan(...interface{}) error }) (*model.S
 func (r *stockReservationRepository) CreateStockReservation(ctx context.Context, reservation *model.StockReservation) error {
 	query := `INSERT INTO stock_reservations (id, menu_item_id, quantity, order_id, status, expires_at, created_at, updated_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`
 	_, err := r.db.GetPool().Exec(ctx, query, reservation.ID, reservation.MenuItemID, reservation.Quantity, reservation.OrderID, reservation.Status, reservation.ExpiresAt, reservation.CreatedAt, reservation.UpdatedAt)
-	return err
+	if err != nil {
+		return err
+	}
+
+	// Cache the new reservation
+	if r.redis != nil {
+		r.SetReservationCache(ctx, reservation)
+	}
+
+	return nil
 }
 
 func (r *stockReservationRepository) GetStockReservationByID(ctx context.Context, id uuid.UUID) (*model.StockReservation, error) {
+	// Try cache first
+	if r.redis != nil {
+		cached, err := r.GetReservationCache(ctx, id)
+		if err == nil && cached != nil {
+			return cached, nil
+		}
+	}
+
 	query := `SELECT ` + stockReservationColumns + ` FROM stock_reservations WHERE id = $1`
-	return scanStockReservation(r.db.GetPool().QueryRow(ctx, query, id))
+	reservation, err := scanStockReservation(r.db.GetPool().QueryRow(ctx, query, id))
+	if err != nil {
+		return nil, err
+	}
+
+	// Cache the result
+	if r.redis != nil && reservation != nil {
+		r.SetReservationCache(ctx, reservation)
+	}
+
+	return reservation, nil
 }
 
 func (r *stockReservationRepository) ListStockReservationsByMenuItem(ctx context.Context, menuItemID uuid.UUID) ([]*model.StockReservation, error) {
@@ -95,7 +125,16 @@ func (r *stockReservationRepository) ListStockReservationsByOrder(ctx context.Co
 func (r *stockReservationRepository) UpdateStockReservationStatus(ctx context.Context, id uuid.UUID, status string) error {
 	query := `UPDATE stock_reservations SET status = $2, updated_at = $3 WHERE id = $1`
 	_, err := r.db.GetPool().Exec(ctx, query, id, status, time.Now())
-	return err
+	if err != nil {
+		return err
+	}
+
+	// Invalidate cache
+	if r.redis != nil {
+		r.DeleteReservationCache(ctx, id)
+	}
+
+	return nil
 }
 
 func (r *stockReservationRepository) DeleteExpiredReservations(ctx context.Context, before time.Time) (int64, error) {
@@ -107,19 +146,39 @@ func (r *stockReservationRepository) DeleteExpiredReservations(ctx context.Conte
 	return result.RowsAffected(), nil
 }
 
-// Redis mirror methods - placeholder implementations
-// In production, these would use a Redis client
+// Redis mirror methods - using Redis client
 func (r *stockReservationRepository) SetReservationCache(ctx context.Context, reservation *model.StockReservation) error {
-	// TODO: Implement Redis caching
-	return nil
+	if r.redis == nil {
+		return nil
+	}
+	data, err := json.Marshal(reservation)
+	if err != nil {
+		return err
+	}
+	key := "stock_reservation:" + reservation.ID.String()
+	return r.redis.Set(ctx, key, data, 10*time.Minute).Err()
 }
 
 func (r *stockReservationRepository) GetReservationCache(ctx context.Context, id uuid.UUID) (*model.StockReservation, error) {
-	// TODO: Implement Redis caching
-	return nil, nil
+	if r.redis == nil {
+		return nil, nil
+	}
+	key := "stock_reservation:" + id.String()
+	data, err := r.redis.Get(ctx, key).Bytes()
+	if err != nil {
+		return nil, err
+	}
+	var reservation model.StockReservation
+	if err := json.Unmarshal(data, &reservation); err != nil {
+		return nil, err
+	}
+	return &reservation, nil
 }
 
 func (r *stockReservationRepository) DeleteReservationCache(ctx context.Context, id uuid.UUID) error {
-	// TODO: Implement Redis caching
-	return nil
+	if r.redis == nil {
+		return nil
+	}
+	key := "stock_reservation:" + id.String()
+	return r.redis.Del(ctx, key).Err()
 }

@@ -3,6 +3,7 @@ package handler
 import (
 	"github.com/bhukkad/identity/internal/service"
 	"github.com/gofiber/fiber/v2"
+	"github.com/google/uuid"
 )
 
 type UserHandler struct {
@@ -14,7 +15,7 @@ func NewUserHandler(userService *service.UserService) *UserHandler {
 }
 
 func (h *UserHandler) RegisterRoutes(router fiber.Router) {
-	admin := router.Group("/api/v1/internal/admin")
+	admin := router.Group("/internal/admin")
 	admin.Get("/users", h.ListUsers)
 	admin.Get("/users/:userId", h.GetUserByID)
 	admin.Put("/users/:userId/verify", h.VerifyUser)
@@ -80,8 +81,11 @@ func (h *UserHandler) DeactivateUser(c *fiber.Ctx) error {
 }
 
 func (h *UserHandler) EraseUser(c *fiber.Ctx) error {
-	userID := c.Params("userId")
-	if err := h.userService.EraseUser(c.Context(), userID); err != nil {
+	userID, err := uuid.Parse(c.Params("userId"))
+	if err != nil {
+		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "invalid user ID"})
+	}
+	if err := h.userService.EraseUserData(c.Context(), userID); err != nil {
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
 	}
 	return c.JSON(fiber.Map{"message": "user erased"})

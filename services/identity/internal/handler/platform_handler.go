@@ -14,9 +14,14 @@ func NewPlatformHandler(platformService *service.PlatformService) *PlatformHandl
 }
 
 func (h *PlatformHandler) RegisterRoutes(router fiber.Router) {
-	platform := router.Group("/api/v1/platform")
+	platform := router.Group("/platform")
+	platform.Get("/status", h.GetPlatformStatus)
 	platform.Get("/cities", h.GetPlatformCities)
 	platform.Get("/tenants/:domain", h.GetTenantByDomain)
+}
+
+func (h *PlatformHandler) GetPlatformStatus(c *fiber.Ctx) error {
+	return c.JSON(fiber.Map{"status": "ok", "service": "identity"})
 }
 
 func (h *PlatformHandler) GetPlatformCities(c *fiber.Ctx) error {

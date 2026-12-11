@@ -9,30 +9,45 @@ import (
 
 // Restaurant represents a restaurant
 type Restaurant struct {
-	ID          uuid.UUID        `json:"id" db:"id"`
-	Name        string           `json:"name" db:"name"`
-	Description *string          `json:"description,omitempty" db:"description"`
-	Address     string           `json:"address" db:"address"`
-	City        string           `json:"city" db:"city"`
-	State       string           `json:"state" db:"state"`
-	Pincode     *string          `json:"pincode,omitempty" db:"pincode"`
-	Latitude    *decimal.Decimal `json:"latitude,omitempty" db:"latitude"`
-	Longitude   *decimal.Decimal `json:"longitude,omitempty" db:"longitude"`
-	Phone       *string          `json:"phone,omitempty" db:"phone"`
-	Email       *string          `json:"email,omitempty" db:"email"`
-	ImageURL    *string          `json:"image_url,omitempty" db:"image_url"`
-	IsActive    bool             `json:"is_active" db:"is_active"`
-	IsOpen      bool             `json:"is_open" db:"is_open"`
-	Rating      *decimal.Decimal `json:"rating,omitempty" db:"rating"`
-	ReviewCount *int             `json:"review_count,omitempty" db:"review_count"`
-	MinOrder    *decimal.Decimal `json:"min_order,omitempty" db:"min_order"`
-	DeliveryFee *decimal.Decimal `json:"delivery_fee,omitempty" db:"delivery_fee"`
-	DeliveryTime *int            `json:"delivery_time,omitempty" db:"delivery_time"`
-	Cuisines    []string         `json:"cuisines,omitempty" db:"cuisines"`
-	Tags        []string         `json:"tags,omitempty" db:"tags"`
-	OpeningHours *string         `json:"opening_hours,omitempty" db:"opening_hours"`
-	CreatedAt   time.Time        `json:"created_at" db:"created_at"`
-	UpdatedAt   time.Time        `json:"updated_at" db:"updated_at"`
+	ID             uuid.UUID        `json:"id" db:"id"`
+	Name           string           `json:"name" db:"name"`
+	Description    *string          `json:"description,omitempty" db:"description"`
+	Address        string           `json:"address" db:"address"`
+	City           string           `json:"city" db:"city"`
+	State          string           `json:"state" db:"state"`
+	Pincode        *string          `json:"pincode,omitempty" db:"pincode"`
+	Latitude       *decimal.Decimal `json:"latitude,omitempty" db:"latitude"`
+	Longitude      *decimal.Decimal `json:"longitude,omitempty" db:"longitude"`
+	Phone          *string          `json:"phone,omitempty" db:"phone"`
+	Email          *string          `json:"email,omitempty" db:"email"`
+	ImageURL       *string          `json:"image_url,omitempty" db:"image_url"`
+	IsActive       bool             `json:"is_active" db:"is_active"`
+	IsOpen         bool             `json:"is_open" db:"is_open"`
+	Rating         *decimal.Decimal `json:"rating,omitempty" db:"rating"`
+	ReviewCount    *int             `json:"review_count,omitempty" db:"review_count"`
+	MinOrder       *decimal.Decimal `json:"min_order,omitempty" db:"min_order"`
+	DeliveryFee    *decimal.Decimal `json:"delivery_fee,omitempty" db:"delivery_fee"`
+	DeliveryTime   *int             `json:"delivery_time,omitempty" db:"delivery_time"`
+	Cuisines       []string         `json:"cuisines,omitempty" db:"cuisines"`
+	Tags           []string         `json:"tags,omitempty" db:"tags"`
+	OpeningHours   *string          `json:"opening_hours,omitempty" db:"opening_hours"`
+	OwnerID        *int64           `json:"owner_id,omitempty" db:"owner_id"`
+	BusyMode       bool             `json:"busy_mode" db:"busy_mode"`
+	BusyUntil      *time.Time       `json:"busy_until,omitempty" db:"busy_until"`
+	CommissionRate *decimal.Decimal `json:"commission_rate,omitempty" db:"commission_rate"`
+	CreatedAt      time.Time        `json:"created_at" db:"created_at"`
+	UpdatedAt      time.Time        `json:"updated_at" db:"updated_at"`
+}
+
+// Customer represents a restaurant customer/owner
+type Customer struct {
+	ID        uuid.UUID `json:"id" db:"id"`
+	Email     string    `json:"email" db:"email"`
+	FirstName string    `json:"first_name" db:"first_name"`
+	LastName  string    `json:"last_name" db:"last_name"`
+	Phone     string    `json:"phone,omitempty" db:"phone"`
+	CreatedAt time.Time `json:"created_at" db:"created_at"`
+	UpdatedAt time.Time `json:"updated_at" db:"updated_at"`
 }
 
 // Cuisine represents a cuisine type
@@ -60,93 +75,93 @@ type Category struct {
 
 // MenuItem represents a menu item
 type MenuItem struct {
-	ID            uuid.UUID       `json:"id" db:"id"`
-	RestaurantID  uuid.UUID       `json:"restaurant_id" db:"restaurant_id"`
-	CategoryID    uuid.UUID       `json:"category_id" db:"category_id"`
-	Name          string          `json:"name" db:"name"`
-	Description   *string         `json:"description,omitempty" db:"description"`
-	ImageURL      *string         `json:"image_url,omitempty" db:"image_url"`
-	Price         decimal.Decimal `json:"price" db:"price"`
+	ID            uuid.UUID        `json:"id" db:"id"`
+	RestaurantID  uuid.UUID        `json:"restaurant_id" db:"restaurant_id"`
+	CategoryID    uuid.UUID        `json:"category_id" db:"category_id"`
+	Name          string           `json:"name" db:"name"`
+	Description   *string          `json:"description,omitempty" db:"description"`
+	ImageURL      *string          `json:"image_url,omitempty" db:"image_url"`
+	Price         decimal.Decimal  `json:"price" db:"price"`
 	OriginalPrice *decimal.Decimal `json:"original_price,omitempty" db:"original_price"`
-	IsVeg         bool            `json:"is_veg" db:"is_veg"`
-	IsActive      bool            `json:"is_active" db:"is_active"`
-	IsAvailable   bool            `json:"is_available" db:"is_available"`
-	SortOrder     int             `json:"sort_order" db:"sort_order"`
-	Tags          []string        `json:"tags,omitempty" db:"tags"`
-	NutritionInfo NutritionInfo   `json:"nutrition_info,omitempty" db:"nutrition_info"`
-	CreatedAt     time.Time       `json:"created_at" db:"created_at"`
-	UpdatedAt     time.Time       `json:"updated_at" db:"updated_at"`
+	IsVeg         bool             `json:"is_veg" db:"is_veg"`
+	IsActive      bool             `json:"is_active" db:"is_active"`
+	IsAvailable   bool             `json:"is_available" db:"is_available"`
+	SortOrder     int              `json:"sort_order" db:"sort_order"`
+	Tags          []string         `json:"tags,omitempty" db:"tags"`
+	NutritionInfo NutritionInfo    `json:"nutrition_info,omitempty" db:"nutrition_info"`
+	CreatedAt     time.Time        `json:"created_at" db:"created_at"`
+	UpdatedAt     time.Time        `json:"updated_at" db:"updated_at"`
 }
 
 // NutritionInfo represents nutritional information
 type NutritionInfo struct {
-	Calories       int     `json:"calories,omitempty"`
-	Protein        float64 `json:"protein,omitempty"`
-	Carbohydrates  float64 `json:"carbohydrates,omitempty"`
-	Fat            float64 `json:"fat,omitempty"`
-	Fiber          float64 `json:"fiber,omitempty"`
-	Sugar          float64 `json:"sugar,omitempty"`
-	Sodium         float64 `json:"sodium,omitempty"`
+	Calories      int     `json:"calories,omitempty"`
+	Protein       float64 `json:"protein,omitempty"`
+	Carbohydrates float64 `json:"carbohydrates,omitempty"`
+	Fat           float64 `json:"fat,omitempty"`
+	Fiber         float64 `json:"fiber,omitempty"`
+	Sugar         float64 `json:"sugar,omitempty"`
+	Sodium        float64 `json:"sodium,omitempty"`
 }
 
 // MenuItemVariant represents a variant of a menu item
 type MenuItemVariant struct {
-	ID          uuid.UUID       `json:"id" db:"id"`
-	MenuItemID  uuid.UUID       `json:"menu_item_id" db:"menu_item_id"`
-	Name        string          `json:"name" db:"name"`
-	Price       decimal.Decimal `json:"price" db:"price"`
-	IsDefault   bool            `json:"is_default" db:"is_default"`
-	IsActive    bool            `json:"is_active" db:"is_active"`
-	SortOrder   int             `json:"sort_order" db:"sort_order"`
-	CreatedAt   time.Time       `json:"created_at" db:"created_at"`
-	UpdatedAt   time.Time       `json:"updated_at" db:"updated_at"`
+	ID         uuid.UUID       `json:"id" db:"id"`
+	MenuItemID uuid.UUID       `json:"menu_item_id" db:"menu_item_id"`
+	Name       string          `json:"name" db:"name"`
+	Price      decimal.Decimal `json:"price" db:"price"`
+	IsDefault  bool            `json:"is_default" db:"is_default"`
+	IsActive   bool            `json:"is_active" db:"is_active"`
+	SortOrder  int             `json:"sort_order" db:"sort_order"`
+	CreatedAt  time.Time       `json:"created_at" db:"created_at"`
+	UpdatedAt  time.Time       `json:"updated_at" db:"updated_at"`
 }
 
 // Inventory represents inventory for a menu item
 type Inventory struct {
-	ID           uuid.UUID `json:"id" db:"id"`
-	MenuItemID   uuid.UUID `json:"menu_item_id" db:"menu_item_id"`
-	Quantity     int       `json:"quantity" db:"quantity"`
-	ReservedQty  int       `json:"reserved_qty" db:"reserved_qty"`
-	LowStockThreshold int  `json:"low_stock_threshold" db:"low_stock_threshold"`
-	IsTracked    bool      `json:"is_tracked" db:"is_tracked"`
-	CreatedAt    time.Time `json:"created_at" db:"created_at"`
-	UpdatedAt    time.Time `json:"updated_at" db:"updated_at"`
+	ID                uuid.UUID `json:"id" db:"id"`
+	MenuItemID        uuid.UUID `json:"menu_item_id" db:"menu_item_id"`
+	Quantity          int       `json:"quantity" db:"quantity"`
+	ReservedQty       int       `json:"reserved_qty" db:"reserved_qty"`
+	LowStockThreshold int       `json:"low_stock_threshold" db:"low_stock_threshold"`
+	IsTracked         bool      `json:"is_tracked" db:"is_tracked"`
+	CreatedAt         time.Time `json:"created_at" db:"created_at"`
+	UpdatedAt         time.Time `json:"updated_at" db:"updated_at"`
 }
 
 // RestaurantSearchFilter represents filters for restaurant search
 type RestaurantSearchFilter struct {
-	Query       string
-	Cuisines    []string
-	Tags        []string
-	Latitude    decimal.Decimal
-	Longitude   decimal.Decimal
-	RadiusKm    float64
-	MinRating   float64
+	Query           string
+	Cuisines        []string
+	Tags            []string
+	Latitude        decimal.Decimal
+	Longitude       decimal.Decimal
+	RadiusKm        float64
+	MinRating       float64
 	MaxDeliveryTime int
-	IsOpen      *bool
-	MinOrder    decimal.Decimal
-	MaxDeliveryFee decimal.Decimal
-	Page        int
-	PageSize    int
-	SortBy      string // rating, delivery_time, delivery_fee, min_order
-	SortOrder   string // asc, desc
+	IsOpen          *bool
+	MinOrder        decimal.Decimal
+	MaxDeliveryFee  decimal.Decimal
+	Page            int
+	PageSize        int
+	SortBy          string // rating, delivery_time, delivery_fee, min_order
+	SortOrder       string // asc, desc
 }
 
 // MenuItemSearchFilter represents filters for menu item search
 type MenuItemSearchFilter struct {
-	Query       string
+	Query        string
 	RestaurantID uuid.UUID
 	CategoryID   uuid.UUID
-	IsVeg       *bool
-	MinPrice    decimal.Decimal
-	MaxPrice    decimal.Decimal
-	Tags        []string
-	IsAvailable *bool
-	Page        int
-	PageSize    int
-	SortBy      string // price, rating, name
-	SortOrder   string // asc, desc
+	IsVeg        *bool
+	MinPrice     decimal.Decimal
+	MaxPrice     decimal.Decimal
+	Tags         []string
+	IsAvailable  *bool
+	Page         int
+	PageSize     int
+	SortBy       string // price, rating, name
+	SortOrder    string // asc, desc
 }
 
 // ReviewStatus represents the moderation status of a review.
@@ -164,8 +179,10 @@ type Review struct {
 	ID             uuid.UUID    `json:"id" db:"id"`
 	RestaurantID   uuid.UUID    `json:"restaurant_id" db:"restaurant_id"`
 	CustomerID     uuid.UUID    `json:"customer_id" db:"customer_id"`
-	Rating         int          `json:"rating" db:"rating"`               // 1-5 overall
-	Comment        string       `json:"comment,omitempty" db:"comment"`   // text body
+	MenuItemID     *uuid.UUID   `json:"menu_item_id,omitempty" db:"menu_item_id"`
+	OrderID        *uuid.UUID   `json:"order_id,omitempty" db:"order_id"`
+	Rating         int          `json:"rating" db:"rating"`             // 1-5 overall
+	Comment        string       `json:"comment,omitempty" db:"comment"` // text body
 	FoodRating     *int         `json:"food_rating,omitempty" db:"food_rating"`
 	DeliveryRating *int         `json:"delivery_rating,omitempty" db:"delivery_rating"`
 	Images         []string     `json:"images,omitempty" db:"images"`
@@ -206,15 +223,15 @@ type Rating struct {
 
 // Image represents an image for a restaurant or menu item
 type Image struct {
-	ID          uuid.UUID `json:"id" db:"id"`
-	EntityType  string    `json:"entity_type" db:"entity_type"` // restaurant, menu_item
-	EntityID    uuid.UUID `json:"entity_id" db:"entity_id"`
-	URL         string    `json:"url" db:"url"`
-	AltText     string    `json:"alt_text,omitempty" db:"alt_text"`
-	SortOrder   int       `json:"sort_order" db:"sort_order"`
-	IsPrimary   bool      `json:"is_primary" db:"is_primary"`
-	CreatedAt   time.Time `json:"created_at" db:"created_at"`
-	UpdatedAt   time.Time `json:"updated_at" db:"updated_at"`
+	ID         uuid.UUID `json:"id" db:"id"`
+	EntityType string    `json:"entity_type" db:"entity_type"` // restaurant, menu_item
+	EntityID   uuid.UUID `json:"entity_id" db:"entity_id"`
+	URL        string    `json:"url" db:"url"`
+	AltText    string    `json:"alt_text,omitempty" db:"alt_text"`
+	SortOrder  int       `json:"sort_order" db:"sort_order"`
+	IsPrimary  bool      `json:"is_primary" db:"is_primary"`
+	CreatedAt  time.Time `json:"created_at" db:"created_at"`
+	UpdatedAt  time.Time `json:"updated_at" db:"updated_at"`
 }
 
 // SearchFilter represents a generic search filter
@@ -396,13 +413,13 @@ type StockReservationRequest struct {
 
 // PromoBanner represents a promotional banner displayed on the home feed.
 type PromoBanner struct {
-	ID        uuid.UUID  `json:"id" db:"id"`
-	Title     string     `json:"title" db:"title"`
-	ImageURL  *string    `json:"image_url,omitempty" db:"image_url"`
+	ID         uuid.UUID  `json:"id" db:"id"`
+	Title      string     `json:"title" db:"title"`
+	ImageURL   *string    `json:"image_url,omitempty" db:"image_url"`
 	CampaignID *uuid.UUID `json:"campaign_id,omitempty" db:"campaign_id"`
-	IsActive  bool       `json:"is_active" db:"is_active"`
-	CreatedAt time.Time  `json:"created_at" db:"created_at"`
-	UpdatedAt time.Time  `json:"updated_at" db:"updated_at"`
+	IsActive   bool       `json:"is_active" db:"is_active"`
+	CreatedAt  time.Time  `json:"created_at" db:"created_at"`
+	UpdatedAt  time.Time  `json:"updated_at" db:"updated_at"`
 }
 
 // SearchSuggestion represents a unified autocomplete suggestion with type.
@@ -421,37 +438,36 @@ type UnifiedSearchResponse struct {
 
 // RestaurantSearchResult represents a restaurant in search results.
 type RestaurantSearchResult struct {
-	ID              uuid.UUID        `json:"id"`
-	Name            string           `json:"name"`
-	Description     string           `json:"description,omitempty"`
-	ImageURL        *string          `json:"image_url,omitempty"`
-	IsOpen          bool             `json:"is_open"`
-	IsActive        bool             `json:"is_active"`
-	AverageRating   *decimal.Decimal `json:"average_rating,omitempty"`
-	TotalReviews    *int             `json:"total_reviews,omitempty"`
-	CuisineSummary  string           `json:"cuisine_summary,omitempty"`
-	DistanceKm      *float64         `json:"distance_km,omitempty"`
+	ID             uuid.UUID        `json:"id"`
+	Name           string           `json:"name"`
+	Description    string           `json:"description,omitempty"`
+	ImageURL       *string          `json:"image_url,omitempty"`
+	IsOpen         bool             `json:"is_open"`
+	IsActive       bool             `json:"is_active"`
+	AverageRating  *decimal.Decimal `json:"average_rating,omitempty"`
+	TotalReviews   *int             `json:"total_reviews,omitempty"`
+	CuisineSummary string           `json:"cuisine_summary,omitempty"`
+	DistanceKm     *float64         `json:"distance_km,omitempty"`
 }
 
 // MenuItemSearchResult represents a menu item in search results.
 type MenuItemSearchResult struct {
-	ID                 uuid.UUID        `json:"id"`
-	Name               string           `json:"name"`
-	Description        *string          `json:"description,omitempty"`
-	CategoryName       string           `json:"category_name,omitempty"`
-	Price              decimal.Decimal  `json:"price"`
-	OriginalPrice      *decimal.Decimal `json:"original_price,omitempty"`
-	DiscountPercentage *decimal.Decimal `json:"discount_percentage,omitempty"`
-	Available          bool             `json:"available"`
-	FoodType           string           `json:"food_type,omitempty"` // VEG, NON_VEG
-	IsVeg              bool             `json:"is_veg"`
-	ImageURL           *string          `json:"image_url,omitempty"`
-	PreparationTime    int              `json:"preparation_time,omitempty"`
-	Bestseller         bool             `json:"bestseller"`
-	RestaurantName     string           `json:"restaurant_name,omitempty"`
-	RestaurantDistanceKm *float64       `json:"restaurant_distance_km,omitempty"`
+	ID                   uuid.UUID        `json:"id"`
+	Name                 string           `json:"name"`
+	Description          *string          `json:"description,omitempty"`
+	CategoryName         string           `json:"category_name,omitempty"`
+	Price                decimal.Decimal  `json:"price"`
+	OriginalPrice        *decimal.Decimal `json:"original_price,omitempty"`
+	DiscountPercentage   *decimal.Decimal `json:"discount_percentage,omitempty"`
+	Available            bool             `json:"available"`
+	FoodType             string           `json:"food_type,omitempty"` // VEG, NON_VEG
+	IsVeg                bool             `json:"is_veg"`
+	ImageURL             *string          `json:"image_url,omitempty"`
+	PreparationTime      int              `json:"preparation_time,omitempty"`
+	Bestseller           bool             `json:"bestseller"`
+	RestaurantName       string           `json:"restaurant_name,omitempty"`
+	RestaurantDistanceKm *float64         `json:"restaurant_distance_km,omitempty"`
 }
-
 
 // ============================================================================
 // Dynamic Pricing / Inventory Alert / Tenant / Bulk Models
@@ -468,19 +484,19 @@ type DynamicPricingRule struct {
 }
 
 type InventoryAlert struct {
-	ID            uuid.UUID `json:"id" db:"id"`
-	MenuItemID    uuid.UUID `json:"menu_item_id" db:"menu_item_id"`
-	CurrentStock  int       `json:"current_stock" db:"current_stock"`
-	Threshold     int       `json:"threshold" db:"threshold"`
-	Acknowledged  bool      `json:"acknowledged" db:"acknowledged"`
-	CreatedAt     time.Time `json:"created_at" db:"created_at"`
+	ID           uuid.UUID `json:"id" db:"id"`
+	MenuItemID   uuid.UUID `json:"menu_item_id" db:"menu_item_id"`
+	CurrentStock int       `json:"current_stock" db:"current_stock"`
+	Threshold    int       `json:"threshold" db:"threshold"`
+	Acknowledged bool      `json:"acknowledged" db:"acknowledged"`
+	CreatedAt    time.Time `json:"created_at" db:"created_at"`
 }
 
 type Tenant struct {
-	ID       uuid.UUID `json:"id" db:"id"`
-	Name     string    `json:"name" db:"name"`
-	Slug     string    `json:"slug" db:"slug"`
-	IsActive bool      `json:"is_active" db:"is_active"`
+	ID        uuid.UUID `json:"id" db:"id"`
+	Name      string    `json:"name" db:"name"`
+	Slug      string    `json:"slug" db:"slug"`
+	IsActive  bool      `json:"is_active" db:"is_active"`
 	CreatedAt time.Time `json:"created_at" db:"created_at"`
 	UpdatedAt time.Time `json:"updated_at" db:"updated_at"`
 }
@@ -494,11 +510,11 @@ type BulkMenuItem struct {
 
 // CommissionTier represents a commission tier
 type CommissionTier struct {
-	ID        string          `json:"id"`
-	Name      string          `json:"name"`
-	Rate      float64         `json:"rate"`
-	MinOrders int             `json:"min_orders"`
-	MaxOrders int             `json:"max_orders"`
+	ID        string  `json:"id"`
+	Name      string  `json:"name"`
+	Rate      float64 `json:"rate"`
+	MinOrders int     `json:"min_orders"`
+	MaxOrders int     `json:"max_orders"`
 }
 
 // RestaurantCommission represents commission details for a restaurant
@@ -537,59 +553,59 @@ type MenuItemSearchEntity struct {
 
 // RestaurantSearchEntity represents a restaurant in search index
 type RestaurantSearchEntity struct {
-	ID             uuid.UUID        `json:"id" db:"id"`
-	Name           string           `json:"name" db:"name"`
-	Description    *string          `json:"description,omitempty" db:"description"`
-	Address        string           `json:"address" db:"address"`
-	City           string           `json:"city" db:"city"`
-	State          string           `json:"state" db:"state"`
-	Pincode        *string          `json:"pincode,omitempty" db:"pincode"`
-	Latitude       *decimal.Decimal `json:"latitude,omitempty" db:"latitude"`
-	Longitude      *decimal.Decimal `json:"longitude,omitempty" db:"longitude"`
-	Phone          *string          `json:"phone,omitempty" db:"phone"`
-	Email          *string          `json:"email,omitempty" db:"email"`
-	ImageURL       *string          `json:"image_url,omitempty" db:"image_url"`
-	IsActive       bool             `json:"is_active" db:"is_active"`
-	IsOpen         bool             `json:"is_open" db:"is_open"`
-	Rating         *decimal.Decimal `json:"rating,omitempty" db:"rating"`
-	ReviewCount    *int             `json:"review_count,omitempty" db:"review_count"`
-	MinOrder       *decimal.Decimal `json:"min_order,omitempty" db:"min_order"`
-	DeliveryFee    *decimal.Decimal `json:"delivery_fee,omitempty" db:"delivery_fee"`
-	DeliveryTime   *int             `json:"delivery_time,omitempty" db:"delivery_time"`
-	Cuisines       []string         `json:"cuisines,omitempty" db:"cuisines"`
-	Tags           []string         `json:"tags,omitempty" db:"tags"`
-	OpeningHours   *string          `json:"opening_hours,omitempty" db:"opening_hours"`
-	CreatedAt      time.Time        `json:"created_at" db:"created_at"`
-	UpdatedAt      time.Time        `json:"updated_at" db:"updated_at"`
+	ID           uuid.UUID        `json:"id" db:"id"`
+	Name         string           `json:"name" db:"name"`
+	Description  *string          `json:"description,omitempty" db:"description"`
+	Address      string           `json:"address" db:"address"`
+	City         string           `json:"city" db:"city"`
+	State        string           `json:"state" db:"state"`
+	Pincode      *string          `json:"pincode,omitempty" db:"pincode"`
+	Latitude     *decimal.Decimal `json:"latitude,omitempty" db:"latitude"`
+	Longitude    *decimal.Decimal `json:"longitude,omitempty" db:"longitude"`
+	Phone        *string          `json:"phone,omitempty" db:"phone"`
+	Email        *string          `json:"email,omitempty" db:"email"`
+	ImageURL     *string          `json:"image_url,omitempty" db:"image_url"`
+	IsActive     bool             `json:"is_active" db:"is_active"`
+	IsOpen       bool             `json:"is_open" db:"is_open"`
+	Rating       *decimal.Decimal `json:"rating,omitempty" db:"rating"`
+	ReviewCount  *int             `json:"review_count,omitempty" db:"review_count"`
+	MinOrder     *decimal.Decimal `json:"min_order,omitempty" db:"min_order"`
+	DeliveryFee  *decimal.Decimal `json:"delivery_fee,omitempty" db:"delivery_fee"`
+	DeliveryTime *int             `json:"delivery_time,omitempty" db:"delivery_time"`
+	Cuisines     []string         `json:"cuisines,omitempty" db:"cuisines"`
+	Tags         []string         `json:"tags,omitempty" db:"tags"`
+	OpeningHours *string          `json:"opening_hours,omitempty" db:"opening_hours"`
+	CreatedAt    time.Time        `json:"created_at" db:"created_at"`
+	UpdatedAt    time.Time        `json:"updated_at" db:"updated_at"`
 }
 
 // RestaurantDocument represents a restaurant document for search (e.g., Elasticsearch)
 type RestaurantDocument struct {
-	ID            uuid.UUID        `json:"id"`
-	Name          string           `json:"name"`
-	Description   string           `json:"description,omitempty"`
-	Address       string           `json:"address"`
-	City          string           `json:"city"`
-	State         string           `json:"state"`
-	Pincode       string           `json:"pincode,omitempty"`
-	Latitude      float64          `json:"latitude,omitempty"`
-	Longitude     float64          `json:"longitude,omitempty"`
-	Phone         string           `json:"phone,omitempty"`
-	Email         string           `json:"email,omitempty"`
-	ImageURL      string           `json:"image_url,omitempty"`
-	IsActive      bool             `json:"is_active"`
-	IsOpen        bool             `json:"is_open"`
-	Rating        float64          `json:"rating,omitempty"`
-	ReviewCount   int              `json:"review_count,omitempty"`
-	MinOrder      float64          `json:"min_order,omitempty"`
-	DeliveryFee   float64          `json:"delivery_fee,omitempty"`
-	DeliveryTime  int              `json:"delivery_time,omitempty"`
-	Cuisines      []string         `json:"cuisines,omitempty"`
-	Tags          []string         `json:"tags,omitempty"`
-	OpeningHours  string           `json:"opening_hours,omitempty"`
-	CreatedAt     time.Time        `json:"created_at"`
-	UpdatedAt     time.Time        `json:"updated_at"`
-	Location      GeoLocation      `json:"location,omitempty"`
+	ID           uuid.UUID   `json:"id"`
+	Name         string      `json:"name"`
+	Description  string      `json:"description,omitempty"`
+	Address      string      `json:"address"`
+	City         string      `json:"city"`
+	State        string      `json:"state"`
+	Pincode      string      `json:"pincode,omitempty"`
+	Latitude     float64     `json:"latitude,omitempty"`
+	Longitude    float64     `json:"longitude,omitempty"`
+	Phone        string      `json:"phone,omitempty"`
+	Email        string      `json:"email,omitempty"`
+	ImageURL     string      `json:"image_url,omitempty"`
+	IsActive     bool        `json:"is_active"`
+	IsOpen       bool        `json:"is_open"`
+	Rating       float64     `json:"rating,omitempty"`
+	ReviewCount  int         `json:"review_count,omitempty"`
+	MinOrder     float64     `json:"min_order,omitempty"`
+	DeliveryFee  float64     `json:"delivery_fee,omitempty"`
+	DeliveryTime int         `json:"delivery_time,omitempty"`
+	Cuisines     []string    `json:"cuisines,omitempty"`
+	Tags         []string    `json:"tags,omitempty"`
+	OpeningHours string      `json:"opening_hours,omitempty"`
+	CreatedAt    time.Time   `json:"created_at"`
+	UpdatedAt    time.Time   `json:"updated_at"`
+	Location     GeoLocation `json:"location,omitempty"`
 }
 
 // GeoLocation represents a geographic location
@@ -600,42 +616,42 @@ type GeoLocation struct {
 
 // CustomizationChoice represents a customization choice for a menu item
 type CustomizationChoice struct {
-	ID          uuid.UUID `json:"id" db:"id"`
-	MenuItemID  uuid.UUID `json:"menu_item_id" db:"menu_item_id"`
-	Name        string    `json:"name" db:"name"`
-	IsRequired  bool      `json:"is_required" db:"is_required"`
-	MinChoices  int       `json:"min_choices" db:"min_choices"`
-	MaxChoices  int       `json:"max_choices" db:"max_choices"`
-	DisplayOrder int      `json:"display_order" db:"display_order"`
-	CreatedAt   time.Time `json:"created_at" db:"created_at"`
-	UpdatedAt   time.Time `json:"updated_at" db:"updated_at"`
+	ID           uuid.UUID `json:"id" db:"id"`
+	MenuItemID   uuid.UUID `json:"menu_item_id" db:"menu_item_id"`
+	Name         string    `json:"name" db:"name"`
+	IsRequired   bool      `json:"is_required" db:"is_required"`
+	MinChoices   int       `json:"min_choices" db:"min_choices"`
+	MaxChoices   int       `json:"max_choices" db:"max_choices"`
+	DisplayOrder int       `json:"display_order" db:"display_order"`
+	CreatedAt    time.Time `json:"created_at" db:"created_at"`
+	UpdatedAt    time.Time `json:"updated_at" db:"updated_at"`
 }
 
 // CustomizationOption represents a customization option within a choice
 type CustomizationOption struct {
-	ID          uuid.UUID       `json:"id" db:"id"`
-	ChoiceID    uuid.UUID       `json:"choice_id" db:"choice_id"`
-	Label       string          `json:"label" db:"label"`
-	PriceDelta  decimal.Decimal `json:"price_delta" db:"price_delta"`
-	IsDefault   bool            `json:"is_default" db:"is_default"`
-	DisplayOrder int            `json:"display_order" db:"display_order"`
-	CreatedAt   time.Time       `json:"created_at" db:"created_at"`
-	UpdatedAt   time.Time       `json:"updated_at" db:"updated_at"`
+	ID           uuid.UUID       `json:"id" db:"id"`
+	ChoiceID     uuid.UUID       `json:"choice_id" db:"choice_id"`
+	Label        string          `json:"label" db:"label"`
+	PriceDelta   decimal.Decimal `json:"price_delta" db:"price_delta"`
+	IsDefault    bool            `json:"is_default" db:"is_default"`
+	DisplayOrder int             `json:"display_order" db:"display_order"`
+	CreatedAt    time.Time       `json:"created_at" db:"created_at"`
+	UpdatedAt    time.Time       `json:"updated_at" db:"updated_at"`
 }
 
 // Experiment represents an A/B experiment configuration
 type Experiment struct {
-	ID           uuid.UUID `json:"id" db:"id"`
-	Key          string    `json:"key" db:"experiment_key"`
-	Name         string    `json:"name" db:"name"`
-	Description  string    `json:"description,omitempty" db:"description"`
-	Variants     []string  `json:"variants" db:"variants"`
-	TrafficSplit []int     `json:"traffic_split" db:"traffic_split"`
-	IsActive     bool      `json:"is_active" db:"is_active"`
+	ID           uuid.UUID  `json:"id" db:"id"`
+	Key          string     `json:"key" db:"experiment_key"`
+	Name         string     `json:"name" db:"name"`
+	Description  string     `json:"description,omitempty" db:"description"`
+	Variants     []string   `json:"variants" db:"variants"`
+	TrafficSplit []int      `json:"traffic_split" db:"traffic_split"`
+	IsActive     bool       `json:"is_active" db:"is_active"`
 	StartDate    *time.Time `json:"start_date,omitempty" db:"start_date"`
 	EndDate      *time.Time `json:"end_date,omitempty" db:"end_date"`
-	CreatedAt    time.Time `json:"created_at" db:"created_at"`
-	UpdatedAt    time.Time `json:"updated_at" db:"updated_at"`
+	CreatedAt    time.Time  `json:"created_at" db:"created_at"`
+	UpdatedAt    time.Time  `json:"updated_at" db:"updated_at"`
 }
 
 // ExperimentAssignment represents a user's assignment to an experiment variant
@@ -651,12 +667,106 @@ type ExperimentAssignment struct {
 
 // StockReservation represents a stock reservation with Redis mirror
 type StockReservation struct {
-	ID          uuid.UUID  `json:"id" db:"id"`
-	MenuItemID  uuid.UUID  `json:"menu_item_id" db:"menu_item_id"`
-	Quantity    int        `json:"quantity" db:"quantity"`
-	OrderID     *uuid.UUID `json:"order_id,omitempty" db:"order_id"`
-	Status      string     `json:"status" db:"status"` // pending, confirmed, released, expired
-	ExpiresAt   *time.Time `json:"expires_at,omitempty" db:"expires_at"`
-	CreatedAt   time.Time  `json:"created_at" db:"created_at"`
-	UpdatedAt   time.Time  `json:"updated_at" db:"updated_at"`
+	ID         uuid.UUID  `json:"id" db:"id"`
+	MenuItemID uuid.UUID  `json:"menu_item_id" db:"menu_item_id"`
+	Quantity   int        `json:"quantity" db:"quantity"`
+	OrderID    *uuid.UUID `json:"order_id,omitempty" db:"order_id"`
+	Status     string     `json:"status" db:"status"` // pending, confirmed, released, expired
+	ExpiresAt  *time.Time `json:"expires_at,omitempty" db:"expires_at"`
+	CreatedAt  time.Time  `json:"created_at" db:"created_at"`
+	UpdatedAt  time.Time  `json:"updated_at" db:"updated_at"`
+}
+
+// OwnerAnalytics represents analytics data for a restaurant owner
+type OwnerAnalytics struct {
+	RestaurantID  uuid.UUID   `json:"restaurant_id" db:"restaurant_id"`
+	TotalOrders   int64       `json:"total_orders"`
+	TotalRevenue  float64     `json:"total_revenue"`
+	AverageRating float64     `json:"average_rating"`
+	TotalReviews  int64       `json:"total_reviews"`
+	PopularItems  []*MenuItem `json:"popular_items"`
+	PeakHours     []string    `json:"peak_hours"`
+}
+
+// Settlement represents a payout settlement for a restaurant
+type Settlement struct {
+	ID           uuid.UUID  `json:"id" db:"id"`
+	RestaurantID uuid.UUID  `json:"restaurant_id" db:"restaurant_id"`
+	Amount       float64    `json:"amount" db:"amount"`
+	Status       string     `json:"status" db:"status"` // pending, paid, failed
+	PeriodStart  time.Time  `json:"period_start" db:"period_start"`
+	PeriodEnd    time.Time  `json:"period_end" db:"period_end"`
+	PaidAt       *time.Time `json:"paid_at,omitempty" db:"paid_at"`
+	CreatedAt    time.Time  `json:"created_at" db:"created_at"`
+	UpdatedAt    time.Time  `json:"updated_at" db:"updated_at"`
+}
+
+// OwnerDashboard represents a restaurant owner's dashboard data
+type OwnerDashboard struct {
+	RestaurantID  uuid.UUID `json:"restaurant_id" db:"restaurant_id"`
+	TodayOrders   int64     `json:"today_orders" db:"today_orders"`
+	TodayRevenue  float64   `json:"today_revenue" db:"today_revenue"`
+	PendingOrders int64     `json:"pending_orders" db:"pending_orders"`
+	AverageRating float64   `json:"average_rating" db:"average_rating"`
+	ActiveItems   int64     `json:"active_items" db:"active_items"`
+	LowStockItems int64     `json:"low_stock_items" db:"low_stock_items"`
+	TotalOrders   int64     `json:"total_orders" db:"total_orders"`
+	TotalRevenue  float64   `json:"total_revenue" db:"total_revenue"`
+	TotalReviews  int64     `json:"total_reviews" db:"total_reviews"`
+}
+
+// UpdateTenantRequest represents a request to update a tenant
+type UpdateTenantRequest struct {
+	Name        *string `json:"name,omitempty"`
+	Domain      *string `json:"domain,omitempty"`
+	Description *string `json:"description,omitempty"`
+	Enabled     *bool   `json:"enabled,omitempty"`
+}
+
+// MenuItemStats represents statistics for a menu item
+type MenuItemStats struct {
+	MenuItemID    uuid.UUID       `json:"menu_item_id" db:"menu_item_id"`
+	TotalOrders   int64           `json:"total_orders" db:"total_orders"`
+	TotalRevenue  float64         `json:"total_revenue" db:"total_revenue"`
+	AverageRating decimal.Decimal `json:"average_rating" db:"average_rating"`
+	TotalReviews  int64           `json:"total_reviews" db:"total_reviews"`
+}
+
+// MenuItemPriceHistory represents price history for a menu item
+type MenuItemPriceHistory struct {
+	ID         uuid.UUID       `json:"id" db:"id"`
+	MenuItemID uuid.UUID       `json:"menu_item_id" db:"menu_item_id"`
+	Price      decimal.Decimal `json:"price" db:"price"`
+	CreatedAt  time.Time       `json:"created_at" db:"created_at"`
+}
+
+// MenuVersionPreview represents a preview of a menu version
+type MenuVersionPreview struct {
+	VersionID uuid.UUID `json:"version_id" db:"version_id"`
+	Preview   string    `json:"preview" db:"preview"`
+}
+
+// ProductRecommendation represents a product recommendation
+type ProductRecommendation struct {
+	ID           uuid.UUID       `json:"id" db:"id"`
+	RestaurantID uuid.UUID       `json:"restaurant_id" db:"restaurant_id"`
+	MenuItemID   uuid.UUID       `json:"menu_item_id" db:"menu_item_id"`
+	Score        decimal.Decimal `json:"score" db:"score"`
+	Reason       string          `json:"reason" db:"reason"`
+	CreatedAt    time.Time       `json:"created_at" db:"created_at"`
+}
+
+// OwnerSettlement is a restaurant settlement row (commerce-owned table,
+// shared database).
+type OwnerSettlement struct {
+	ID              int64     `json:"id"`
+	SettlementRunID int64     `json:"settlement_run_id"`
+	RestaurantID    int64     `json:"restaurant_id"`
+	RestaurantUUID  *string   `json:"restaurant_uuid,omitempty"`
+	OrderCount      int       `json:"order_count"`
+	GrossAmount     float64   `json:"gross_amount"`
+	Commission      float64   `json:"commission"`
+	NetAmount       float64   `json:"net_amount"`
+	Status          string    `json:"status"`
+	CreatedAt       time.Time `json:"created_at"`
 }

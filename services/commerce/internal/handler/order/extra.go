@@ -1,6 +1,8 @@
 package order
 
 import (
+	"bufio"
+	"encoding/json"
 	"strconv"
 	"time"
 
@@ -31,12 +33,17 @@ func (h *ExtraHandler) RegisterRoutes(router fiber.Router) {
 
 	// Order adjunct (invoice, track, eta, proof)
 	orders := router.Group("/orders")
+	orders.Get("/:orderId/rider-location", h.GetRiderLocation)
 	orders.Get("/:orderId/invoice", h.GetInvoice)
 	orders.Get("/:orderId/invoice/pdf", h.GetInvoice)
 	orders.Get("/customer/:orderId/track", h.TrackOrder)
+	orders.Get("/customer/track/:orderId", h.TrackOrder)
+	orders.Get("/restaurant/:restaurantId", h.GetOrdersByRestaurant)
+	router.Get("/deliveries/track/:orderId", h.TrackOrder)
 	orders.Get("/delivery-truth/:orderId/eta", h.DeliveryTruthETA)
 	orders.Post("/delivery/:orderId/proof/otp", h.SubmitProofOTP)
 	orders.Post("/delivery/:orderId/proof/photo/upload-url", h.ProofPhotoUploadURL)
+	orders.Post("/delivery/:orderId/proof/photo-url", h.ProofPhotoUploadURL)
 	orders.Post("/delivery/:orderId/proof/verify", h.VerifyProof)
 
 	// Order growth (timeline, status)
@@ -88,11 +95,11 @@ func (h *ExtraHandler) RegisterRoutes(router fiber.Router) {
 }
 
 type orderItemReq struct {
-	MenuItemID          int64   `json:"menu_item_id"`
-	ItemName            string  `json:"item_name"`
-	UnitPrice           string  `json:"unit_price"`
-	Quantity            int     `json:"quantity"`
-	SpecialInstructions string  `json:"special_instructions"`
+	MenuItemID          int64  `json:"menu_item_id"`
+	ItemName            string `json:"item_name"`
+	UnitPrice           string `json:"unit_price"`
+	Quantity            int    `json:"quantity"`
+	SpecialInstructions string `json:"special_instructions"`
 }
 
 func toItemReqs(items []orderItemReq) []order_domain.OrderItemRequest {
@@ -104,29 +111,100 @@ func toItemReqs(items []orderItemReq) []order_domain.OrderItemRequest {
 	return out
 }
 
+// streamOrders polls fetch every 2s and emits SSE events whenever the
+// serialized payload changes (or a heartbeat interval elapses).
+func (h *ExtraHandler) streamOrders(c *fiber.Ctx, fetch func() (interface{}, bool, error)) error {
+	c.Set("Content-Type", "text/event-stream")
+	c.Set("Cache-Control", "no-cache")
+	c.Set("Connection", "keep-alive")
+	c.Set("X-Accel-Buffering", "no")
+
+	c.Context().SetBodyStreamWriter(func(w *bufio.Writer) {
+		ticker := time.NewTicker(2 * time.Second)
+		defer ticker.Stop()
+		var last string
+		emit := func() bool {
+			payload, terminal, err := fetch()
+			if err != nil {
+				return true
+			}
+			encoded, _ := json.Marshal(payload)
+			if string(encoded) != last {
+				last = string(encoded)
+				if _, err := w.WriteString("data: " + string(encoded) + "\n\n"); err != nil {
+					return false
+				}
+				if err := w.Flush(); err != nil {
+					return false
+				}
+			}
+			return !terminal
+		}
+		if !emit() {
+			return
+		}
+		for {
+			select {
+			case <-c.Context().Done():
+				return
+			case <-ticker.C:
+				if !emit() {
+					return
+				}
+			}
+		}
+	})
+	return nil
+}
+
 // Order stream
 func (h *ExtraHandler) KitchenStream(c *fiber.Ctx) error {
 	rid, _ := c.ParamsInt("restaurantId")
-	orders, _ := h.svc.ListOrders(c.Context(), order_domain.OrderFilter{RestaurantID: int64Ptr(int64(rid)), Limit: 20})
-	return c.JSON(fiber.Map{"type": "kitchen", "restaurant_id": rid, "orders": orders})
+	return h.streamOrders(c, func() (interface{}, bool, error) {
+		orders, err := h.svc.ListOrders(c.Context(), order_domain.OrderFilter{RestaurantID: int64Ptr(int64(rid)), Limit: 100})
+		return fiber.Map{"type": "kitchen", "restaurant_id": rid, "orders": orders}, false, err
+	})
 }
 
 func (h *ExtraHandler) CustomerStream(c *fiber.Ctx) error {
 	oid, _ := c.ParamsInt("orderId")
-	o, _ := h.svc.GetOrder(c.Context(), int64(oid))
-	return c.JSON(fiber.Map{"type": "customer", "order": o})
+	return h.streamOrders(c, func() (interface{}, bool, error) {
+		o, err := h.svc.GetOrder(c.Context(), int64(oid))
+		terminal := err == nil && o != nil && (o.Status == order_domain.OrderStatusDelivered || o.Status == order_domain.OrderStatusCancelled)
+		return fiber.Map{"type": "customer", "order": o}, terminal, err
+	})
 }
 
 func (h *ExtraHandler) RiderStream(c *fiber.Ctx) error {
-	return c.JSON(fiber.Map{"type": "rider", "assignments": []interface{}{}})
+	return h.streamOrders(c, func() (interface{}, bool, error) {
+		status := string(order_domain.OrderStatusReady)
+		orders, err := h.svc.ListOrders(c.Context(), order_domain.OrderFilter{Status: &status, Limit: 100})
+		return fiber.Map{"type": "rider", "assignments": orders}, false, err
+	})
 }
 
 func (h *ExtraHandler) CreateTrackingToken(c *fiber.Ctx) error {
 	oid, _ := c.ParamsInt("orderId")
-	return c.JSON(fiber.Map{"tracking_token": "tok_" + strconv.Itoa(oid), "order_id": oid})
+	token, err := h.svc.GenerateTrackingToken(c.Context(), int64(oid))
+	if err != nil {
+		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+	}
+	return c.JSON(fiber.Map{"token": token, "expiresIn": 3600, "order_id": oid})
 }
 
 // Order adjunct
+func (h *ExtraHandler) GetRiderLocation(c *fiber.Ctx) error {
+	oid, _ := c.ParamsInt("orderId")
+	location, err := h.svc.GetRiderLocation(c.Context(), int64(oid))
+	if err != nil {
+		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+	}
+	if location == nil {
+		return c.Status(404).JSON(fiber.Map{"error": "Rider location not available"})
+	}
+	return c.JSON(location)
+}
+
 func (h *ExtraHandler) GetInvoice(c *fiber.Ctx) error {
 	oid, _ := c.ParamsInt("orderId")
 	inv, err := h.svc.GetInvoice(c.Context(), int64(oid))
@@ -134,6 +212,28 @@ func (h *ExtraHandler) GetInvoice(c *fiber.Ctx) error {
 		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
 	}
 	return c.JSON(inv)
+}
+
+// GetOrdersByRestaurant handles GET /orders/restaurant/:restaurantId.
+func (h *ExtraHandler) GetOrdersByRestaurant(c *fiber.Ctx) error {
+	restaurantID, err := c.ParamsInt("restaurantId")
+	if err != nil {
+		return c.Status(400).JSON(fiber.Map{"error": "Invalid restaurant ID"})
+	}
+	rid := int64(restaurantID)
+	filter := order_domain.OrderFilter{
+		RestaurantID: &rid,
+		Limit:        c.QueryInt("limit", 20),
+		Offset:       c.QueryInt("offset", 0),
+	}
+	if status := c.Query("status"); status != "" {
+		filter.Status = &status
+	}
+	orders, err := h.svc.ListOrders(c.Context(), filter)
+	if err != nil {
+		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+	}
+	return c.JSON(orders)
 }
 
 func (h *ExtraHandler) TrackOrder(c *fiber.Ctx) error {
@@ -156,21 +256,40 @@ func (h *ExtraHandler) DeliveryTruthETA(c *fiber.Ctx) error {
 
 func (h *ExtraHandler) SubmitProofOTP(c *fiber.Ctx) error {
 	oid, _ := c.ParamsInt("orderId")
-	var req struct {
-		OTP string `json:"otp"`
+	expiresIn, err := h.svc.IssueDeliveryOTP(c.Context(), int64(oid))
+	if err != nil {
+		return c.Status(400).JSON(fiber.Map{"error": err.Error()})
 	}
-	c.BodyParser(&req)
-	return c.JSON(fiber.Map{"message": "otp accepted", "order_id": oid})
+	return c.JSON(fiber.Map{"orderId": oid, "expiresIn": expiresIn})
 }
 
 func (h *ExtraHandler) ProofPhotoUploadURL(c *fiber.Ctx) error {
 	oid, _ := c.ParamsInt("orderId")
-	return c.JSON(fiber.Map{"upload_url": "https://storage/proof/" + strconv.Itoa(oid), "order_id": oid})
+	var req struct {
+		ContentType string `json:"contentType"`
+	}
+	_ = c.BodyParser(&req)
+	url, err := h.svc.DeliveryProofPhotoUploadPath(c.Context(), int64(oid), req.ContentType)
+	if err != nil {
+		return c.Status(400).JSON(fiber.Map{"error": err.Error()})
+	}
+	return c.JSON(fiber.Map{"uploadUrl": url, "expiresIn": 900, "contentType": req.ContentType})
 }
 
 func (h *ExtraHandler) VerifyProof(c *fiber.Ctx) error {
 	oid, _ := c.ParamsInt("orderId")
-	return c.JSON(fiber.Map{"verified": true, "order_id": oid})
+	otp := c.Query("otp")
+	if otp == "" {
+		var req struct {
+			OTP string `json:"otp"`
+		}
+		_ = c.BodyParser(&req)
+		otp = req.OTP
+	}
+	if err := h.svc.VerifyDeliveryOTP(c.Context(), int64(oid), otp); err != nil {
+		return c.Status(400).JSON(fiber.Map{"error": err.Error()})
+	}
+	return c.JSON(fiber.Map{"orderId": oid, "verified": true})
 }
 
 // Order growth
@@ -241,17 +360,38 @@ func (h *ExtraHandler) InternalRefund(c *fiber.Ctx) error {
 // Internal recommendation
 func (h *ExtraHandler) ItemFrequencies(c *fiber.Ctx) error {
 	cid, _ := c.ParamsInt("customerId")
-	return c.JSON(fiber.Map{"customer_id": cid, "frequencies": map[string]int{}})
+	frequencies, err := h.svc.ItemFrequencies(c.Context(), int64(cid), c.QueryInt("limit", 10))
+	if err != nil {
+		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+	}
+	return c.JSON(frequencies)
 }
 
 func (h *ExtraHandler) RestaurantAffinities(c *fiber.Ctx) error {
 	cid, _ := c.ParamsInt("customerId")
-	return c.JSON(fiber.Map{"customer_id": cid, "affinities": map[string]float64{}})
+	affinities, err := h.svc.RestaurantAffinities(c.Context(), int64(cid), c.QueryInt("limit", 10))
+	if err != nil {
+		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+	}
+	return c.JSON(affinities)
 }
 
 func (h *ExtraHandler) CoOrdered(c *fiber.Ctx) error {
 	cid, _ := c.ParamsInt("customerId")
-	return c.JSON(fiber.Map{"customer_id": cid, "co_ordered": []interface{}{}})
+	var req struct {
+		ItemIDs []int64 `json:"itemIds"`
+		IDsAlt  []int64 `json:"item_ids"`
+	}
+	_ = c.BodyParser(&req)
+	itemIDs := req.ItemIDs
+	if len(itemIDs) == 0 {
+		itemIDs = req.IDsAlt
+	}
+	items, err := h.svc.CoOrdered(c.Context(), int64(cid), itemIDs, c.QueryInt("limit", 10))
+	if err != nil {
+		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+	}
+	return c.JSON(fiber.Map{"items": items})
 }
 
 // Legacy cart compat
@@ -306,9 +446,9 @@ func (h *ExtraHandler) LegacyApplyCoupon(c *fiber.Ctx) error {
 // Legacy order compat
 func (h *ExtraHandler) LegacyCreateOrder(c *fiber.Ctx) error {
 	var req struct {
-		CustomerID    int64           `json:"customer_id"`
-		RestaurantID  int64           `json:"restaurant_id"`
-		Items         []orderItemReq  `json:"items"`
+		CustomerID     int64          `json:"customer_id"`
+		RestaurantID   int64          `json:"restaurant_id"`
+		Items          []orderItemReq `json:"items"`
 		IdempotencyKey string         `json:"idempotency_key"`
 	}
 	if err := c.BodyParser(&req); err != nil {
@@ -353,26 +493,38 @@ func (h *ExtraHandler) LegacyCancelOrder(c *fiber.Ctx) error {
 // Social self compat (gift cards + group orders)
 func (h *ExtraHandler) PurchaseGiftCard(c *fiber.Ctx) error {
 	var req struct {
-		CustomerID int64  `json:"customer_id"`
-		Amount     string `json:"amount"`
+		CustomerID     int64  `json:"customer_id"`
+		Amount         string `json:"amount"`
+		RecipientEmail string `json:"recipientEmail"`
+		RecipientName  string `json:"recipientName"`
+		Message        string `json:"message"`
 	}
 	if err := c.BodyParser(&req); err != nil {
 		return c.Status(400).JSON(fiber.Map{"error": err.Error()})
 	}
 	amt, _ := strconv.ParseFloat(req.Amount, 64)
-	gc := &order_domain.GiftCard{Amount: amt, PurchasedBy: &req.CustomerID, Status: "ACTIVE", CreatedAt: time.Now(), UpdatedAt: time.Now()}
-	out, err := h.svc.CreateGiftCard(c.Context(), gc)
+	out, err := h.svc.IssueGiftCard(c.Context(), req.CustomerID, amt, req.RecipientEmail, req.RecipientName, req.Message)
 	if err != nil {
-		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+		return c.Status(400).JSON(fiber.Map{"error": err.Error()})
 	}
 	return c.Status(201).JSON(out)
 }
 
 func (h *ExtraHandler) MyGiftCards(c *fiber.Ctx) error {
-	return c.JSON([]interface{}{})
+	cid := c.QueryInt("customer_id")
+	if cid == 0 {
+		cid = c.QueryInt("customerId")
+	}
+	cards, err := h.svc.ListGiftCards(c.Context(), int64(cid))
+	if err != nil {
+		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+	}
+	return c.JSON(cards)
 }
 
 func (h *ExtraHandler) ReceivedGiftCards(c *fiber.Ctx) error {
+	// Java parity: the received view is empty because commerce has no
+	// customer-email read model; purchase responses carry the redeemable code.
 	return c.JSON([]interface{}{})
 }
 
@@ -402,7 +554,16 @@ func (h *ExtraHandler) GetGroupOrder(c *fiber.Ctx) error {
 }
 
 func (h *ExtraHandler) InviteGroupOrder(c *fiber.Ctx) error {
-	return c.JSON(fiber.Map{"message": "invited"})
+	id, _ := c.ParamsInt("groupOrderId")
+	var req struct {
+		Phone string `json:"phone"`
+	}
+	_ = c.BodyParser(&req)
+	member, err := h.svc.InviteGroupMember(c.Context(), int64(id), req.Phone)
+	if err != nil {
+		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+	}
+	return c.JSON(member)
 }
 
 func (h *ExtraHandler) PlaceGroupOrder(c *fiber.Ctx) error {

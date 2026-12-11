@@ -32,6 +32,21 @@ func (s *Service) CreateAgent(ctx context.Context, req *delivery_domain.Delivery
 	return s.repo.CreateAgent(ctx, a)
 }
 
+func (s *Service) GetOrCreateAgent(ctx context.Context, id int64, email string) (*delivery_domain.DeliveryAgent, error) {
+	agent, err := s.repo.GetAgent(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if agent != nil {
+		return agent, nil
+	}
+	name := email
+	if name == "" {
+		name = fmt.Sprintf("Rider %d", id)
+	}
+	return s.repo.CreateAgentWithID(ctx, &delivery_domain.DeliveryAgent{ID: id, Name: name, IsActive: true})
+}
+
 func (s *Service) GetAgent(ctx context.Context, id int64) (*delivery_domain.DeliveryAgentResponse, error) {
 	agent, err := s.repo.GetAgent(ctx, id)
 	if err != nil {
@@ -65,6 +80,21 @@ func (s *Service) UpdateAgent(ctx context.Context, id int64, req *delivery_domai
 	agent.Name = req.Name
 	agent.Phone = req.Phone
 	return s.repo.UpdateAgent(ctx, agent)
+}
+
+func (s *Service) SetAgentActive(ctx context.Context, id int64, active bool) (*delivery_domain.DeliveryAgent, error) {
+	agent, err := s.repo.GetAgent(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if agent == nil {
+		return nil, fmt.Errorf("agent not found")
+	}
+	agent.IsActive = active
+	if err := s.repo.UpdateAgent(ctx, agent); err != nil {
+		return nil, err
+	}
+	return s.repo.GetAgent(ctx, id)
 }
 
 func (s *Service) CreateAssignment(ctx context.Context, req *delivery_domain.DeliveryAssignmentCreateRequest) (*delivery_domain.DeliveryAssignment, error) {
@@ -124,6 +154,10 @@ func (s *Service) CreateBatch(ctx context.Context, agentID int64) (*delivery_dom
 	return s.repo.CreateBatch(ctx, b)
 }
 
+func (s *Service) GetBatchesByAgent(ctx context.Context, agentID int64) ([]*delivery_domain.RiderDeliveryBatch, error) {
+	return s.repo.GetBatchesByAgent(ctx, agentID)
+}
+
 func (s *Service) AddOrderToBatch(ctx context.Context, batchID, orderID int64) error {
 	return s.repo.AddOrderToBatch(ctx, batchID, orderID)
 }
@@ -162,11 +196,18 @@ func (s *Service) GetCODWallet(ctx context.Context, agentID int64) (*delivery_do
 	return s.repo.GetCODWallet(ctx, agentID)
 }
 
+func (s *Service) CreateCODWallet(ctx context.Context, w *delivery_domain.AgentCODWallet) error {
+	return s.repo.CreateCODWallet(ctx, w)
+}
+
 func (s *Service) UpdateCODWallet(ctx context.Context, w *delivery_domain.AgentCODWallet) error {
 	return s.repo.UpdateCODWallet(ctx, w)
 }
 
 func (s *Service) publishEvent(ctx context.Context, eventType string, payload interface{}) error {
+	if s.kafka == nil {
+		return nil
+	}
 	data, _ := json.Marshal(payload)
 	return s.kafka.Write(ctx, []byte(eventType), data)
 }
@@ -226,9 +267,9 @@ func (s *Service) GetAgentActiveShift(ctx context.Context, agentID int64) (*deli
 
 func (s *Service) CreateCityConfig(ctx context.Context, cityName, currency, timezone string) (*delivery_domain.CityConfig, error) {
 	c := &delivery_domain.CityConfig{
-		CityName:  cityName,
-		Currency:  currency,
-		Timezone:  timezone,
+		CityName: cityName,
+		Currency: currency,
+		Timezone: timezone,
 	}
 	return s.repo.CreateCityConfig(ctx, c)
 }
@@ -241,12 +282,105 @@ func (s *Service) GetCityConfig(ctx context.Context, id int64) (*delivery_domain
 	return s.repo.GetCityConfig(ctx, id)
 }
 
-func (s *Service) CreateZoneSurgeRule(ctx context.Context, r *delivery_domain.ZoneSurgeRule) (*delivery_domain.ZoneSurgeRule, error) {
-	return s.repo.CreateZoneSurgeRule(ctx, r)
+func (s *Service) DeleteCityConfig(ctx context.Context, id int64) error {
+	return s.repo.DeleteCityConfig(ctx, id)
+}
+
+func (s *Service) DeleteZone(ctx context.Context, id int64) error {
+	return s.repo.DeleteZone(ctx, id)
+}
+
+func (s *Service) GetAnalytics(ctx context.Context) (map[string]interface{}, error) {
+	// Return basic analytics
+	zones, _ := s.repo.ListZones(ctx, true)
+	agents, _ := s.repo.ListAgents(ctx, true)
+	cities, _ := s.repo.ListCityConfigs(ctx)
+
+	return map[string]interface{}{
+		"total_zones":   len(zones),
+		"total_agents":  len(agents),
+		"total_cities":  len(cities),
+		"active_zones":  len(zones),
+		"active_agents": len(agents),
+	}, nil
+}
+
+func (s *Service) GetMyDeliveries(ctx context.Context, riderID int64, status string, limit, offset int) ([]*delivery_domain.DeliveryAssignment, error) {
+	return s.repo.GetAssignmentsByAgent(ctx, riderID, status, limit, offset)
+}
+
+// GetAvailableAssignments returns awaiting-pickup assignments available
+// for other riders to accept.
+func (s *Service) GetAvailableAssignments(ctx context.Context, riderID int64, limit, offset int) ([]*delivery_domain.DeliveryAssignment, error) {
+	return s.repo.GetAvailableAssignments(ctx, riderID, limit, offset)
+}
+
+// GetActiveAssignments returns the rider's ASSIGNED/PICKED_UP assignments.
+func (s *Service) GetActiveAssignments(ctx context.Context, riderID int64) ([]*delivery_domain.DeliveryAssignment, error) {
+	return s.repo.GetActiveAssignmentsByAgent(ctx, riderID)
+}
+
+// GetCompletedAssignments returns the rider's DELIVERED assignments.
+func (s *Service) GetCompletedAssignments(ctx context.Context, riderID int64, limit, offset int) ([]*delivery_domain.DeliveryAssignment, error) {
+	return s.repo.GetCompletedAssignmentsByAgent(ctx, riderID, limit, offset)
+}
+
+// AcceptAssignment claims an awaiting-pickup assignment for the rider.
+func (s *Service) AcceptAssignment(ctx context.Context, orderID, riderID int64) (*delivery_domain.DeliveryAssignment, error) {
+	return s.repo.AcceptAssignment(ctx, orderID, riderID)
+}
+
+// UpdateZone merges non-zero fields into the existing zone and persists it.
+func (s *Service) UpdateZone(ctx context.Context, zone *delivery_domain.DeliveryZone) (*delivery_domain.DeliveryZone, error) {
+	existing, err := s.repo.GetZone(ctx, zone.ID)
+	if err != nil {
+		return nil, err
+	}
+	if existing == nil {
+		return nil, nil
+	}
+	if zone.Name != "" {
+		existing.Name = zone.Name
+	}
+	if zone.CenterLat != 0 {
+		existing.CenterLat = zone.CenterLat
+	}
+	if zone.CenterLng != 0 {
+		existing.CenterLng = zone.CenterLng
+	}
+	if zone.RadiusKm != 0 {
+		existing.RadiusKm = zone.RadiusKm
+	}
+	existing.IsActive = zone.IsActive
+	return s.repo.UpdateZone(ctx, existing)
+}
+
+func (s *Service) GetMyDeliveriesCursor(ctx context.Context, riderID int64, status, cursor string, limit int) ([]*delivery_domain.DeliveryAssignment, string, error) {
+	assignments, err := s.repo.GetAssignmentsByAgent(ctx, riderID, status, limit+1, 0)
+	if err != nil {
+		return nil, "", err
+	}
+
+	nextCursor := ""
+	if len(assignments) > limit {
+		assignments = assignments[:limit]
+		if len(assignments) > 0 {
+			nextCursor = fmt.Sprintf("%d", assignments[len(assignments)-1].ID)
+		}
+	}
+	return assignments, nextCursor, nil
 }
 
 func (s *Service) GetZoneSurgeRules(ctx context.Context, zoneID int64) ([]*delivery_domain.ZoneSurgeRule, error) {
 	return s.repo.GetZoneSurgeRules(ctx, zoneID)
+}
+
+func (s *Service) CreateZoneSurgeRule(ctx context.Context, r *delivery_domain.ZoneSurgeRule) (*delivery_domain.ZoneSurgeRule, error) {
+	return s.repo.CreateZoneSurgeRule(ctx, r)
+}
+
+func (s *Service) GetZoneSurgeRuleByID(ctx context.Context, id int64) (*delivery_domain.ZoneSurgeRule, error) {
+	return s.repo.GetZoneSurgeRuleByID(ctx, id)
 }
 
 func (s *Service) UpdateZoneSurgeRule(ctx context.Context, r *delivery_domain.ZoneSurgeRule) error {

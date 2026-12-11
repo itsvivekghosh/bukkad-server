@@ -17,7 +17,7 @@ func NewComplianceHandler(complianceService *service.ComplianceService) *Complia
 }
 
 func (h *ComplianceHandler) RegisterRoutes(router fiber.Router) {
-	compliance := router.Group("/api/v1/compliance")
+	compliance := router.Group("/compliance")
 	compliance.Get("/consents", h.ListConsents)
 	compliance.Put("/consents/:purpose", h.UpdateConsent)
 	compliance.Delete("/consents/:purpose", h.DeleteConsent)

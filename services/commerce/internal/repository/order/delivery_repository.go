@@ -3,8 +3,10 @@ package order
 import (
 	"context"
 	"fmt"
+	"time"
 
 	"github.com/bhukkad/commerce/internal/domain/order"
+	"github.com/jackc/pgx/v5"
 )
 
 // DeliveryRepositoryInterface defines delivery repository operations.
@@ -19,6 +21,8 @@ type DeliveryRepositoryInterface interface {
 	CreateOrderETA(ctx context.Context, e *order.OrderETA) (*order.OrderETA, error)
 	CreateOrderETASnapshot(ctx context.Context, e *order.OrderETASnapshot) (*order.OrderETASnapshot, error)
 	GetOrderETASnapshots(ctx context.Context, orderID int64) ([]*order.OrderETASnapshot, error)
+	GetLatestRiderLocation(ctx context.Context, agentID int64) (map[string]interface{}, error)
+	GetOrderAgentID(ctx context.Context, orderID int64) (*int64, error)
 }
 
 func (r *Repository) CreateOrderDeliveryProof(ctx context.Context, dp *order.OrderDeliveryProof) (*order.OrderDeliveryProof, error) {
@@ -241,4 +245,32 @@ func (r *Repository) GetOrderETASnapshots(ctx context.Context, orderID int64) ([
 		snapshots = append(snapshots, &e)
 	}
 	return snapshots, rows.Err()
+}
+func (r *Repository) GetLatestRiderLocation(ctx context.Context, agentID int64) (map[string]interface{}, error) {
+	ctx, cancel := r.withTimeout(ctx)
+	defer cancel()
+	var latitude, longitude float64
+	var recordedAt time.Time
+	err := r.db.QueryRow(ctx, `SELECT latitude, longitude, recorded_at FROM rider_location_updates WHERE agent_id = $1 ORDER BY recorded_at DESC LIMIT 1`, agentID).Scan(&latitude, &longitude, &recordedAt)
+	if err == pgx.ErrNoRows {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return map[string]interface{}{"latitude": latitude, "longitude": longitude, "recorded_at": recordedAt}, nil
+}
+
+func (r *Repository) GetOrderAgentID(ctx context.Context, orderID int64) (*int64, error) {
+	ctx, cancel := r.withTimeout(ctx)
+	defer cancel()
+	var agentID int64
+	err := r.db.QueryRow(ctx, `SELECT agent_id FROM delivery_assignments WHERE order_id = $1 ORDER BY assigned_at DESC LIMIT 1`, orderID).Scan(&agentID)
+	if err == pgx.ErrNoRows {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &agentID, nil
 }

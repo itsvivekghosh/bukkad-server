@@ -15,7 +15,7 @@ import (
 
 type ChatbotSSEHandler struct {
 	relay       live.OrderLiveRelay
-	replayStore live.OrderLiveReplayStore
+	replayStore *live.OrderLiveReplayStore
 	
 	mu            sync.RWMutex
 	connections   map[string]map[string]*SSEConnection // sessionID -> connID -> connection
@@ -30,7 +30,7 @@ type SSEConnection struct {
 	Done     chan struct{}
 }
 
-func NewChatbotSSEHandler(relay live.OrderLiveRelay, replayStore live.OrderLiveReplayStore) *ChatbotSSEHandler {
+func NewChatbotSSEHandler(relay live.OrderLiveRelay, replayStore *live.OrderLiveReplayStore) *ChatbotSSEHandler {
 	return &ChatbotSSEHandler{
 		relay:         relay,
 		replayStore:   replayStore,

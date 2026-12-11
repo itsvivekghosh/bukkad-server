@@ -5,8 +5,8 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/bhukkad/catalog/internal/model"
 	"github.com/bhukkad/catalog/internal/infrastructure/database"
+	"github.com/bhukkad/catalog/internal/model"
 	"github.com/google/uuid"
 )
 
@@ -35,7 +35,7 @@ func (r *ReviewRepository) CreateReview(ctx context.Context, review *model.Revie
 
 func (r *ReviewRepository) GetReviewByID(ctx context.Context, id uuid.UUID) (*model.Review, error) {
 	query := `SELECT id, restaurant_id, customer_id, rating, comment, food_rating, delivery_rating, images, status, owner_response, created_at, updated_at FROM reviews WHERE id = $1`
-	
+
 	var review model.Review
 	err := r.db.GetPool().QueryRow(ctx, query, id).Scan(
 		&review.ID, &review.RestaurantID, &review.CustomerID,
@@ -189,4 +189,51 @@ func (r *ReviewRepository) ListReviewsByCustomer(ctx context.Context, customerID
 	r.db.GetPool().QueryRow(ctx, `SELECT COUNT(*) FROM reviews WHERE customer_id = $1`, customerID).Scan(&total)
 
 	return reviews, total, rows.Err()
+}
+
+// ListReviewsByMenuItem returns approved reviews attached to a menu item.
+func (r *ReviewRepository) ListReviewsByMenuItem(ctx context.Context, menuItemID uuid.UUID, page, pageSize int) ([]*model.Review, int64, error) {
+	return r.listReviewsByColumn(ctx, "menu_item_id", menuItemID, page, pageSize)
+}
+
+// ListReviewsByOrder returns reviews attached to an order.
+func (r *ReviewRepository) ListReviewsByOrder(ctx context.Context, orderID uuid.UUID, page, pageSize int) ([]*model.Review, int64, error) {
+	return r.listReviewsByColumn(ctx, "order_id", orderID, page, pageSize)
+}
+
+func (r *ReviewRepository) listReviewsByColumn(ctx context.Context, column string, value uuid.UUID, page, pageSize int) ([]*model.Review, int64, error) {
+	if page <= 0 {
+		page = 1
+	}
+	if pageSize <= 0 {
+		pageSize = 20
+	}
+	query := fmt.Sprintf(`SELECT id, restaurant_id, customer_id, menu_item_id, order_id, rating, comment, food_rating, delivery_rating, images, status, owner_response, created_at, updated_at FROM reviews WHERE %s = $1 ORDER BY created_at DESC LIMIT $2 OFFSET $3`, column)
+	rows, err := r.db.GetPool().Query(ctx, query, value, pageSize, (page-1)*pageSize)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer rows.Close()
+	reviews := make([]*model.Review, 0)
+	for rows.Next() {
+		var review model.Review
+		if err := rows.Scan(
+			&review.ID, &review.RestaurantID, &review.CustomerID, &review.MenuItemID, &review.OrderID,
+			&review.Rating, &review.Comment, &review.FoodRating, &review.DeliveryRating,
+			&review.Images, &review.Status, &review.OwnerResponse,
+			&review.CreatedAt, &review.UpdatedAt,
+		); err != nil {
+			return nil, 0, err
+		}
+		reviews = append(reviews, &review)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, 0, err
+	}
+	var total int64
+	countQuery := fmt.Sprintf(`SELECT COUNT(*) FROM reviews WHERE %s = $1`, column)
+	if err := r.db.GetPool().QueryRow(ctx, countQuery, value).Scan(&total); err != nil {
+		return nil, 0, err
+	}
+	return reviews, total, nil
 }

@@ -14,7 +14,7 @@ func NewKeyRotationHandler(jwtService *service.JWTService) *KeyRotationHandler {
 }
 
 func (h *KeyRotationHandler) RegisterRoutes(router fiber.Router) {
-	admin := router.Group("/api/v1/admin/jwt")
+	admin := router.Group("/admin/jwt")
 	admin.Post("/refresh", h.RefreshKeys)
 	admin.Get("/status", h.GetKeyStatus)
 }

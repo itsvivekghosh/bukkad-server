@@ -14,6 +14,7 @@ import (
 	"github.com/bhukkad/notification/internal/handler/http"
 	"github.com/bhukkad/notification/internal/repository"
 	"github.com/bhukkad/notification/internal/service"
+	"github.com/bhukkad/platform/auth"
 	"github.com/bhukkad/platform/config"
 	"github.com/bhukkad/platform/observability"
 	"github.com/bhukkad/platform/observability/tracing"
@@ -70,6 +71,24 @@ func main() {
 		os.Exit(1)
 	}
 
+	// Initialize JWKS manager for JWT validation
+	jwksURL := os.Getenv("JWKS_URL")
+	if jwksURL == "" {
+		jwksURL = "http://localhost:8080/.well-known/jwks.json"
+	}
+	issuer := os.Getenv("JWT_ISSUER")
+	if issuer == "" {
+		issuer = "bhukkad-auth"
+	}
+	audience := os.Getenv("JWT_AUDIENCE")
+	if audience == "" {
+		audience = "bhukkad-api"
+	}
+	if err := auth.InitJWKSManager(jwksURL, issuer, audience); err != nil {
+		slog.Error("failed to initialize JWKS manager", "error", err)
+		os.Exit(1)
+	}
+
 	// Initialize repositories
 	notificationRepo := repository.NewNotificationRepository(db)
 	templateRepo := repository.NewTemplateRepository(db)
@@ -77,10 +96,11 @@ func main() {
 	// Initialize notification service
 	notificationSvc := service.NewNotificationService(notificationRepo, templateRepo, db)
 
-	// Register notification channels (configured via environment variables)
+	// Register notification channels (configured via environment variables).
+	// Channels are wrapped in ResilientChannel (circuit breaker + retry).
 	// Email channel
 	if emailAPIKey := os.Getenv("SENDGRID_API_KEY"); emailAPIKey != "" {
-		emailChannel := channel.NewEmailChannel(
+		emailChannel := channel.NewResilientEmailChannel(
 			emailAPIKey,
 			os.Getenv("EMAIL_FROM"),
 			os.Getenv("EMAIL_FROM_NAME"),
@@ -90,7 +110,7 @@ func main() {
 
 	// Push channel
 	if fcmKey := os.Getenv("FCM_SERVER_KEY"); fcmKey != "" {
-		pushChannel := channel.NewPushChannel(
+		pushChannel := channel.NewResilientPushChannel(
 			fcmKey,
 			os.Getenv("APNS_KEY_ID"),
 			os.Getenv("APNS_TEAM_ID"),
@@ -102,7 +122,7 @@ func main() {
 
 	// SMS channel
 	if twilioSID := os.Getenv("TWILIO_ACCOUNT_SID"); twilioSID != "" {
-		smsChannel := channel.NewSMSChannel(
+		smsChannel := channel.NewResilientSMSChannel(
 			twilioSID,
 			os.Getenv("TWILIO_AUTH_TOKEN"),
 			os.Getenv("SMS_FROM_NUMBER"),
@@ -112,7 +132,7 @@ func main() {
 
 	// Webhook channel
 	if webhookURL := os.Getenv("WEBHOOK_URL"); webhookURL != "" {
-		webhookChannel := channel.NewWebhookChannel(
+		webhookChannel := channel.NewResilientWebhookChannel(
 			webhookURL,
 			os.Getenv("WEBHOOK_SECRET"),
 			3,
@@ -155,6 +175,9 @@ func main() {
 
 	app.Use(recover.New())
 	app.Use(compress.New(compress.Config{Level: 6}))
+
+	// Apply auth middleware to all routes
+	app.Use(auth.AuthMiddleware())
 
 	app.Get("/health/live", func(c *fiber.Ctx) error {
 		return c.JSON(fiber.Map{"status": "ok"})

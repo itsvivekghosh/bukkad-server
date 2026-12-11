@@ -23,6 +23,10 @@ type Event struct {
 	LastError     string          `json:"last_error,omitempty"`
 }
 
+// TableName is the platform outbox table (UUID-keyed; distinct from
+// per-service legacy outbox_events tables that use BIGINT identities).
+const TableName = "platform_outbox_events"
+
 // SQLRepository is a SQL-based outbox repository
 type SQLRepository struct {
 	db *sql.DB
@@ -46,7 +50,7 @@ func (r *SQLRepository) Save(ctx context.Context, event *Event) error {
 	}
 
 	query := `
-		INSERT INTO outbox_events (id, aggregate_id, aggregate_type, event_type, payload, created_at, retry_count)
+		INSERT INTO platform_outbox_events (id, aggregate_id, aggregate_type, event_type, payload, created_at, retry_count)
 		VALUES ($1, $2, $3, $4, $5, $6, $7)
 	`
 	_, err = r.db.ExecContext(ctx, query,
@@ -58,7 +62,7 @@ func (r *SQLRepository) Save(ctx context.Context, event *Event) error {
 func (r *SQLRepository) GetPending(ctx context.Context, limit int) ([]*Event, error) {
 	query := `
 		SELECT id, aggregate_id, aggregate_type, event_type, payload, created_at, processed_at, retry_count, last_error
-		FROM outbox_events
+		FROM platform_outbox_events
 		WHERE processed_at IS NULL AND retry_count < 10
 		ORDER BY created_at ASC
 		LIMIT $1
@@ -96,14 +100,14 @@ func (r *SQLRepository) GetPending(ctx context.Context, limit int) ([]*Event, er
 
 // MarkProcessed marks an event as processed
 func (r *SQLRepository) MarkProcessed(ctx context.Context, id uuid.UUID) error {
-	query := `UPDATE outbox_events SET processed_at = NOW() WHERE id = $1`
+	query := `UPDATE platform_outbox_events SET processed_at = NOW() WHERE id = $1`
 	_, err := r.db.ExecContext(ctx, query, id)
 	return err
 }
 
 // MarkFailed marks an event as failed and increments retry count
 func (r *SQLRepository) MarkFailed(ctx context.Context, id uuid.UUID, errMsg string) error {
-	query := `UPDATE outbox_events SET retry_count = retry_count + 1, last_error = $2 WHERE id = $1`
+	query := `UPDATE platform_outbox_events SET retry_count = retry_count + 1, last_error = $2 WHERE id = $1`
 	_, err := r.db.ExecContext(ctx, query, id, errMsg)
 	return err
 }

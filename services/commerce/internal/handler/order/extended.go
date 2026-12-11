@@ -34,10 +34,18 @@ func (h *ExtendedHandler) RegisterRoutes(router fiber.Router) {
 	carts.Delete("/items/:itemId", h.RemoveFromCart)
 	carts.Delete("", h.ClearCart)
 
+	// Cart aliases (singular /cart with item in path)
+	cart := router.Group("/cart")
+	cart.Put("/items/:itemId", h.UpdateCartItemByParam)
+	cart.Delete("/items/:itemId", h.RemoveFromCart)
+	cart.Delete("/restaurant/:restaurantId", h.ClearCart)
+	cart.Delete("/clear", h.ClearCart)
+
 	// Order mutations + invoice + ETA
 	orders := router.Group("/orders")
 	orders.Put("/:id", h.UpdateOrder)
 	orders.Post("/:id/cancel", h.CancelOrder)
+	orders.Delete("/:id", h.CancelOrder)
 	orders.Post("/:id/confirm", h.ConfirmOrder)
 	orders.Get("/:id/invoice", h.GetInvoice)
 	orders.Post("/:id/invoice", h.GenerateInvoice)
@@ -127,6 +135,32 @@ func (h *ExtendedHandler) UpdateCartItem(c *fiber.Ctx) error {
 		return c.Status(400).JSON(fiber.Map{"error": err.Error()})
 	}
 	if err := h.svc.UpdateCartItem(c.Context(), req.CustomerID, req.ItemID, req.Quantity); err != nil {
+		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+	}
+	return c.JSON(fiber.Map{"message": "cart updated"})
+}
+
+// UpdateCartItemByParam handles PUT /cart/items/:itemId (item from path).
+func (h *ExtendedHandler) UpdateCartItemByParam(c *fiber.Ctx) error {
+	itemID, err := c.ParamsInt("itemId")
+	if err != nil {
+		return c.Status(400).JSON(fiber.Map{"error": "invalid item id"})
+	}
+	var req struct {
+		CustomerID int64 `json:"customer_id"`
+		Quantity   int   `json:"quantity" binding:"required"`
+	}
+	if err := c.BodyParser(&req); err != nil {
+		return c.Status(400).JSON(fiber.Map{"error": err.Error()})
+	}
+	customerID := req.CustomerID
+	if customerID == 0 {
+		customerID = int64(c.QueryInt("customer_id"))
+	}
+	if customerID == 0 {
+		return c.Status(400).JSON(fiber.Map{"error": "customer_id required"})
+	}
+	if err := h.svc.UpdateCartItem(c.Context(), customerID, int64(itemID), req.Quantity); err != nil {
 		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
 	}
 	return c.JSON(fiber.Map{"message": "cart updated"})

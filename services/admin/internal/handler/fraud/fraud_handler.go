@@ -105,8 +105,11 @@ func (h *FraudHandler) GetFraudDashboard(c *fiber.Ctx) error {
 }
 
 func (h *FraudHandler) GetFraudStats(c *fiber.Ctx) error {
-	// TODO: Implement GetFraudStats in service
-	stats := make(map[string]interface{})
+	ctx := c.UserContext()
+	stats, err := h.service.GetFraudStats(ctx)
+	if err != nil {
+		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+	}
 	return c.Status(http.StatusOK).JSON(stats)
 }
 
@@ -138,7 +141,11 @@ func (h *FraudHandler) ReviewFraudEvent(c *fiber.Ctx) error {
 	}
 
 	ctx := c.UserContext()
-	adminID := uuid.Nil // TODO: Get from auth context
+	adminIDStr, ok := c.Locals("user_id").(string)
+	var adminID uuid.UUID
+	if ok && adminIDStr != "" {
+		adminID, _ = uuid.Parse(adminIDStr)
+	}
 
 	err = h.service.ReviewFraudEvent(ctx, adminID, eventID, req.Action, req.Reason)
 	if err != nil {

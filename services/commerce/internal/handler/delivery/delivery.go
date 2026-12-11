@@ -36,11 +36,36 @@ func (h *Handler) RegisterRoutes(router fiber.Router) {
 	riders.Get("/profile", h.GetRiderProfile)
 	riders.Get("/earnings", h.GetRiderEarnings)
 	riders.Get("/earnings/summary", h.GetRiderEarningsSummary)
+	riders.Get("/my-deliveries", h.GetMyDeliveries)
+	riders.Get("/my-deliveries/cursor", h.GetMyDeliveriesCursor)
+
+	// Rider self-service (flat /delivery/* paths)
+	self := router.Group("/delivery")
+	self.Get("/available-orders", h.GetAvailableOrders)
+	self.Get("/active-deliveries", h.GetActiveDeliveries)
+	self.Get("/delivery-history", h.GetDeliveryHistory)
+	self.Get("/earnings", h.GetRiderEarnings)
+	self.Get("/earnings/summary", h.GetRiderEarningsSummary)
+	self.Put("/toggle-availability", h.ToggleAvailability)
+	self.Put("/update-location", h.UpdateRiderLocation)
+	self.Post("/orders/:orderId/location", h.UpdateOrderLocation)
+	self.Get("/batches/active", h.GetActiveBatches)
+	self.Put("/batches/:id/complete", h.CompleteBatch)
+	self.Post("/:orderId/accept", h.AcceptDelivery)
+	self.Get("/analytics", h.GetAnalytics)
+	self.Get("/proof/:orderId", h.GetDeliveryProof)
+
+	// My-deliveries under /orders/delivery
+	ordersDelivery := router.Group("/orders/delivery")
+	ordersDelivery.Get("/my-deliveries", h.GetMyDeliveries)
+	ordersDelivery.Get("/my-deliveries/cursor", h.GetMyDeliveriesCursor)
 
 	// Serviceability check
 	serviceability := router.Group("/delivery/serviceability")
 	serviceability.Post("/check", h.CheckServiceability)
 	serviceability.Post("/check/internal", h.CheckServiceabilityInternal)
+	router.Get("/serviceability/check", h.CheckServiceabilityGet)
+	router.Post("/internal/delivery/cod-wallet/:agentId/credit", h.CreditCODWallet)
 
 	assignments := router.Group("/delivery/assignments")
 	assignments.Post("/", h.CreateAssignment)
@@ -52,12 +77,22 @@ func (h *Handler) RegisterRoutes(router fiber.Router) {
 	zones.Post("/", h.CreateZone)
 	zones.Get("/", h.ListZones)
 	zones.Get("/:id", h.GetZone)
+	zones.Delete("/:zoneId", h.DeleteZone)
+
+	// Admin zone endpoints (alias of /delivery/zones)
+	adminZones := router.Group("/admin/zones")
+	adminZones.Get("/", h.ListZones)
+	adminZones.Post("/", h.CreateZone)
+	adminZones.Get("/:id", h.GetZone)
+	adminZones.Put("/:id", h.UpdateZone)
+	adminZones.Delete("/:zoneId", h.DeleteZone)
 
 	// City config endpoints
 	cities := router.Group("/delivery/cities")
 	cities.Post("/", h.CreateCityConfig)
 	cities.Get("/", h.ListCityConfigs)
 	cities.Get("/:id", h.GetCityConfig)
+	cities.Delete("/:cityId", h.DeleteCityConfig)
 
 	batches := router.Group("/delivery/batches")
 	batches.Post("/", h.CreateBatch)
@@ -406,9 +441,9 @@ func (h *Handler) UpdateCODWallet(c *fiber.Ctx) error {
 	}
 
 	type WalletRequest struct {
-		TotalCashCollected  float64 `json:"total_cash_collected"`
-		TotalCashDeposited  float64 `json:"total_cash_deposited"`
-		LastReconciledAt    string  `json:"last_reconciled_at"`
+		TotalCashCollected float64 `json:"total_cash_collected"`
+		TotalCashDeposited float64 `json:"total_cash_deposited"`
+		LastReconciledAt   string  `json:"last_reconciled_at"`
 	}
 	var req WalletRequest
 	if err := c.BodyParser(&req); err != nil {
@@ -437,9 +472,9 @@ func (h *Handler) UpdateCODWallet(c *fiber.Ctx) error {
 // City Config endpoints
 func (h *Handler) CreateCityConfig(c *fiber.Ctx) error {
 	var req struct {
-		CityName  string `json:"city_name" validate:"required"`
-		Currency  string `json:"currency" validate:"required"`
-		Timezone  string `json:"timezone" validate:"required"`
+		CityName string `json:"city_name" validate:"required"`
+		Currency string `json:"currency" validate:"required"`
+		Timezone string `json:"timezone" validate:"required"`
 	}
 	if err := c.BodyParser(&req); err != nil {
 		return c.Status(400).JSON(fiber.Map{"error": "Invalid request body"})
@@ -483,15 +518,15 @@ func (h *Handler) GetCityConfig(c *fiber.Ctx) error {
 type ServiceabilityCheckRequest struct {
 	CustomerLat  float64 `json:"customer_lat" validate:"required"`
 	CustomerLng  float64 `json:"customer_lng" validate:"required"`
-	RestaurantID int64  `json:"restaurant_id" validate:"required"`
+	RestaurantID int64   `json:"restaurant_id" validate:"required"`
 }
 
 type ServiceabilityCheckResponse struct {
-	Serviceable  bool    `json:"serviceable"`
-	Distance     float64 `json:"distance_km"`
-	EstimatedTime int    `json:"estimated_time_min"`
-	ZoneID       int64   `json:"zone_id,omitempty"`
-	ZoneName     string  `json:"zone_name,omitempty"`
+	Serviceable   bool    `json:"serviceable"`
+	Distance      float64 `json:"distance_km"`
+	EstimatedTime int     `json:"estimated_time_min"`
+	ZoneID        int64   `json:"zone_id,omitempty"`
+	ZoneName      string  `json:"zone_name,omitempty"`
 }
 
 func (h *Handler) CheckServiceability(c *fiber.Ctx) error {
@@ -584,4 +619,408 @@ func (h *Handler) CheckServiceabilityInternal(c *fiber.Ctx) error {
 	}
 
 	return c.JSON(resp)
+}
+
+// DeleteCityConfig deletes a city configuration.
+func (h *Handler) DeleteCityConfig(c *fiber.Ctx) error {
+	id, err := c.ParamsInt("cityId")
+	if err != nil {
+		return c.Status(400).JSON(fiber.Map{"error": "Invalid city config ID"})
+	}
+
+	if err := h.svc.DeleteCityConfig(c.Context(), int64(id)); err != nil {
+		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+	}
+
+	return c.JSON(fiber.Map{"message": "city deleted"})
+}
+
+// DeleteZone deletes a zone.
+func (h *Handler) DeleteZone(c *fiber.Ctx) error {
+	id, err := c.ParamsInt("zoneId")
+	if err != nil {
+		return c.Status(400).JSON(fiber.Map{"error": "Invalid zone ID"})
+	}
+
+	if err := h.svc.DeleteZone(c.Context(), int64(id)); err != nil {
+		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+	}
+
+	return c.JSON(fiber.Map{"message": "zone deleted"})
+}
+
+// GetAnalytics returns delivery analytics.
+func (h *Handler) GetAnalytics(c *fiber.Ctx) error {
+	analytics, err := h.svc.GetAnalytics(c.Context())
+	if err != nil {
+		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+	}
+
+	return c.JSON(analytics)
+}
+
+// GetMyDeliveries returns deliveries for the current rider.
+func (h *Handler) GetMyDeliveries(c *fiber.Ctx) error {
+	riderIDStr := c.Query("rider_id")
+	if riderIDStr == "" {
+		return c.Status(400).JSON(fiber.Map{"error": "rider_id query parameter required"})
+	}
+	riderID, err := strconv.ParseInt(riderIDStr, 10, 64)
+	if err != nil {
+		return c.Status(400).JSON(fiber.Map{"error": "Invalid rider_id"})
+	}
+
+	status := c.Query("status", "")
+	limit := c.QueryInt("limit", 20)
+	offset := c.QueryInt("offset", 0)
+
+	deliveries, err := h.svc.GetMyDeliveries(c.Context(), riderID, status, limit, offset)
+	if err != nil {
+		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+	}
+
+	return c.JSON(deliveries)
+}
+
+// GetMyDeliveriesCursor returns deliveries with cursor pagination.
+func (h *Handler) GetMyDeliveriesCursor(c *fiber.Ctx) error {
+	riderIDStr := c.Query("rider_id")
+	if riderIDStr == "" {
+		return c.Status(400).JSON(fiber.Map{"error": "rider_id query parameter required"})
+	}
+	riderID, err := strconv.ParseInt(riderIDStr, 10, 64)
+	if err != nil {
+		return c.Status(400).JSON(fiber.Map{"error": "Invalid rider_id"})
+	}
+
+	status := c.Query("status", "")
+	cursor := c.Query("cursor", "")
+	limit := c.QueryInt("limit", 20)
+
+	deliveries, nextCursor, err := h.svc.GetMyDeliveriesCursor(c.Context(), riderID, status, cursor, limit)
+	if err != nil {
+		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+	}
+
+	return c.JSON(fiber.Map{"deliveries": deliveries, "next_cursor": nextCursor})
+}
+
+// GetDeliveryProof returns delivery proof for an order.
+func (h *Handler) GetDeliveryProof(c *fiber.Ctx) error {
+	orderID, err := c.ParamsInt("orderId")
+	if err != nil {
+		return c.Status(400).JSON(fiber.Map{"error": "Invalid order ID"})
+	}
+
+	proof, err := h.svc.GetDeliveryProof(c.Context(), int64(orderID))
+	if err != nil {
+		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+	}
+
+	if proof == nil {
+		return c.Status(404).JSON(fiber.Map{"error": "Delivery proof not found"})
+	}
+
+	return c.JSON(proof)
+}
+
+// riderIDFromQueryOrHeader resolves the rider ID for self-service
+// endpoints the same way the existing rider handlers do (?rider_id=),
+// with an X-Rider-ID header fallback.
+func riderIDFromQueryOrHeader(c *fiber.Ctx) (int64, error) {
+	if s := c.Query("rider_id"); s != "" {
+		return strconv.ParseInt(s, 10, 64)
+	}
+	if s := c.Get("X-Rider-ID"); s != "" {
+		return strconv.ParseInt(s, 10, 64)
+	}
+	return 0, strconv.ErrSyntax
+}
+
+type riderLocationRequest struct {
+	RiderID   int64   `json:"rider_id"`
+	AgentID   int64   `json:"agent_id"`
+	Latitude  float64 `json:"latitude"`
+	Lat       float64 `json:"lat"`
+	Longitude float64 `json:"longitude"`
+	Lng       float64 `json:"lng"`
+}
+
+func (r *riderLocationRequest) resolveLat() float64 {
+	if r.Latitude != 0 {
+		return r.Latitude
+	}
+	return r.Lat
+}
+
+func (r *riderLocationRequest) resolveLng() float64 {
+	if r.Longitude != 0 {
+		return r.Longitude
+	}
+	return r.Lng
+}
+
+func (r *riderLocationRequest) resolveRiderID(c *fiber.Ctx) int64 {
+	if r.RiderID != 0 {
+		return r.RiderID
+	}
+	if r.AgentID != 0 {
+		return r.AgentID
+	}
+	if id, err := riderIDFromQueryOrHeader(c); err == nil {
+		return id
+	}
+	return 0
+}
+
+// GetAvailableOrders handles GET /delivery/available-orders.
+func (h *Handler) GetAvailableOrders(c *fiber.Ctx) error {
+	riderID, err := riderIDFromQueryOrHeader(c)
+	if err != nil {
+		return c.Status(400).JSON(fiber.Map{"error": "rider_id query parameter required"})
+	}
+	limit := c.QueryInt("limit", 20)
+	offset := c.QueryInt("offset", 0)
+	items, err := h.svc.GetAvailableAssignments(c.Context(), riderID, limit, offset)
+	if err != nil {
+		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+	}
+	if items == nil {
+		items = []*delivery_domain.DeliveryAssignment{}
+	}
+	return c.JSON(fiber.Map{"items": items, "count": len(items)})
+}
+
+// GetActiveDeliveries handles GET /delivery/active-deliveries.
+func (h *Handler) GetActiveDeliveries(c *fiber.Ctx) error {
+	riderID, err := riderIDFromQueryOrHeader(c)
+	if err != nil {
+		return c.Status(400).JSON(fiber.Map{"error": "rider_id query parameter required"})
+	}
+	items, err := h.svc.GetActiveAssignments(c.Context(), riderID)
+	if err != nil {
+		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+	}
+	if items == nil {
+		items = []*delivery_domain.DeliveryAssignment{}
+	}
+	return c.JSON(fiber.Map{"items": items, "count": len(items)})
+}
+
+// GetDeliveryHistory handles GET /delivery/delivery-history.
+func (h *Handler) GetDeliveryHistory(c *fiber.Ctx) error {
+	riderID, err := riderIDFromQueryOrHeader(c)
+	if err != nil {
+		return c.Status(400).JSON(fiber.Map{"error": "rider_id query parameter required"})
+	}
+	limit := c.QueryInt("limit", 20)
+	offset := c.QueryInt("offset", 0)
+	items, err := h.svc.GetCompletedAssignments(c.Context(), riderID, limit, offset)
+	if err != nil {
+		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+	}
+	if items == nil {
+		items = []*delivery_domain.DeliveryAssignment{}
+	}
+	return c.JSON(fiber.Map{"items": items, "count": len(items)})
+}
+
+// ToggleAvailability handles PUT /delivery/toggle-availability.
+func (h *Handler) ToggleAvailability(c *fiber.Ctx) error {
+	var req struct {
+		RiderID   int64 `json:"rider_id"`
+		AgentID   int64 `json:"agent_id"`
+		IsActive  *bool `json:"is_active"`
+		Active    *bool `json:"active"`
+		Available *bool `json:"available"`
+	}
+	if err := c.BodyParser(&req); err != nil {
+		return c.Status(400).JSON(fiber.Map{"error": "Invalid request body"})
+	}
+	riderID := req.RiderID
+	if riderID == 0 {
+		riderID = req.AgentID
+	}
+	if riderID == 0 {
+		id, err := riderIDFromQueryOrHeader(c)
+		if err != nil {
+			return c.Status(400).JSON(fiber.Map{"error": "rider_id required"})
+		}
+		riderID = id
+	}
+	active := req.IsActive
+	if active == nil {
+		active = req.Available
+	}
+	if active == nil {
+		active = req.Active
+	}
+	if active == nil {
+		return c.Status(400).JSON(fiber.Map{"error": "is_active required"})
+	}
+	agent, err := h.svc.SetAgentActive(c.Context(), riderID, *active)
+	if err != nil {
+		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+	}
+	return c.JSON(agent)
+}
+
+// UpdateRiderLocation handles PUT /delivery/update-location.
+func (h *Handler) UpdateRiderLocation(c *fiber.Ctx) error {
+	var req riderLocationRequest
+	if err := c.BodyParser(&req); err != nil {
+		return c.Status(400).JSON(fiber.Map{"error": "Invalid request body"})
+	}
+	riderID := req.resolveRiderID(c)
+	if riderID == 0 {
+		return c.Status(400).JSON(fiber.Map{"error": "rider_id required"})
+	}
+	if err := h.svc.UpdateLocation(c.Context(), riderID, req.resolveLat(), req.resolveLng()); err != nil {
+		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+	}
+	return c.JSON(fiber.Map{"message": "location updated"})
+}
+
+// UpdateOrderLocation handles POST /delivery/orders/:orderId/location.
+func (h *Handler) UpdateOrderLocation(c *fiber.Ctx) error {
+	if _, err := c.ParamsInt("orderId"); err != nil {
+		return c.Status(400).JSON(fiber.Map{"error": "Invalid order ID"})
+	}
+	return h.UpdateRiderLocation(c)
+}
+
+// AcceptDelivery handles POST /delivery/:orderId/accept.
+func (h *Handler) AcceptDelivery(c *fiber.Ctx) error {
+	orderID, err := c.ParamsInt("orderId")
+	if err != nil {
+		return c.Status(400).JSON(fiber.Map{"error": "Invalid order ID"})
+	}
+	var req riderLocationRequest
+	_ = c.BodyParser(&req)
+	riderID := req.resolveRiderID(c)
+	if riderID == 0 {
+		if id, err := riderIDFromQueryOrHeader(c); err == nil {
+			riderID = id
+		}
+	}
+	if riderID == 0 {
+		return c.Status(400).JSON(fiber.Map{"error": "rider_id required"})
+	}
+	assignment, err := h.svc.AcceptAssignment(c.Context(), int64(orderID), riderID)
+	if err != nil {
+		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+	}
+	if assignment == nil {
+		return c.Status(404).JSON(fiber.Map{"error": "No available assignment for order"})
+	}
+	return c.JSON(assignment)
+}
+
+// GetActiveBatches handles GET /delivery/batches/active.
+func (h *Handler) GetActiveBatches(c *fiber.Ctx) error {
+	riderID, err := riderIDFromQueryOrHeader(c)
+	if err != nil {
+		return c.Status(400).JSON(fiber.Map{"error": "rider_id query parameter required"})
+	}
+	batches, err := h.svc.GetBatchesByAgent(c.Context(), riderID)
+	if err != nil {
+		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+	}
+	active := make([]*delivery_domain.RiderDeliveryBatch, 0, len(batches))
+	for _, b := range batches {
+		if b != nil && b.Status != delivery_domain.BatchStatusCompleted && b.Status != delivery_domain.BatchStatusCancelled {
+			active = append(active, b)
+		}
+	}
+	return c.JSON(fiber.Map{"items": active, "count": len(active)})
+}
+
+// CompleteBatch handles PUT /delivery/batches/:id/complete.
+func (h *Handler) CompleteBatch(c *fiber.Ctx) error {
+	id, err := c.ParamsInt("id")
+	if err != nil {
+		return c.Status(400).JSON(fiber.Map{"error": "Invalid batch ID"})
+	}
+	if err := h.svc.UpdateBatchStatus(c.Context(), int64(id), delivery_domain.BatchStatusCompleted); err != nil {
+		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+	}
+	return c.JSON(fiber.Map{"message": "batch completed"})
+}
+
+// UpdateZone handles PUT /admin/zones/:id.
+func (h *Handler) UpdateZone(c *fiber.Ctx) error {
+	id, err := c.ParamsInt("id")
+	if err != nil {
+		return c.Status(400).JSON(fiber.Map{"error": "Invalid zone ID"})
+	}
+	var req struct {
+		Name      string  `json:"name"`
+		CenterLat float64 `json:"center_lat"`
+		CenterLng float64 `json:"center_lng"`
+		RadiusKm  float64 `json:"radius_km"`
+		IsActive  *bool   `json:"is_active"`
+	}
+	if err := c.BodyParser(&req); err != nil {
+		return c.Status(400).JSON(fiber.Map{"error": "Invalid request"})
+	}
+	zone := &delivery_domain.DeliveryZone{
+		ID:        int64(id),
+		Name:      req.Name,
+		CenterLat: req.CenterLat,
+		CenterLng: req.CenterLng,
+		RadiusKm:  req.RadiusKm,
+		IsActive:  true,
+	}
+	if req.IsActive != nil {
+		zone.IsActive = *req.IsActive
+	}
+	updated, err := h.svc.UpdateZone(c.Context(), zone)
+	if err != nil {
+		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+	}
+	if updated == nil {
+		return c.Status(404).JSON(fiber.Map{"error": "Zone not found"})
+	}
+	return c.JSON(updated)
+}
+
+// CheckServiceabilityGet handles GET /serviceability/check.
+func (h *Handler) CheckServiceabilityGet(c *fiber.Ctx) error {
+	lat := c.QueryFloat("customer_lat", c.QueryFloat("lat", 0))
+	lng := c.QueryFloat("customer_lng", c.QueryFloat("lng", 0))
+	restaurantID := int64(c.QueryInt("restaurant_id", 0))
+	resp, err := h.svc.CheckServiceability(c.Context(), lat, lng, restaurantID)
+	if err != nil {
+		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+	}
+	return c.JSON(resp)
+}
+
+// CreditCODWallet handles POST /internal/delivery/cod-wallet/:agentId/credit.
+func (h *Handler) CreditCODWallet(c *fiber.Ctx) error {
+	agentID, err := c.ParamsInt("agentId")
+	if err != nil {
+		return c.Status(400).JSON(fiber.Map{"error": "Invalid agent ID"})
+	}
+	var req struct {
+		Amount float64 `json:"amount" validate:"required"`
+	}
+	if err := c.BodyParser(&req); err != nil || req.Amount <= 0 {
+		return c.Status(400).JSON(fiber.Map{"error": "amount must be positive"})
+	}
+	wallet, err := h.svc.GetCODWallet(c.Context(), int64(agentID))
+	if err != nil {
+		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+	}
+	if wallet == nil {
+		wallet = &delivery_domain.AgentCODWallet{AgentID: int64(agentID)}
+		if err := h.svc.CreateCODWallet(c.Context(), wallet); err != nil {
+			return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+		}
+	}
+	wallet.TotalCashCollected += req.Amount
+	if err := h.svc.UpdateCODWallet(c.Context(), wallet); err != nil {
+		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+	}
+	return c.JSON(wallet)
 }

@@ -9,11 +9,11 @@ import (
 
 type ChatBotController struct {
 	service        *service.EngagementService
-	supportBot     *ai.SupportBotService
+	supportBot     ai.SupportBotService
 	chatbotStream  *service.ChatbotSSEHandler
 }
 
-func NewChatBotController(s *service.EngagementService, bot *ai.SupportBotService, streamHandler *service.ChatbotSSEHandler) *ChatBotController {
+func NewChatBotController(s *service.EngagementService, bot ai.SupportBotService, streamHandler *service.ChatbotSSEHandler) *ChatBotController {
 	return &ChatBotController{
 		service:       s,
 		supportBot:    bot,

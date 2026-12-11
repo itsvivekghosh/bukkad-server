@@ -15,7 +15,7 @@ func NewGrowthController(s *service.EngagementService) *GrowthController {
 
 func (c *GrowthController) RegisterRoutes(api fiber.Router) {
 	growth := api.Group("/growth")
-	
+
 	// Loyalty
 	growth.Get("/customers/:customerId/loyalty", c.GetLoyalty)
 	growth.Post("/customers/:customerId/loyalty/credit", c.CreditLoyalty)
@@ -23,17 +23,17 @@ func (c *GrowthController) RegisterRoutes(api fiber.Router) {
 	growth.Get("/customers/:customerId/loyalty/calculate", c.CalculateLoyalty)
 	growth.Get("/customers/:customerId/loyalty/history", c.GetLoyaltyHistory)
 	growth.Post("/customers/:customerId/loyalty/reconcile", c.ReconcileLoyalty)
-	
+
 	// Referral stats
 	growth.Get("/customers/:customerId/referral/stats", c.GetReferralStats)
 	growth.Get("/customers/:customerId/referral/history", c.GetReferralHistory)
 	growth.Get("/referral/leaderboard", c.GetReferralLeaderboard)
-	
+
 	// Campaigns
 	growth.Get("/campaigns/active", c.GetActiveCampaigns)
 	growth.Get("/campaigns/:campaignId", c.GetCampaign)
 	growth.Get("/campaigns/best-discount", c.GetBestDiscount)
-	
+
 	// Growth metrics
 	growth.Get("/metrics/overview", c.GetGrowthOverview)
 	growth.Get("/metrics/retention", c.GetRetentionMetrics)
@@ -44,7 +44,6 @@ func (c *GrowthController) GetLoyalty(ctx *fiber.Ctx) error {
 	customerID := ctx.Params("customerId")
 	points, err := c.service.GetLoyaltyPoints(ctx.Context(), customerID)
 	if err != nil {
-		// No loyalty account yet -> return 0 points
 		return ctx.JSON(fiber.Map{"customer_id": customerID, "points": 0})
 	}
 	return ctx.JSON(fiber.Map{"customer_id": customerID, "points": points})
@@ -58,7 +57,7 @@ func (c *GrowthController) CreditLoyalty(ctx *fiber.Ctx) error {
 	if err := ctx.BodyParser(&req); err != nil {
 		return ctx.Status(400).JSON(fiber.Map{"error": err.Error()})
 	}
-	
+
 	newTotal, err := c.service.CreditLoyaltyPoints(ctx.Context(), customerID, req.Points)
 	if err != nil {
 		return ctx.Status(500).JSON(fiber.Map{"error": err.Error()})
@@ -74,7 +73,7 @@ func (c *GrowthController) RedeemLoyalty(ctx *fiber.Ctx) error {
 	if err := ctx.BodyParser(&req); err != nil {
 		return ctx.Status(400).JSON(fiber.Map{"error": err.Error()})
 	}
-	
+
 	newTotal, err := c.service.RedeemLoyaltyPoints(ctx.Context(), customerID, req.Points)
 	if err != nil {
 		return ctx.Status(500).JSON(fiber.Map{"error": err.Error()})
@@ -92,15 +91,21 @@ func (c *GrowthController) CalculateLoyalty(ctx *fiber.Ctx) error {
 }
 
 func (c *GrowthController) GetLoyaltyHistory(ctx *fiber.Ctx) error {
-	_ = ctx.Params("customerId")
-	// Would need a service method to get history
-	return ctx.JSON(fiber.Map{"history": []interface{}{}, "message": "not implemented"})
+	customerID := ctx.Params("customerId")
+	history, err := c.service.GetLoyaltyHistory(ctx.Context(), customerID)
+	if err != nil {
+		return ctx.Status(500).JSON(fiber.Map{"error": err.Error()})
+	}
+	return ctx.JSON(fiber.Map{"customer_id": customerID, "history": history})
 }
 
 func (c *GrowthController) ReconcileLoyalty(ctx *fiber.Ctx) error {
-	_ = ctx.Params("customerId")
-	// Would need a service method to reconcile
-	return ctx.JSON(fiber.Map{"message": "not implemented"})
+	customerID := ctx.Params("customerId")
+	_, err := c.service.ReconcileLoyalty(ctx.Context(), customerID)
+	if err != nil {
+		return ctx.Status(500).JSON(fiber.Map{"error": err.Error()})
+	}
+	return ctx.JSON(fiber.Map{"customer_id": customerID, "message": "loyalty reconciled"})
 }
 
 func (c *GrowthController) GetReferralStats(ctx *fiber.Ctx) error {
@@ -113,14 +118,20 @@ func (c *GrowthController) GetReferralStats(ctx *fiber.Ctx) error {
 }
 
 func (c *GrowthController) GetReferralHistory(ctx *fiber.Ctx) error {
-	_ = ctx.Params("customerId")
-	// Would need a service method
-	return ctx.JSON(fiber.Map{"history": []interface{}{}, "message": "not implemented"})
+	customerID := ctx.Params("customerId")
+	history, err := c.service.GetReferralHistory(ctx.Context(), customerID)
+	if err != nil {
+		return ctx.Status(500).JSON(fiber.Map{"error": err.Error()})
+	}
+	return ctx.JSON(fiber.Map{"customer_id": customerID, "history": history})
 }
 
 func (c *GrowthController) GetReferralLeaderboard(ctx *fiber.Ctx) error {
-	// Would need a service method
-	return ctx.JSON(fiber.Map{"leaderboard": []interface{}{}, "message": "not implemented"})
+	leaderboard, err := c.service.GetReferralLeaderboard(ctx.Context())
+	if err != nil {
+		return ctx.Status(500).JSON(fiber.Map{"error": err.Error()})
+	}
+	return ctx.JSON(fiber.Map{"leaderboard": leaderboard})
 }
 
 func (c *GrowthController) GetActiveCampaigns(ctx *fiber.Ctx) error {
@@ -149,19 +160,25 @@ func (c *GrowthController) GetBestDiscount(ctx *fiber.Ctx) error {
 }
 
 func (c *GrowthController) GetGrowthOverview(ctx *fiber.Ctx) error {
-	return ctx.JSON(fiber.Map{
-		"total_users":        0,
-		"active_users":       0,
-		"new_users_today":    0,
-		"retention_rate":     0.0,
-		"message": "not implemented",
-	})
+	overview, err := c.service.GetGrowthOverview(ctx.Context())
+	if err != nil {
+		return ctx.Status(500).JSON(fiber.Map{"error": err.Error()})
+	}
+	return ctx.JSON(overview)
 }
 
 func (c *GrowthController) GetRetentionMetrics(ctx *fiber.Ctx) error {
-	return ctx.JSON(fiber.Map{"message": "not implemented"})
+	metrics, err := c.service.GetRetentionMetrics(ctx.Context())
+	if err != nil {
+		return ctx.Status(500).JSON(fiber.Map{"error": err.Error()})
+	}
+	return ctx.JSON(metrics)
 }
 
 func (c *GrowthController) GetAcquisitionMetrics(ctx *fiber.Ctx) error {
-	return ctx.JSON(fiber.Map{"message": "not implemented"})
+	metrics, err := c.service.GetAcquisitionMetrics(ctx.Context())
+	if err != nil {
+		return ctx.Status(500).JSON(fiber.Map{"error": err.Error()})
+	}
+	return ctx.JSON(metrics)
 }

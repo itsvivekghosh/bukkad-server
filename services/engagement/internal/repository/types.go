@@ -129,6 +129,22 @@ type LoyaltyPoints struct {
 	UpdatedAt time.Time
 }
 
+type LoyaltyTransaction struct {
+	ID          string
+	UserID      string
+	Type        string
+	Points      int
+	ReferenceID *string
+	CreatedAt   time.Time
+}
+
+type ReferralLeaderboardEntry struct {
+	ReferrerUserID  string
+	ReferralCode    string
+	ReferralsCount  int
+	BonusAwarded    int
+}
+
 type ReferralCode struct {
 	UserID         string
 	Code           string

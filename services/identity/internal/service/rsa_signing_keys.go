@@ -22,11 +22,11 @@ type RsaSigningKeys struct {
 	keyID          string
 	keyVersion     int
 	mu             sync.RWMutex
-	secretManager  secrets.SecretManager
+	secretManager  *secrets.SecretsManager
 	config         *config.JWTConfig
 }
 
-func NewRsaSigningKeys(secretManager secrets.SecretManager, cfg *config.JWTConfig) *RsaSigningKeys {
+func NewRsaSigningKeys(secretManager *secrets.SecretsManager, cfg *config.JWTConfig) *RsaSigningKeys {
 	return &RsaSigningKeys{
 		secretManager: secretManager,
 		config:        cfg,
