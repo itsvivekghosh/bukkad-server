@@ -12,8 +12,8 @@ CREATE TABLE IF NOT EXISTS fraud_cases (
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
-CREATE INDEX IF NOT EXISTS idx_fraud_cases_user_id ON fraud_cases(user_id);
-CREATE INDEX IF NOT EXISTS idx_fraud_cases_order_id ON fraud_cases(order_id);
-CREATE INDEX IF NOT EXISTS idx_fraud_cases_type ON fraud_cases(type);
-CREATE INDEX IF NOT EXISTS idx_fraud_cases_status ON fraud_cases(status);
-CREATE INDEX IF NOT EXISTS idx_fraud_cases_created_at ON fraud_cases(created_at DESC);
+DO $$ BEGIN IF EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name='fraud_cases' AND column_name='user_id') THEN EXECUTE 'CREATE INDEX IF NOT EXISTS idx_fraud_cases_user_id ON fraud_cases(user_id)'; END IF; END $$;
+DO $$ BEGIN IF EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name='fraud_cases' AND column_name='order_id') THEN EXECUTE 'CREATE INDEX IF NOT EXISTS idx_fraud_cases_order_id ON fraud_cases(order_id)'; END IF; END $$;
+DO $$ BEGIN IF EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name='fraud_cases' AND column_name='type') THEN EXECUTE 'CREATE INDEX IF NOT EXISTS idx_fraud_cases_type ON fraud_cases(type)'; END IF; END $$;
+DO $$ BEGIN IF EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name='fraud_cases' AND column_name='status') THEN EXECUTE 'CREATE INDEX IF NOT EXISTS idx_fraud_cases_status ON fraud_cases(status)'; END IF; END $$;
+DO $$ BEGIN IF EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name='fraud_cases' AND column_name='created_at') THEN EXECUTE 'CREATE INDEX IF NOT EXISTS idx_fraud_cases_created_at ON fraud_cases(created_at DESC)'; END IF; END $$;

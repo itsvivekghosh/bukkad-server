@@ -9,20 +9,20 @@ import (
 	"strings"
 	"time"
 
-	"github.com/google/uuid"
+	"github.com/bhukkad/platform/metering"
 	"github.com/bhukkad/tenant/internal/domain/dto"
 	"github.com/bhukkad/tenant/internal/domain/entity"
 	"github.com/bhukkad/tenant/internal/domain/repository"
-	"github.com/bhukkad/platform/metering"
+	"github.com/google/uuid"
 )
 
 type tenantService struct {
-	tenantRepo         repository.TenantRepository
-	onboardingRepo     repository.OnboardingRepository
-	domainVerifyRepo   repository.DomainVerificationRepository
-	featureFlagRepo    repository.FeatureFlagRepository
-	usageRepo          repository.UsageRepository
-	meteringSvc        *metering.RollingWindowMetering
+	tenantRepo       repository.TenantRepository
+	onboardingRepo   repository.OnboardingRepository
+	domainVerifyRepo repository.DomainVerificationRepository
+	featureFlagRepo  repository.FeatureFlagRepository
+	usageRepo        repository.UsageRepository
+	meteringSvc      *metering.RollingWindowMetering
 }
 
 func NewTenantService(
@@ -34,12 +34,12 @@ func NewTenantService(
 	meteringSvc *metering.RollingWindowMetering,
 ) TenantService {
 	return &tenantService{
-		tenantRepo:        tenantRepo,
-		onboardingRepo:    onboardingRepo,
-		domainVerifyRepo:  domainVerifyRepo,
-		featureFlagRepo:   featureFlagRepo,
-		usageRepo:         usageRepo,
-		meteringSvc:       meteringSvc,
+		tenantRepo:       tenantRepo,
+		onboardingRepo:   onboardingRepo,
+		domainVerifyRepo: domainVerifyRepo,
+		featureFlagRepo:  featureFlagRepo,
+		usageRepo:        usageRepo,
+		meteringSvc:      meteringSvc,
 	}
 }
 
@@ -59,14 +59,14 @@ func (s *tenantService) CreateTenant(ctx context.Context, req *CreateTenantReque
 	}
 
 	tenant := &entity.Tenant{
-		Name:          req.Name,
-		Slug:          req.Slug,
-		Domain:        &req.Domain,
-		Status:        entity.TenantStatusPending,
-		Settings:      req.Settings,
-		FeatureFlags:  req.FeatureFlags,
-		OwnerID:       req.OwnerID,
-		TrialEndsAt:   nil,
+		Name:         req.Name,
+		Slug:         req.Slug,
+		Domain:       &req.Domain,
+		Status:       entity.TenantStatusPending,
+		Settings:     entity.StringMap(req.Settings),
+		FeatureFlags: entity.StringMap(req.FeatureFlags),
+		OwnerID:      req.OwnerID,
+		TrialEndsAt:  nil,
 	}
 
 	// Set trial end date (14 days)
@@ -77,35 +77,58 @@ func (s *tenantService) CreateTenant(ctx context.Context, req *CreateTenantReque
 		return nil, err
 	}
 
-	// Start onboarding session
-	_, errStart := s.StartOnboarding(ctx, &StartOnboardingRequest{
-		Name:    req.Name,
-		Slug:    req.Slug,
-		OwnerID:  req.OwnerID,
-	})
-	if errStart != nil {
+	// Start onboarding session for the tenant just created.
+	// BUG FIX: previously this called StartOnboarding, which tries to create
+	// a SECOND tenant with the same slug -> duplicate-key 500 and an orphan
+	// tenant row. Reuse the created tenant instead.
+	if _, errStart := s.createOnboardingSession(ctx, tenant); errStart != nil {
 		return nil, errStart
 	}
 
 	return s.toTenantDTO(tenant), nil
 }
 
+// createOnboardingSession creates an onboarding session (with default steps)
+// for an already-persisted tenant.
+func (s *tenantService) createOnboardingSession(ctx context.Context, tenant *entity.Tenant) (*dto.OnboardingSessionDTO, error) {
+	session := &entity.OnboardingSession{
+		SessionID:   uuid.New().String(),
+		TenantID:    tenant.ID,
+		CurrentStep: 1,
+		TotalSteps:  5,
+		Steps: []*entity.OnboardingStep{
+			{StepNumber: 1, Name: "Company Info", Description: "Enter your company information", Required: true},
+			{StepNumber: 2, Name: "Domain", Description: "Verify your domain", Required: true},
+			{StepNumber: 3, Name: "Plan", Description: "Select your plan", Required: true},
+			{StepNumber: 4, Name: "Features", Description: "Configure features", Required: false},
+			{StepNumber: 5, Name: "Complete", Description: "Complete onboarding", Required: true},
+		},
+		StartedAt: time.Now(),
+	}
+
+	if err := s.onboardingRepo.CreateSession(ctx, session); err != nil {
+		return nil, err
+	}
+
+	return s.toOnboardingDTO(session), nil
+}
+
 func (s *tenantService) toTenantDTO(t *entity.Tenant) *dto.TenantDTO {
 	return &dto.TenantDTO{
-		ID:            t.ID.String(),
-		Name:          t.Name,
-		Slug:          t.Slug,
-		Domain:        t.Domain,
-		LogoURL:       t.LogoURL,
-		Status:        string(t.Status),
-		Settings:      t.Settings,
-		FeatureFlags:  t.FeatureFlags,
-		BillingEmail:  t.BillingEmail,
-		TrialEndsAt:   t.TrialEndsAt,
+		ID:             t.ID.String(),
+		Name:           t.Name,
+		Slug:           t.Slug,
+		Domain:         t.Domain,
+		LogoURL:        t.LogoURL,
+		Status:         string(t.Status),
+		Settings:       map[string]string(t.Settings),
+		FeatureFlags:   map[string]string(t.FeatureFlags),
+		BillingEmail:   t.BillingEmail,
+		TrialEndsAt:    t.TrialEndsAt,
 		SubscriptionID: t.SubscriptionID,
-		OwnerID:       t.OwnerID.String(),
-		CreatedAt:     t.CreatedAt,
-		UpdatedAt:     t.UpdatedAt,
+		OwnerID:        t.OwnerID.String(),
+		CreatedAt:      t.CreatedAt,
+		UpdatedAt:      t.UpdatedAt,
 	}
 }
 
@@ -115,10 +138,10 @@ func (s *tenantService) toFeatureFlagDTO(f *entity.FeatureFlag) *dto.FeatureFlag
 		Name:           f.Name,
 		Description:    f.Description,
 		DefaultValue:   f.DefaultValue,
-		ValueType:       string(f.ValueType),
-		Overridden:      f.Overridden,
-		Value:           f.Value,
-		TargetingRules:  f.TargetingRules,
+		ValueType:      string(f.ValueType),
+		Overridden:     f.Overridden,
+		Value:          f.Value,
+		TargetingRules: f.TargetingRules,
 	}
 }
 
@@ -182,10 +205,10 @@ func (s *tenantService) UpdateTenant(ctx context.Context, id string, req *Update
 		tenant.Status = entity.TenantStatus(req.Status)
 	}
 	if req.Settings != nil {
-		tenant.Settings = req.Settings
+		tenant.Settings = entity.StringMap(req.Settings)
 	}
 	if req.FeatureFlags != nil {
-		tenant.FeatureFlags = req.FeatureFlags
+		tenant.FeatureFlags = entity.StringMap(req.FeatureFlags)
 	}
 
 	if err := s.tenantRepo.Update(ctx, tenant); err != nil {
@@ -234,9 +257,9 @@ func (s *tenantService) GetTenantByOwner(ctx context.Context, ownerID uuid.UUID)
 func (s *tenantService) StartOnboarding(ctx context.Context, req *StartOnboardingRequest) (*dto.OnboardingSessionDTO, error) {
 	// Create tenant
 	tenant := &entity.Tenant{
-		Name:   req.Name,
-		Slug:   req.Slug,
-		Status: entity.TenantStatusPending,
+		Name:    req.Name,
+		Slug:    req.Slug,
+		Status:  entity.TenantStatusPending,
 		OwnerID: req.OwnerID,
 	}
 
@@ -244,27 +267,7 @@ func (s *tenantService) StartOnboarding(ctx context.Context, req *StartOnboardin
 		return nil, err
 	}
 
-	// Create onboarding session
-	session := &entity.OnboardingSession{
-		SessionID:   uuid.New().String(),
-		TenantID:    tenant.ID,
-		CurrentStep: 1,
-		TotalSteps:  5,
-		Steps: []*entity.OnboardingStep{
-			{StepNumber: 1, Name: "Company Info", Description: "Enter your company information", Required: true},
-			{StepNumber: 2, Name: "Domain", Description: "Verify your domain", Required: true},
-			{StepNumber: 3, Name: "Plan", Description: "Select your plan", Required: true},
-			{StepNumber: 4, Name: "Features", Description: "Configure features", Required: false},
-			{StepNumber: 5, Name: "Complete", Description: "Complete onboarding", Required: true},
-		},
-		StartedAt: time.Now(),
-	}
-
-	if err := s.onboardingRepo.CreateSession(ctx, session); err != nil {
-		return nil, err
-	}
-
-	return s.toOnboardingDTO(session), nil
+	return s.createOnboardingSession(ctx, tenant)
 }
 
 func (s *tenantService) CompleteOnboardingStep(ctx context.Context, req *CompleteOnboardingStepRequest) (*dto.OnboardingSessionDTO, error) {
@@ -283,7 +286,7 @@ func (s *tenantService) CompleteOnboardingStep(ctx context.Context, req *Complet
 
 	// Update step data
 	if session.Steps[req.Step-1].Data == nil {
-		session.Steps[req.Step-1].Data = make(map[string]string)
+		session.Steps[req.Step-1].Data = entity.StringMap{}
 	}
 	for k, v := range req.Data {
 		session.Steps[req.Step-1].Data[k] = v
@@ -486,9 +489,9 @@ func (s *tenantService) GetUsage(ctx context.Context, req *dto.GetUsageRequest) 
 		}
 
 		result.Metrics[metric] = &dto.UsageMetricDTO{
-			Metric:     metric,
-			Current:    current,
-			Series:     seriesDTO,
+			Metric:  metric,
+			Current: current,
+			Series:  seriesDTO,
 		}
 	}
 
@@ -544,7 +547,7 @@ func (s *tenantService) toOnboardingDTO(session *entity.OnboardingSession) *dto.
 			Description: s.Description,
 			Required:    s.Required,
 			Completed:   s.Completed,
-			Data:        s.Data,
+			Data:        map[string]string(s.Data),
 		}
 	}
 
@@ -599,9 +602,9 @@ func (s *tenantService) verifyHTTP(domain, token string) bool {
 func (s *tenantService) getQuotaLimit(tenantID uuid.UUID, metric string) int64 {
 	// Default limits
 	limits := map[string]int64{
-		"api_calls":  100000,
-		"orders":     10000,
-		"bandwidth":  100 * 1024 * 1024 * 1024, // 100GB
+		"api_calls": 100000,
+		"orders":    10000,
+		"bandwidth": 100 * 1024 * 1024 * 1024, // 100GB
 	}
 	if limit, ok := limits[metric]; ok {
 		return limit

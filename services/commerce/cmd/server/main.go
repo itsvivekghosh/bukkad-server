@@ -59,10 +59,13 @@ func main() {
 	}
 	defer db.Close()
 
-	fmt.Println("DEBUG: running migrations")
-	if err := database.Migrate(db, cfg.Database.MigrationPath); err != nil {
-		fmt.Printf("DEBUG: migration error: %v\n", err)
-		log.Fatal().Err(err).Msg("Failed to run migrations")
+	// Boot-time auto-migration is a dev convenience only; at scale,
+	// migrations must run as a dedicated job (concurrent replicas racing
+	// DDL on boot is unsafe). Set SKIP_AUTO_MIGRATE=true in production.
+	if os.Getenv("SKIP_AUTO_MIGRATE") == "true" {
+		log.Info().Msg("skipping auto-migrate (SKIP_AUTO_MIGRATE=true)")
+	} else if err := database.Migrate(db, cfg.Database.MigrationPath); err != nil {
+		log.Error().Err(err).Msg("migration failed (set SKIP_AUTO_MIGRATE=true if schema is managed externally)")
 	}
 
 	fmt.Println("DEBUG: connecting to redis")
@@ -92,7 +95,9 @@ func main() {
 		audience = "bhukkad-api"
 	}
 	if err := auth.InitJWKSManager(jwksURL, issuer, audience); err != nil {
-		log.Fatal().Err(err).Msg("Failed to initialize JWKS manager")
+		// Non-fatal: the auth middleware lazily retries JWKS initialization
+		// on first authenticated request (identity may still be booting).
+		log.Warn().Err(err).Msg("JWKS manager init failed at startup; will retry lazily")
 	}
 
 	// Secrets management: HashiCorp Vault with environment-variable fallback.

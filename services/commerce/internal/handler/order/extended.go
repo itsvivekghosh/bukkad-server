@@ -1,6 +1,9 @@
 package order
 
 import (
+	"errors"
+	"github.com/jackc/pgx/v5"
+	"strings"
 	"time"
 
 	order_domain "github.com/bhukkad/commerce/internal/domain/order"
@@ -57,6 +60,12 @@ func (h *ExtendedHandler) CreateCoupon(c *fiber.Ctx) error {
 	var cp order_domain.Coupon
 	if err := c.BodyParser(&cp); err != nil {
 		return c.Status(400).JSON(fiber.Map{"error": err.Error()})
+	}
+	if cp.Code == "" {
+		return c.Status(400).JSON(fiber.Map{"error": "code is required"})
+	}
+	if cp.DiscountType == "" {
+		return c.Status(400).JSON(fiber.Map{"error": "discount_type is required"})
 	}
 	out, err := h.svc.CreateCoupon(c.Context(), &cp)
 	if err != nil {
@@ -212,6 +221,12 @@ func (h *ExtendedHandler) CancelOrder(c *fiber.Ctx) error {
 	}
 	c.BodyParser(&req)
 	if err := h.svc.CancelOrder(c.Context(), int64(id), req.Reason, req.CancelledBy); err != nil {
+		if errors.Is(err, order_service.ErrOrderNotFound) {
+			return c.Status(404).JSON(fiber.Map{"error": "order not found"})
+		}
+		if errors.Is(err, order_service.ErrOrderNotCancellable) {
+			return c.Status(409).JSON(fiber.Map{"error": err.Error()})
+		}
 		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
 	}
 	return c.JSON(fiber.Map{"message": "order cancelled"})
@@ -235,6 +250,9 @@ func (h *ExtendedHandler) GetInvoice(c *fiber.Ctx) error {
 	}
 	inv, err := h.svc.GetInvoice(c.Context(), int64(id))
 	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) || strings.Contains(err.Error(), "no rows") {
+			return c.Status(404).JSON(fiber.Map{"error": "invoice not found"})
+		}
 		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
 	}
 	return c.JSON(inv)

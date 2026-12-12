@@ -32,4 +32,5 @@ type RepositoryInterface interface {
 	GetNextDelivery(ctx context.Context, planID int64) (*order_domain.SubscriptionDelivery, error)
 	GetDueDeliveries(ctx context.Context) ([]*order_domain.SubscriptionDelivery, error)
 	GetCartItemCustomizations(ctx context.Context, cartItemID int64) ([]*order_domain.CartItemCustomization, error)
+	ResolveLegacyCustomerID(ctx context.Context, sub string) (int64, error)
 }

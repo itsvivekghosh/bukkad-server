@@ -4,8 +4,8 @@ import (
 	"context"
 	"strings"
 
-	"github.com/bhukkad/catalog/internal/model"
 	"github.com/bhukkad/catalog/internal/infrastructure/database"
+	"github.com/bhukkad/catalog/internal/model"
 	"github.com/shopspring/decimal"
 )
 
@@ -47,11 +47,11 @@ func (r *SearchRepository) UnifiedSearch(ctx context.Context, keyword string, li
 	restaurantQuery := `
 		SELECT id, name, description, image_url, is_open, is_active, rating, review_count, cuisines, 0.0 as distance_km
 		FROM restaurants
-		WHERE is_active = true AND (name ILIKE $1 OR description ILIKE $1 OR cuisines @> $2)
-		LIMIT $3
+		WHERE is_active = true AND (search_vector @@ plainto_tsquery('english'::regconfig, $1::text) OR name ILIKE $2 OR cuisines @> $3)
+		LIMIT $4
 	`
-	
-	rows, err := r.db.GetPool().Query(ctx, restaurantQuery, likePattern, []string{strings.ToLower(keyword)}, limit)
+
+	rows, err := r.db.GetPool().Query(ctx, restaurantQuery, keyword, likePattern, []string{strings.ToLower(keyword)}, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -82,12 +82,12 @@ func (r *SearchRepository) UnifiedSearch(ctx context.Context, keyword string, li
 		       c.name as category_name
 		FROM menu_items mi
 		JOIN restaurants r ON mi.restaurant_id = r.id
-		LEFT JOIN categories c ON mi.category_id = c.id
-		WHERE mi.is_active = true AND r.is_active = true AND (mi.name ILIKE $1 OR mi.description ILIKE $1)
-		LIMIT $2
+		LEFT JOIN menu_categories c ON mi.category_id = c.id
+		WHERE mi.is_active = true AND r.is_active = true AND (mi.search_vector @@ plainto_tsquery('english'::regconfig, $1::text) OR mi.name ILIKE $2)
+		LIMIT $3
 	`
-	
-	rows, err = r.db.GetPool().Query(ctx, menuQuery, likePattern, limit)
+
+	rows, err = r.db.GetPool().Query(ctx, menuQuery, keyword, likePattern, limit)
 	if err != nil {
 		return nil, err
 	}

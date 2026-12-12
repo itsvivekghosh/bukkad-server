@@ -1,6 +1,7 @@
 package order
 
 import (
+	"encoding/json"
 	"time"
 
 	order_domain "github.com/bhukkad/commerce/internal/domain/order"
@@ -18,6 +19,7 @@ func NewSubscriptionHandler(svc *order_service.SubscriptionService) *Subscriptio
 
 func (h *SubscriptionHandler) RegisterRoutes(router fiber.Router) {
 	subscriptions := router.Group("/subscriptions")
+	router.Post("/subscriptions", h.CreatePlan)
 	subscriptions.Post("/plans", h.CreatePlan)
 	subscriptions.Get("/plans", h.ListPlans)
 	subscriptions.Get("/plans/:id", h.GetPlan)
@@ -25,24 +27,29 @@ func (h *SubscriptionHandler) RegisterRoutes(router fiber.Router) {
 	subscriptions.Patch("/plans/:id/pause", h.PausePlan)
 	subscriptions.Patch("/plans/:id/resume", h.ResumePlan)
 	subscriptions.Patch("/plans/:id/cancel", h.CancelPlan)
+
+	// Java-path aliases: /customers/subscriptions
+	customers := router.Group("/customers/subscriptions")
+	customers.Get("/", h.ListPlans)
+	customers.Post("/", h.CreatePlan)
 }
 
 type CreatePlanRequest struct {
-	UserID            int64              `json:"user_id" validate:"required"`
-	RestaurantID      int64              `json:"restaurant_id" validate:"required"`
-	Title             string             `json:"title" validate:"required"`
+	UserID            int64                     `json:"user_id" validate:"required"`
+	RestaurantID      int64                     `json:"restaurant_id" validate:"required"`
+	Title             string                    `json:"title" validate:"required"`
 	Items             []SubscriptionItemRequest `json:"items" validate:"required,min=1"`
-	Weekday           string             `json:"weekday" validate:"required"`
-	DeliveryTime      string             `json:"delivery_time" validate:"required"`
-	DeliveryAddressID int64              `json:"delivery_address_id" validate:"required"`
-	PaymentMethod     string             `json:"payment_method" validate:"required"`
-	StartDate         string             `json:"start_date" validate:"required"`
-	IdempotencyKey    string             `json:"idempotency_key" validate:"required"`
+	Weekday           string                    `json:"weekday" validate:"required"`
+	DeliveryTime      string                    `json:"delivery_time" validate:"required"`
+	DeliveryAddressID int64                     `json:"delivery_address_id" validate:"required"`
+	PaymentMethod     string                    `json:"payment_method" validate:"required"`
+	StartDate         string                    `json:"start_date" validate:"required"`
+	IdempotencyKey    string                    `json:"idempotency_key" validate:"required"`
 }
 
 type SubscriptionItemRequest struct {
-	MenuItemID int64  `json:"menu_item_id" validate:"required"`
-	Quantity   int    `json:"quantity" validate:"required,min=1"`
+	MenuItemID int64 `json:"menu_item_id" validate:"required"`
+	Quantity   int   `json:"quantity" validate:"required,min=1"`
 }
 
 func (h *SubscriptionHandler) CreatePlan(c *fiber.Ctx) error {
@@ -56,11 +63,11 @@ func (h *SubscriptionHandler) CreatePlan(c *fiber.Ctx) error {
 		return c.Status(400).JSON(fiber.Map{"error": "Invalid start_date format, use RFC3339"})
 	}
 
-	itemsJSON := "[]"
-	if len(req.Items) > 0 {
-		// In production, marshal items to JSON
-		itemsJSON = "[]"
+	itemsBytes, err := json.Marshal(req.Items)
+	if err != nil {
+		return c.Status(400).JSON(fiber.Map{"error": "Invalid items"})
 	}
+	itemsJSON := string(itemsBytes)
 
 	plan := &order_domain.SubscriptionPlan{
 		UserID:            req.UserID,
@@ -116,10 +123,10 @@ func (h *SubscriptionHandler) GetPlan(c *fiber.Ctx) error {
 }
 
 type UpdatePlanRequest struct {
-	Title       string `json:"title"`
-	Weekday     string `json:"weekday"`
+	Title        string `json:"title"`
+	Weekday      string `json:"weekday"`
 	DeliveryTime string `json:"delivery_time"`
-	Status      string `json:"status"`
+	Status       string `json:"status"`
 }
 
 func (h *SubscriptionHandler) UpdatePlan(c *fiber.Ctx) error {

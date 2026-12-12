@@ -3,10 +3,16 @@ package order
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
+	"errors"
 	"fmt"
+	"strconv"
+
+	"github.com/jackc/pgx/v5"
 	"time"
 
 	order_domain "github.com/bhukkad/commerce/internal/domain/order"
+	"github.com/shopspring/decimal"
 )
 
 // OrderRepositoryInterface defines order-specific repository operations.
@@ -21,24 +27,26 @@ type OrderRepositoryInterface interface {
 	GetOrderByNumber(ctx context.Context, orderNumber string) (*order_domain.Order, error)
 	UpdateOrderStatus(ctx context.Context, id int64, status order_domain.OrderStatus) error
 	GetPaymentsByOrderID(ctx context.Context, orderID int64) ([]*order_domain.Payment, error)
+	CreateOrderWithItems(ctx context.Context, o *order_domain.Order, items []*order_domain.OrderItem, couponID *int64, couponCustomerID int64, reserves []InventoryReserve, walletAmount float64, couponSubtotal float64, outboxEventType string, buildOutboxPayload func(*order_domain.Order) interface{}) (*order_domain.Order, error)
+	UpdateOrderStatusWithInventory(ctx context.Context, id int64, status order_domain.OrderStatus, consumeInventory bool) error
+	CancelOrderWithOutbox(ctx context.Context, o *order_domain.Order, eventPayload interface{}) error
+	GetOrderByIdempotencyKey(ctx context.Context, key string) (*order_domain.Order, error)
+	GetMenuItemPricesByUUIDs(ctx context.Context, ids []string) (map[string]MenuItemPrice, error)
 }
 
-func (r *Repository) CreateOrder(ctx context.Context, o *order_domain.Order) (*order_domain.Order, error) {
-	ctx, cancel := r.withTimeout(ctx)
-	defer cancel()
-
+func (r *Repository) createOrderWithQuerier(ctx context.Context, q querier, o *order_domain.Order) (*order_domain.Order, error) {
 	query := `
-		INSERT INTO orders (customer_id, restaurant_id, restaurant_uuid, status, total_amount, currency, order_number, subtotal, delivery_fee, tax_amount, discount_amount, loyalty_points_redeemed, tip_amount, delivery_address_id, special_instructions, estimated_delivery_time, scheduled_at, live_eta_minutes, live_eta_at, wallet_amount_used, fulfillment_type, device_id, guest_phone, gift_message, recipient_name, recipient_phone, coupon_id, version, created_at, updated_at)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29)
+		INSERT INTO orders (customer_id, restaurant_id, restaurant_uuid, status, total_amount, currency, order_number, subtotal, delivery_fee, tax_amount, discount_amount, loyalty_points_redeemed, tip_amount, delivery_address_id, special_instructions, estimated_delivery_time, scheduled_at, live_eta_minutes, live_eta_at, wallet_amount_used, fulfillment_type, device_id, guest_phone, gift_message, recipient_name, recipient_phone, coupon_id, version, idempotency_key, created_at, updated_at)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31)
 		RETURNING id
 	`
-	err := r.db.QueryRow(ctx, query,
+	err := q.QueryRow(ctx, query,
 		o.CustomerID, o.RestaurantID, o.RestaurantUUID, o.Status, o.TotalAmount, o.Currency, o.OrderNumber,
 		o.Subtotal, o.DeliveryFee, o.TaxAmount, o.DiscountAmount, o.LoyaltyPointsRedeemed,
 		o.TipAmount, o.DeliveryAddressID, o.SpecialInstructions, o.EstimatedDeliveryTime,
 		o.ScheduledAt, o.LiveETAMinutes, o.LiveETAAt, o.WalletAmountUsed, o.FulfillmentType,
 		o.DeviceID, o.GuestPhone, o.GiftMessage, o.RecipientName, o.RecipientPhone,
-		o.CouponID, o.Version, o.CreatedAt, o.UpdatedAt,
+		o.CouponID, o.Version, o.IdempotencyKey, o.CreatedAt, o.UpdatedAt,
 	).Scan(&o.ID)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create order: %w", err)
@@ -46,16 +54,207 @@ func (r *Repository) CreateOrder(ctx context.Context, o *order_domain.Order) (*o
 	return o, nil
 }
 
+func (r *Repository) CreateOrder(ctx context.Context, o *order_domain.Order) (*order_domain.Order, error) {
+	ctx, cancel := r.withTimeout(ctx)
+	defer cancel()
+	return r.createOrderWithQuerier(ctx, r.db, o)
+}
+
+// CreateOrderWithItems creates an order, its items, optional coupon usage
+// and inventory reservations in a single transaction. A unique-violation
+// on idempotency_key surfaces as the underlying pgconn error (23505).
+func (r *Repository) CreateOrderWithItems(ctx context.Context, o *order_domain.Order, items []*order_domain.OrderItem, couponID *int64, couponCustomerID int64, reserves []InventoryReserve, walletAmount float64, couponSubtotal float64, outboxEventType string, buildOutboxPayload func(*order_domain.Order) interface{}) (*order_domain.Order, error) {
+	ctx, cancel := r.withTimeout(ctx)
+	defer cancel()
+
+	tx, err := r.db.Begin(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("begin tx: %w", err)
+	}
+	defer tx.Rollback(ctx)
+
+	if _, err := r.createOrderWithQuerier(ctx, tx, o); err != nil {
+		return nil, err
+	}
+	for _, item := range items {
+		item.OrderID = o.ID
+		if err := r.createOrderItemWithQuerier(ctx, tx, item); err != nil {
+			return nil, err
+		}
+	}
+	if couponID != nil {
+		// Atomic revalidation under row lock: limits cannot be raced.
+		var active bool
+		var validFrom, validUntil time.Time
+		var usageLimit, perUserLimit *int
+		var usedCount int
+		var minOrderAmount *float64
+		err := tx.QueryRow(ctx, `SELECT active, valid_from, valid_until, usage_limit, used_count, per_user_limit, minimum_order_amount FROM coupons WHERE id = $1 FOR UPDATE`, *couponID).
+			Scan(&active, &validFrom, &validUntil, &usageLimit, &usedCount, &perUserLimit, &minOrderAmount)
+		if err != nil {
+			return nil, fmt.Errorf("lock coupon: %w", err)
+		}
+		now := time.Now()
+		if !active || now.Before(validFrom) || now.After(validUntil) {
+			return nil, ErrCouponInvalid
+		}
+		if usageLimit != nil && usedCount >= *usageLimit {
+			return nil, ErrCouponInvalid
+		}
+		if minOrderAmount != nil && couponSubtotal < *minOrderAmount {
+			return nil, ErrCouponInvalid
+		}
+		if perUserLimit != nil {
+			var userUses int
+			if err := tx.QueryRow(ctx, `SELECT COUNT(*) FROM coupon_usage WHERE coupon_id = $1 AND customer_id = $2`, *couponID, couponCustomerID).Scan(&userUses); err != nil {
+				return nil, fmt.Errorf("count coupon usage: %w", err)
+			}
+			if userUses >= *perUserLimit {
+				return nil, ErrCouponInvalid
+			}
+		}
+		if _, err := tx.Exec(ctx, `INSERT INTO coupon_usage (coupon_id, customer_id, order_id, used_at) VALUES ($1, $2, $3, NOW())`, *couponID, couponCustomerID, o.ID); err != nil {
+			return nil, fmt.Errorf("use coupon: %w", err)
+		}
+		if _, err := tx.Exec(ctx, `UPDATE coupons SET used_count = used_count + 1 WHERE id = $1`, *couponID); err != nil {
+			return nil, fmt.Errorf("increment coupon usage: %w", err)
+		}
+	}
+	if walletAmount > 0 {
+		var balance float64
+		err := tx.QueryRow(ctx, `SELECT balance FROM wallet_balances WHERE customer_id = $1 FOR UPDATE`, couponCustomerID).Scan(&balance)
+		if err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return nil, ErrInsufficientWallet
+			}
+			return nil, fmt.Errorf("lock wallet: %w", err)
+		}
+		if balance < walletAmount {
+			return nil, ErrInsufficientWallet
+		}
+		balanceAfter := balance - walletAmount
+		if _, err := tx.Exec(ctx, `UPDATE wallet_balances SET balance = $2, updated_at = NOW() WHERE customer_id = $1`, couponCustomerID, balanceAfter); err != nil {
+			return nil, fmt.Errorf("debit wallet: %w", err)
+		}
+		if _, err := tx.Exec(ctx, `INSERT INTO wallet_transactions (customer_id, type, amount, balance_after, reference) VALUES ($1, 'DEBIT', $2, $3, $4)`, couponCustomerID, walletAmount, balanceAfter, fmt.Sprintf("order:%d", o.ID)); err != nil {
+			return nil, fmt.Errorf("record wallet transaction: %w", err)
+		}
+	}
+	for _, res := range reserves {
+		var qty, reserved int
+		var tracked bool
+		err := tx.QueryRow(ctx, `SELECT quantity, reserved_qty, is_tracked FROM inventory WHERE menu_item_id = $1::uuid FOR UPDATE`, res.MenuItemUUID).Scan(&qty, &reserved, &tracked)
+		if err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				continue // no inventory row: nothing to reserve against
+			}
+			return nil, fmt.Errorf("lock inventory: %w", err)
+		}
+		if tracked && qty-reserved < res.Quantity {
+			return nil, ErrInsufficientStock
+		}
+		if _, err := tx.Exec(ctx, `UPDATE inventory SET reserved_qty = reserved_qty + $2, updated_at = NOW() WHERE menu_item_id = $1::uuid`, res.MenuItemUUID, res.Quantity); err != nil {
+			return nil, fmt.Errorf("reserve inventory: %w", err)
+		}
+	}
+	if outboxEventType != "" && buildOutboxPayload != nil {
+		payload, err := json.Marshal(buildOutboxPayload(o))
+		if err != nil {
+			return nil, fmt.Errorf("marshal outbox payload: %w", err)
+		}
+		if _, err := tx.Exec(ctx, `INSERT INTO outbox_events (event_type, aggregate_type, aggregate_id, payload, status, retry_count, created_at) VALUES ($1, 'order', $2, $3, 'PENDING', 0, NOW())`, outboxEventType, o.ID, string(payload)); err != nil {
+			return nil, fmt.Errorf("insert outbox event: %w", err)
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, fmt.Errorf("commit order tx: %w", err)
+	}
+	return o, nil
+}
+
+// CancelOrderWithOutbox cancels an order and enqueues its outbox event atomically.
+func (r *Repository) CancelOrderWithOutbox(ctx context.Context, o *order_domain.Order, eventPayload interface{}) error {
+	ctx, cancel := r.withTimeout(ctx)
+	defer cancel()
+
+	tx, err := r.db.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("begin tx: %w", err)
+	}
+	defer tx.Rollback(ctx)
+
+	// cancelled_by actor may be a free-form string ("customer", "") while the
+	// column is BIGINT — bind NULL instead of failing with 22P02.
+	var cancelledByArg interface{}
+	if n, perr := strconv.ParseInt(o.CancelledBy, 10, 64); perr == nil {
+		cancelledByArg = n
+	}
+	if _, err := tx.Exec(ctx, `UPDATE orders SET status = $1, cancellation_reason = $2, cancelled_by = $3, updated_at = NOW() WHERE id = $4`,
+		o.Status, o.CancellationReason, cancelledByArg, o.ID); err != nil {
+		return fmt.Errorf("cancel order: %w", err)
+	}
+	// Release inventory reservations made at creation time.
+	if err := releaseInventoryTx(ctx, tx, o.ID, false); err != nil {
+		return err
+	}
+	payload, err := json.Marshal(eventPayload)
+	if err != nil {
+		return fmt.Errorf("marshal outbox payload: %w", err)
+	}
+	if _, err := tx.Exec(ctx, `INSERT INTO outbox_events (event_type, aggregate_type, aggregate_id, payload, status, retry_count, created_at) VALUES ('order.cancelled', 'order', $1, $2, 'PENDING', 0, NOW())`, o.ID, string(payload)); err != nil {
+		return fmt.Errorf("insert outbox event: %w", err)
+	}
+	return tx.Commit(ctx)
+}
+
+// GetOrderByIdempotencyKey returns the order created under an idempotency key.
+func (r *Repository) GetOrderByIdempotencyKey(ctx context.Context, key string) (*order_domain.Order, error) {
+	ctx, cancel := r.withTimeout(ctx)
+	defer cancel()
+	var id int64
+	err := r.db.QueryRow(ctx, `SELECT id FROM orders WHERE idempotency_key = $1`, key).Scan(&id)
+	if err != nil {
+		return nil, err
+	}
+	return r.GetOrderByID(ctx, id)
+}
+
+// GetMenuItemPricesByUUIDs loads catalog-authoritative names/prices for
+// menu items by UUID (shared menu_items table).
+func (r *Repository) GetMenuItemPricesByUUIDs(ctx context.Context, ids []string) (map[string]MenuItemPrice, error) {
+	ctx, cancel := r.withTimeout(ctx)
+	defer cancel()
+	out := make(map[string]MenuItemPrice, len(ids))
+	if len(ids) == 0 {
+		return out, nil
+	}
+	rows, err := r.db.Query(ctx, `SELECT id::text, name, price, restaurant_id::text FROM menu_items WHERE id = ANY($1::uuid[])`, ids)
+	if err != nil {
+		return nil, fmt.Errorf("load menu item prices: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var mp MenuItemPrice
+		var price decimal.Decimal
+		if err := rows.Scan(&mp.ID, &mp.Name, &price, &mp.RestaurantID); err != nil {
+			return nil, fmt.Errorf("scan menu item price: %w", err)
+		}
+		mp.Price, _ = price.Float64()
+		out[mp.ID] = mp
+	}
+	return out, rows.Err()
+}
+
 func (r *Repository) GetOrderByID(ctx context.Context, id int64) (*order_domain.Order, error) {
 	ctx, cancel := r.withTimeout(ctx)
 	defer cancel()
 
 	query := `
-		SELECT id, customer_id, restaurant_id, restaurant_uuid::text, status, total_amount, currency, created_at, updated_at,
-			order_number, subtotal, delivery_fee, tax_amount, discount_amount, loyalty_points_redeemed,
-			tip_amount, delivery_address_id, special_instructions, estimated_delivery_time,
-			scheduled_at, live_eta_minutes, live_eta_at, wallet_amount_used, fulfillment_type,
-			device_id, guest_phone, gift_message, recipient_name, recipient_phone, coupon_id, version
+		SELECT id, customer_id, restaurant_id, restaurant_uuid::text, COALESCE(status,''), total_amount, COALESCE(currency,''), created_at, updated_at,
+			COALESCE(order_number,''), COALESCE(subtotal,0), COALESCE(delivery_fee,0), COALESCE(tax_amount,0), COALESCE(discount_amount,0), COALESCE(loyalty_points_redeemed,0),
+			COALESCE(tip_amount,0), delivery_address_id, COALESCE(special_instructions,''), estimated_delivery_time,
+			scheduled_at, live_eta_minutes, live_eta_at, COALESCE(wallet_amount_used,0), COALESCE(fulfillment_type,''),
+			COALESCE(device_id,''), COALESCE(guest_phone,''), COALESCE(gift_message,''), COALESCE(recipient_name,''), COALESCE(recipient_phone,''), coupon_id, COALESCE(version,0), idempotency_key
 		FROM orders WHERE id = $1
 	`
 	var o order_domain.Order
@@ -66,7 +265,7 @@ func (r *Repository) GetOrderByID(ctx context.Context, id int64) (*order_domain.
 		&o.DeliveryAddressID, &o.SpecialInstructions, &o.EstimatedDeliveryTime,
 		&o.ScheduledAt, &o.LiveETAMinutes, &o.LiveETAAt, &o.WalletAmountUsed,
 		&o.FulfillmentType, &o.DeviceID, &o.GuestPhone, &o.GiftMessage,
-		&o.RecipientName, &o.RecipientPhone, &o.CouponID, &o.Version,
+		&o.RecipientName, &o.RecipientPhone, &o.CouponID, &o.Version, &o.IdempotencyKey,
 	)
 	if err != nil {
 		if err == sql.ErrNoRows {
@@ -89,13 +288,13 @@ func (r *Repository) GetOrderWithItems(ctx context.Context, id int64) (*order_do
 	defer cancel()
 
 	query := `
-		SELECT o.id, o.customer_id, o.restaurant_id, o.status, o.total_amount, o.currency,
-			o.created_at, o.updated_at, o.order_number, o.subtotal, o.delivery_fee,
-			o.tax_amount, o.discount_amount, o.loyalty_points_redeemed, o.tip_amount,
-			o.delivery_address_id, o.special_instructions, o.estimated_delivery_time,
-			o.scheduled_at, o.live_eta_minutes, o.live_eta_at, o.wallet_amount_used,
-			o.fulfillment_type, o.device_id, o.guest_phone, o.gift_message,
-			o.recipient_name, o.recipient_phone, o.coupon_id, o.version,
+		SELECT o.id, o.customer_id, o.restaurant_id, COALESCE(o.status,''), o.total_amount, COALESCE(o.currency,''),
+			o.created_at, o.updated_at, COALESCE(o.order_number,''), COALESCE(o.subtotal,0), COALESCE(o.delivery_fee,0),
+			COALESCE(o.tax_amount,0), COALESCE(o.discount_amount,0), COALESCE(o.loyalty_points_redeemed,0), COALESCE(o.tip_amount,0),
+			o.delivery_address_id, COALESCE(o.special_instructions,''), o.estimated_delivery_time,
+			o.scheduled_at, o.live_eta_minutes, o.live_eta_at, COALESCE(o.wallet_amount_used,0),
+			COALESCE(o.fulfillment_type,''), COALESCE(o.device_id,''), COALESCE(o.guest_phone,''), COALESCE(o.gift_message,''),
+			COALESCE(o.recipient_name,''), COALESCE(o.recipient_phone,''), o.coupon_id, COALESCE(o.version,0),
 			i.id, i.order_id, i.menu_item_id, i.item_name, i.unit_price, i.quantity,
 			i.special_instructions, i.created_at
 		FROM orders o
@@ -115,6 +314,7 @@ func (r *Repository) GetOrderWithItems(ctx context.Context, id int64) (*order_do
 	for rows.Next() {
 		var o order_domain.Order
 		var itemID sql.NullInt64
+		var itemOrderID sql.NullInt64
 		var menuItemID sql.NullInt64
 		var itemName sql.NullString
 		var unitPrice sql.NullFloat64
@@ -130,7 +330,7 @@ func (r *Repository) GetOrderWithItems(ctx context.Context, id int64) (*order_do
 			&o.ScheduledAt, &o.LiveETAMinutes, &o.LiveETAAt, &o.WalletAmountUsed,
 			&o.FulfillmentType, &o.DeviceID, &o.GuestPhone, &o.GiftMessage,
 			&o.RecipientName, &o.RecipientPhone, &o.CouponID, &o.Version,
-			&itemID, &menuItemID, &itemName, &unitPrice, &quantity,
+			&itemID, &itemOrderID, &menuItemID, &itemName, &unitPrice, &quantity,
 			&itemSpecial, &itemCreatedAt,
 		); err != nil {
 			return nil, nil, err
@@ -165,11 +365,11 @@ func (r *Repository) ListOrdersByCustomerOptimized(ctx context.Context, customer
 	defer cancel()
 
 	query := `
-		SELECT id, customer_id, restaurant_id, status, total_amount, currency, created_at, updated_at,
-			order_number, subtotal, delivery_fee, tax_amount, discount_amount, loyalty_points_redeemed,
-			tip_amount, delivery_address_id, special_instructions, estimated_delivery_time,
-			scheduled_at, live_eta_minutes, live_eta_at, wallet_amount_used, fulfillment_type,
-			device_id, guest_phone, gift_message, recipient_name, recipient_phone, coupon_id, version
+		SELECT id, customer_id, restaurant_id, COALESCE(status,''), total_amount, COALESCE(currency,''), created_at, updated_at,
+			COALESCE(order_number,''), COALESCE(subtotal,0), COALESCE(delivery_fee,0), COALESCE(tax_amount,0), COALESCE(discount_amount,0), COALESCE(loyalty_points_redeemed,0),
+			COALESCE(tip_amount,0), delivery_address_id, COALESCE(special_instructions,''), estimated_delivery_time,
+			scheduled_at, live_eta_minutes, live_eta_at, COALESCE(wallet_amount_used,0), COALESCE(fulfillment_type,''),
+			COALESCE(device_id,''), COALESCE(guest_phone,''), COALESCE(gift_message,''), COALESCE(recipient_name,''), COALESCE(recipient_phone,''), coupon_id, COALESCE(version,0)
 		FROM orders WHERE customer_id = $1
 		ORDER BY created_at DESC LIMIT $2 OFFSET $3
 	`
@@ -211,7 +411,7 @@ func (r *Repository) UpdateOrder(ctx context.Context, o *order_domain.Order) err
 			live_eta_minutes=$17, live_eta_at=$18, wallet_amount_used=$19, fulfillment_type=$20,
 			device_id=$21, guest_phone=$22, gift_message=$23, recipient_name=$24,
 			recipient_phone=$25, coupon_id=$26, version=$27, updated_at=$28
-		WHERE id=$29 AND version=$26
+		WHERE id=$29 AND version=$27
 	`
 	cmdTag, err := r.db.Exec(ctx, query,
 		o.CustomerID, o.RestaurantID, o.Status, o.TotalAmount, o.Currency,
@@ -220,7 +420,7 @@ func (r *Repository) UpdateOrder(ctx context.Context, o *order_domain.Order) err
 		o.EstimatedDeliveryTime, o.ScheduledAt, o.LiveETAMinutes, o.LiveETAAt,
 		o.WalletAmountUsed, o.FulfillmentType, o.DeviceID, o.GuestPhone,
 		o.GiftMessage, o.RecipientName, o.RecipientPhone, o.CouponID,
-		o.Version, o.UpdatedAt, o.ID, o.Version,
+		o.Version, o.UpdatedAt, o.ID,
 	)
 	if err != nil {
 		return fmt.Errorf("failed to update order: %w", err)
@@ -251,11 +451,11 @@ func (r *Repository) ListOrders(ctx context.Context, filter order_domain.OrderFi
 	defer cancel()
 
 	query := `
-		SELECT id, customer_id, restaurant_id, status, total_amount, currency, created_at, updated_at,
-			order_number, subtotal, delivery_fee, tax_amount, discount_amount, loyalty_points_redeemed,
-			tip_amount, delivery_address_id, special_instructions, estimated_delivery_time,
-			scheduled_at, live_eta_minutes, live_eta_at, wallet_amount_used, fulfillment_type,
-			device_id, guest_phone, gift_message, recipient_name, recipient_phone, coupon_id, version
+		SELECT id, customer_id, restaurant_id, COALESCE(status,''), total_amount, COALESCE(currency,''), created_at, updated_at,
+			COALESCE(order_number,''), COALESCE(subtotal,0), COALESCE(delivery_fee,0), COALESCE(tax_amount,0), COALESCE(discount_amount,0), COALESCE(loyalty_points_redeemed,0),
+			COALESCE(tip_amount,0), delivery_address_id, COALESCE(special_instructions,''), estimated_delivery_time,
+			scheduled_at, live_eta_minutes, live_eta_at, COALESCE(wallet_amount_used,0), COALESCE(fulfillment_type,''),
+			COALESCE(device_id,''), COALESCE(guest_phone,''), COALESCE(gift_message,''), COALESCE(recipient_name,''), COALESCE(recipient_phone,''), coupon_id, COALESCE(version,0)
 		FROM orders WHERE 1=1
 	`
 	args := []interface{}{}
@@ -319,11 +519,11 @@ func (r *Repository) GetOrderByNumber(ctx context.Context, orderNumber string) (
 	defer cancel()
 
 	query := `
-		SELECT id, customer_id, restaurant_id, status, total_amount, currency, created_at, updated_at,
-			order_number, subtotal, delivery_fee, tax_amount, discount_amount, loyalty_points_redeemed,
-			tip_amount, delivery_address_id, special_instructions, estimated_delivery_time,
-			scheduled_at, live_eta_minutes, live_eta_at, wallet_amount_used, fulfillment_type,
-			device_id, guest_phone, gift_message, recipient_name, recipient_phone, coupon_id, version
+		SELECT id, customer_id, restaurant_id, COALESCE(status,''), total_amount, COALESCE(currency,''), created_at, updated_at,
+			COALESCE(order_number,''), COALESCE(subtotal,0), COALESCE(delivery_fee,0), COALESCE(tax_amount,0), COALESCE(discount_amount,0), COALESCE(loyalty_points_redeemed,0),
+			COALESCE(tip_amount,0), delivery_address_id, COALESCE(special_instructions,''), estimated_delivery_time,
+			scheduled_at, live_eta_minutes, live_eta_at, COALESCE(wallet_amount_used,0), COALESCE(fulfillment_type,''),
+			COALESCE(device_id,''), COALESCE(guest_phone,''), COALESCE(gift_message,''), COALESCE(recipient_name,''), COALESCE(recipient_phone,''), coupon_id, COALESCE(version,0)
 		FROM orders WHERE order_number = $1
 	`
 	var o order_domain.Order
@@ -362,8 +562,8 @@ func (r *Repository) GetPaymentsByOrderID(ctx context.Context, orderID int64) ([
 	defer cancel()
 
 	query := `
-		SELECT id, order_id, customer_id, amount, currency, method, status,
-			transaction_id, provider, created_at, updated_at, paid_at
+		SELECT id, order_id, customer_id, amount, COALESCE(currency,''), COALESCE(method,''), COALESCE(status,''),
+			COALESCE(transaction_id,''), COALESCE(provider,''), created_at, updated_at, paid_at
 		FROM payments WHERE order_id = $1 ORDER BY created_at DESC
 	`
 	rows, err := r.db.Query(ctx, query, orderID)
@@ -386,4 +586,66 @@ func (r *Repository) GetPaymentsByOrderID(ctx context.Context, orderID int64) ([
 		payments = append(payments, &p)
 	}
 	return payments, nil
+}
+
+// releaseInventoryTx adjusts inventory for an order's UUID items.
+// consume=false releases reservations (cancel); consume=true converts
+// reservations into consumed stock (delivery completion).
+func releaseInventoryTx(ctx context.Context, tx pgx.Tx, orderID int64, consume bool) error {
+	rows, err := tx.Query(ctx, `SELECT menu_item_uuid::text, quantity FROM order_items WHERE order_id = $1 AND menu_item_uuid IS NOT NULL`, orderID)
+	if err != nil {
+		return fmt.Errorf("load order items for inventory: %w", err)
+	}
+	type line struct {
+		uuid string
+		qty  int
+	}
+	var lines []line
+	for rows.Next() {
+		var l line
+		if err := rows.Scan(&l.uuid, &l.qty); err != nil {
+			rows.Close()
+			return fmt.Errorf("scan order item inventory: %w", err)
+		}
+		lines = append(lines, l)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for _, l := range lines {
+		var uerr error
+		if consume {
+			_, uerr = tx.Exec(ctx, `UPDATE inventory SET quantity = GREATEST(quantity - $2, 0), reserved_qty = GREATEST(reserved_qty - $2, 0), updated_at = NOW() WHERE menu_item_id = $1::uuid`, l.uuid, l.qty)
+		} else {
+			_, uerr = tx.Exec(ctx, `UPDATE inventory SET reserved_qty = GREATEST(reserved_qty - $2, 0), updated_at = NOW() WHERE menu_item_id = $1::uuid`, l.uuid, l.qty)
+		}
+		if uerr != nil {
+			return fmt.Errorf("release inventory: %w", uerr)
+		}
+	}
+	return nil
+}
+
+// UpdateOrderStatusWithInventory updates status and, when consumeInventory
+// is true, converts this order's inventory reservations into consumption.
+func (r *Repository) UpdateOrderStatusWithInventory(ctx context.Context, id int64, status order_domain.OrderStatus, consumeInventory bool) error {
+	ctx, cancel := r.withTimeout(ctx)
+	defer cancel()
+
+	tx, err := r.db.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("begin tx: %w", err)
+	}
+	defer tx.Rollback(ctx)
+
+	if _, err := tx.Exec(ctx, `UPDATE orders SET status = $1, updated_at = NOW() WHERE id = $2`, status, id); err != nil {
+		return fmt.Errorf("update order status: %w", err)
+	}
+	if consumeInventory {
+		if err := releaseInventoryTx(ctx, tx, id, true); err != nil {
+			return err
+		}
+	}
+	return tx.Commit(ctx)
 }

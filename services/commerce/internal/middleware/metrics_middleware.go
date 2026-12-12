@@ -5,31 +5,10 @@ import (
 	"time"
 
 	"github.com/gofiber/fiber/v2"
-	"github.com/prometheus/client_golang/prometheus"
 
 	"github.com/bhukkad/commerce/pkg/logger"
+	"github.com/bhukkad/platform/observability/metrics"
 )
-
-var (
-	httpRequestsTotal = prometheus.NewCounterVec(
-		prometheus.CounterOpts{
-			Name: "http_requests_total",
-			Help: "Total number of HTTP requests",
-		},
-		[]string{"method", "route", "status_code"},
-	)
-	httpRequestDuration = prometheus.NewHistogramVec(
-		prometheus.HistogramOpts{
-			Name: "http_request_duration_seconds",
-			Help: "Duration of HTTP requests in seconds",
-		},
-		[]string{"method", "route"},
-	)
-)
-
-func init() {
-	prometheus.MustRegister(httpRequestsTotal, httpRequestDuration)
-}
 
 // MetricsMiddleware collects Prometheus metrics for HTTP requests.
 type MetricsMiddleware struct {
@@ -54,8 +33,8 @@ func (m *MetricsMiddleware) Handler() fiber.Handler {
 		}
 
 		statusCode := strconv.Itoa(c.Response().StatusCode())
-		httpRequestsTotal.WithLabelValues(c.Method(), route, statusCode).Inc()
-		httpRequestDuration.WithLabelValues(c.Method(), route).Observe(duration.Seconds())
+		metrics.HTTPRequestsTotal.WithLabelValues("commerce", c.Method(), route, statusCode).Inc()
+		metrics.HTTPRequestDuration.WithLabelValues("commerce", c.Method(), route).Observe(duration.Seconds())
 
 		return err
 	}

@@ -30,8 +30,8 @@ type UpdateAffiliateCodeRequest struct {
 }
 
 type TrackAffiliateRequest struct {
-	Code           string `json:"code" validate:"required"`
-	ReferredUserID int64  `json:"referred_user_id" validate:"required"`
+	Code           string    `json:"code" validate:"required"`
+	ReferredUserID uuid.UUID `json:"referred_user_id" validate:"required"`
 }
 
 type AffiliateCode struct {
@@ -69,6 +69,7 @@ type ReferralStats struct {
 
 type User struct {
 	ID           uuid.UUID `json:"id"`
+	BigIntID     int64     `json:"-"`
 	Email        string    `json:"email"`
 	FirstName    string    `json:"first_name"`
 	LastName     string    `json:"last_name"`

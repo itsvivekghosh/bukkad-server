@@ -19,6 +19,7 @@ func (h *UserHandler) RegisterRoutes(router fiber.Router) {
 	admin.Get("/users", h.ListUsers)
 	admin.Get("/users/:userId", h.GetUserByID)
 	admin.Put("/users/:userId/verify", h.VerifyUser)
+	router.Post("/internal/verify", h.VerifyInternal)
 	admin.Put("/users/:userId/activate", h.ActivateUser)
 	admin.Put("/users/:userId/deactivate", h.DeactivateUser)
 	admin.Post("/users/:userId/erase", h.EraseUser)
@@ -89,4 +90,32 @@ func (h *UserHandler) EraseUser(c *fiber.Ctx) error {
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
 	}
 	return c.JSON(fiber.Map{"message": "user erased"})
+}
+// VerifyInternal handles POST /api/v1/internal/verify (service-to-service
+// user/role verification used by admin mesh checks).
+func (h *UserHandler) VerifyInternal(c *fiber.Ctx) error {
+	var req struct {
+		UserID       string `json:"user_id"`
+		ExpectedRole string `json:"expected_role"`
+	}
+	if err := c.BodyParser(&req); err != nil || req.UserID == "" {
+		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "user_id is required"})
+	}
+	user, err := h.userService.GetUserByID(c.Context(), req.UserID)
+	if err != nil || user == nil {
+		return c.Status(fiber.StatusNotFound).JSON(fiber.Map{"valid": false, "error": "user not found"})
+	}
+	if req.ExpectedRole != "" {
+		found := false
+		for _, r := range user.Roles {
+			if r == req.ExpectedRole {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return c.Status(fiber.StatusForbidden).JSON(fiber.Map{"valid": false, "error": "role mismatch"})
+		}
+	}
+	return c.JSON(fiber.Map{"valid": true, "user_id": user.ID.String(), "roles": user.Roles})
 }

@@ -14,10 +14,10 @@ import (
 
 // RateLimitResult represents the result of a rate limit check
 type RateLimitResult struct {
-	Allowed      bool
-	Remaining    int
-	ResetTime    time.Time
-	RetryAfter   time.Duration
+	Allowed    bool
+	Remaining  int
+	ResetTime  time.Time
+	RetryAfter time.Duration
 }
 
 // RateLimiter interface
@@ -27,17 +27,17 @@ type RateLimiter interface {
 
 // RateLimitConfig holds rate limit middleware configuration (simple)
 type RateLimitConfig struct {
-	RequestsPerWindow     int
-	WindowSize            time.Duration
-	KeyPrefix             string
-	KeyGenerator          func(*fiber.Ctx) string
-	KeyGeneratorStdlib    func(*http.Request) string
-	SkipPaths             []string
-	SkipFunc              func(*fiber.Ctx) bool
-	OnLimitReached        func(*fiber.Ctx, *RateLimitResult)
-	OnLimitReachedStdlib  func(http.ResponseWriter, *http.Request, *RateLimitResult)
-	UseRedis              bool
-	RedisClient           *redis.Client
+	RequestsPerWindow    int
+	WindowSize           time.Duration
+	KeyPrefix            string
+	KeyGenerator         func(*fiber.Ctx) string
+	KeyGeneratorStdlib   func(*http.Request) string
+	SkipPaths            []string
+	SkipFunc             func(*fiber.Ctx) bool
+	OnLimitReached       func(*fiber.Ctx, *RateLimitResult)
+	OnLimitReachedStdlib func(http.ResponseWriter, *http.Request, *RateLimitResult)
+	UseRedis             bool
+	RedisClient          redis.UniversalClient
 }
 
 // RateLimitMiddleware holds the rate limit middleware state
@@ -77,7 +77,7 @@ func NewRateLimitMiddleware(cfg RateLimitConfig) *RateLimitMiddleware {
 	}
 
 	return &RateLimitMiddleware{
-		config: cfg,
+		config:  cfg,
 		limiter: limiter,
 	}
 }
@@ -86,12 +86,12 @@ func NewRateLimitMiddleware(cfg RateLimitConfig) *RateLimitMiddleware {
 func NewRateLimitMiddlewareFromConfig(cfg interface{}) *RateLimitMiddleware {
 	return &RateLimitMiddleware{
 		config: RateLimitConfig{
-			RequestsPerWindow: 100,
-			WindowSize:        time.Minute,
-			KeyPrefix:         "ratelimit",
-			KeyGenerator:      defaultKeyGenerator,
+			RequestsPerWindow:  100,
+			WindowSize:         time.Minute,
+			KeyPrefix:          "ratelimit",
+			KeyGenerator:       defaultKeyGenerator,
 			KeyGeneratorStdlib: defaultKeyGeneratorStdlib,
-			SkipPaths:         []string{"/health/live", "/health/ready", "/metrics"},
+			SkipPaths:          []string{"/health/live", "/health/ready", "/metrics"},
 		},
 	}
 }
@@ -141,9 +141,9 @@ func (m *RateLimitMiddleware) Middleware() fiber.Handler {
 			c.Set("Retry-After", strconv.Itoa(retryAfter))
 
 			return c.Status(fiber.StatusTooManyRequests).JSON(fiber.Map{
-				"error":        "rate limit exceeded",
-				"retry_after":  retryAfter,
-				"reset_time":   result.ResetTime.Format(time.RFC3339),
+				"error":       "rate limit exceeded",
+				"retry_after": retryAfter,
+				"reset_time":  result.ResetTime.Format(time.RFC3339),
 			})
 		}
 
@@ -217,10 +217,10 @@ func (r *simpleRateLimiter) Allow(ctx context.Context, key string) (*RateLimitRe
 
 // TokenBucket implements a thread-safe token bucket rate limiter
 type TokenBucket struct {
-	mu       sync.Mutex
-	rate     float64
-	burst    int
-	tokens   float64
+	mu         sync.Mutex
+	rate       float64
+	burst      int
+	tokens     float64
 	lastRefill time.Time
 }
 
@@ -242,12 +242,12 @@ func NewTokenBucket(rate int, burst int) *TokenBucket {
 func (tb *TokenBucket) Allow() bool {
 	tb.mu.Lock()
 	defer tb.mu.Unlock()
-	
+
 	now := time.Now()
 	elapsed := now.Sub(tb.lastRefill).Seconds()
 	tb.tokens = min(float64(tb.burst), tb.tokens+elapsed*tb.rate)
 	tb.lastRefill = now
-	
+
 	if tb.tokens >= 1 {
 		tb.tokens--
 		return true
@@ -276,24 +276,24 @@ func min(a, b float64) float64 {
 
 // MultiLayerRateLimitConfig holds multi-layer rate limit configuration
 type MultiLayerRateLimitConfig struct {
-	GlobalRate     int
-	GlobalBurst    int
-	TenantRate     int
-	TenantBurst    int
-	UserRate       int
-	UserBurst      int
+	GlobalRate      int
+	GlobalBurst     int
+	TenantRate      int
+	TenantBurst     int
+	UserRate        int
+	UserBurst       int
 	AdaptiveEnabled bool
 	TargetP99       time.Duration
 }
 
 func DefaultRateLimitConfig() MultiLayerRateLimitConfig {
 	return MultiLayerRateLimitConfig{
-		GlobalRate:     100000,
-		GlobalBurst:    200000,
-		TenantRate:     10000,
-		TenantBurst:    20000,
-		UserRate:       1000,
-		UserBurst:      2000,
+		GlobalRate:      100000,
+		GlobalBurst:     200000,
+		TenantRate:      10000,
+		TenantBurst:     20000,
+		UserRate:        1000,
+		UserBurst:       2000,
 		AdaptiveEnabled: true,
 		TargetP99:       100 * time.Millisecond,
 	}
@@ -301,12 +301,12 @@ func DefaultRateLimitConfig() MultiLayerRateLimitConfig {
 
 // MultiLayerRateLimiter implements global, tenant, and user-level rate limiting
 type MultiLayerRateLimiter struct {
-	redis           *redis.Client
-	globalLimiter   *TokenBucket
-	tenantLimiters  map[string]*TokenBucket
-	userLimiters    map[string]*TokenBucket
-	mu              sync.RWMutex
-	
+	redis          redis.UniversalClient
+	globalLimiter  *TokenBucket
+	tenantLimiters map[string]*TokenBucket
+	userLimiters   map[string]*TokenBucket
+	mu             sync.RWMutex
+
 	globalRate      int
 	globalBurst     int
 	tenantRate      int
@@ -317,7 +317,7 @@ type MultiLayerRateLimiter struct {
 	targetP99       time.Duration
 }
 
-func NewRateLimiter(redisClient *redis.Client, cfg MultiLayerRateLimitConfig) *MultiLayerRateLimiter {
+func NewRateLimiter(redisClient redis.UniversalClient, cfg MultiLayerRateLimitConfig) *MultiLayerRateLimiter {
 	rl := &MultiLayerRateLimiter{
 		redis:           redisClient,
 		globalLimiter:   NewTokenBucket(cfg.GlobalRate, cfg.GlobalBurst),
@@ -332,11 +332,11 @@ func NewRateLimiter(redisClient *redis.Client, cfg MultiLayerRateLimitConfig) *M
 		adaptiveEnabled: cfg.AdaptiveEnabled,
 		targetP99:       cfg.TargetP99,
 	}
-	
+
 	if cfg.AdaptiveEnabled {
 		go rl.adaptiveScaler()
 	}
-	
+
 	return rl
 }
 
@@ -346,40 +346,40 @@ func (rl *MultiLayerRateLimiter) Middleware() fiber.Handler {
 		if ctx == nil {
 			ctx = context.Background()
 		}
-		
+
 		// Skip health checks
 		path := c.Path()
 		if path == "/health/live" || path == "/health/ready" || path == "/metrics" {
 			return c.Next()
 		}
-		
+
 		// Extract identifiers
 		tenantID := c.Get("X-Tenant-ID")
 		if tenantID == "" {
 			tenantID = "anonymous"
 		}
-		
+
 		userID := c.Get("X-User-ID")
 		if userID == "" {
 			userID = c.IP()
 		}
-		
+
 		// Check all three layers
 		if !rl.checkGlobal(ctx) {
 			return rl.reject(c, "global rate limit exceeded", fiber.StatusTooManyRequests)
 		}
-		
+
 		if !rl.checkTenant(ctx, tenantID) {
 			return rl.reject(c, "tenant rate limit exceeded", fiber.StatusTooManyRequests)
 		}
-		
+
 		if !rl.checkUser(ctx, userID) {
 			return rl.reject(c, "user rate limit exceeded", fiber.StatusTooManyRequests)
 		}
-		
+
 		// Add rate limit headers
 		rl.setHeaders(c)
-		
+
 		return c.Next()
 	}
 }
@@ -392,14 +392,14 @@ func (rl *MultiLayerRateLimiter) checkTenant(ctx context.Context, tenantID strin
 	rl.mu.RLock()
 	limiter, exists := rl.tenantLimiters[tenantID]
 	rl.mu.RUnlock()
-	
+
 	if !exists {
 		rl.mu.Lock()
 		limiter = NewTokenBucket(rl.tenantRate, rl.tenantBurst)
 		rl.tenantLimiters[tenantID] = limiter
 		rl.mu.Unlock()
 	}
-	
+
 	return limiter.Allow()
 }
 
@@ -407,14 +407,14 @@ func (rl *MultiLayerRateLimiter) checkUser(ctx context.Context, userID string) b
 	rl.mu.RLock()
 	limiter, exists := rl.userLimiters[userID]
 	rl.mu.RUnlock()
-	
+
 	if !exists {
 		rl.mu.Lock()
 		limiter = NewTokenBucket(rl.userRate, rl.userBurst)
 		rl.userLimiters[userID] = limiter
 		rl.mu.Unlock()
 	}
-	
+
 	return limiter.Allow()
 }
 
@@ -427,8 +427,8 @@ func (rl *MultiLayerRateLimiter) setHeaders(c *fiber.Ctx) {
 func (rl *MultiLayerRateLimiter) reject(c *fiber.Ctx, message string, status int) error {
 	c.Set("Retry-After", "1")
 	return c.Status(status).JSON(fiber.Map{
-		"error":   "rate_limit_exceeded",
-		"message": message,
+		"error":               "rate_limit_exceeded",
+		"message":             message,
 		"retry_after_seconds": 1,
 	})
 }
@@ -436,10 +436,10 @@ func (rl *MultiLayerRateLimiter) reject(c *fiber.Ctx, message string, status int
 func (rl *MultiLayerRateLimiter) adaptiveScaler() {
 	ticker := time.NewTicker(30 * time.Second)
 	defer ticker.Stop()
-	
+
 	for range ticker.C {
 		p99 := rl.getCurrentP99()
-		
+
 		if p99 > rl.targetP99*2 {
 			rl.scaleRates(0.8)
 		} else if p99 < rl.targetP99/2 {
@@ -455,15 +455,15 @@ func (rl *MultiLayerRateLimiter) getCurrentP99() time.Duration {
 func (rl *MultiLayerRateLimiter) scaleRates(factor float64) {
 	rl.mu.Lock()
 	defer rl.mu.Unlock()
-	
+
 	rl.globalRate = int(float64(rl.globalRate) * factor)
 	rl.globalBurst = int(float64(rl.globalBurst) * factor)
 	rl.globalLimiter = NewTokenBucket(rl.globalRate, rl.globalBurst)
-	
+
 	for _, limiter := range rl.tenantLimiters {
 		limiter.SetRate(int(float64(limiter.rate) * factor))
 	}
-	
+
 	for _, limiter := range rl.userLimiters {
 		limiter.SetRate(int(float64(limiter.rate) * factor))
 	}

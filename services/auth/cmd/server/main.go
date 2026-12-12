@@ -13,8 +13,8 @@ import (
 	"github.com/bhukkad/auth/internal/domain/service"
 	"github.com/bhukkad/auth/internal/handler/grpc"
 	"github.com/bhukkad/auth/internal/handler/http"
-	"github.com/bhukkad/auth/internal/infrastructure/database"
 	"github.com/bhukkad/auth/internal/infrastructure/cache"
+	"github.com/bhukkad/auth/internal/infrastructure/database"
 	"github.com/bhukkad/auth/internal/infrastructure/messaging"
 	"github.com/bhukkad/platform/auth/session"
 	"github.com/bhukkad/platform/observability"
@@ -25,8 +25,8 @@ import (
 
 	"github.com/gofiber/fiber/v2"
 	"github.com/gofiber/fiber/v2/middleware/cors"
-	"github.com/gofiber/fiber/v2/middleware/recover"
 	"github.com/gofiber/fiber/v2/middleware/limiter"
+	"github.com/gofiber/fiber/v2/middleware/recover"
 )
 
 func main() {
@@ -98,7 +98,11 @@ func main() {
 
 	// Start gRPC server
 	go func() {
-		listener, err := net.Listen("tcp", ":9090")
+		grpcPort := os.Getenv("AUTH_GRPC_PORT")
+		if grpcPort == "" {
+			grpcPort = "9090"
+		}
+		listener, err := net.Listen("tcp", ":"+grpcPort)
 		if err != nil {
 			logger.Fatal("Failed to listen", zap.Error(err))
 		}
@@ -108,10 +112,13 @@ func main() {
 	}()
 
 	// Initialize HTTP server (Fiber)
+	// NOTE: Prefork must stay disabled here — Fiber prefork re-executes main()
+	// in child processes, and every child would try to bind the gRPC port
+	// above, fatalling with "address already in use".
 	httpApp := fiber.New(fiber.Config{
-		Prefork:     true,
-		BodyLimit:   4 * 1024 * 1024,
-		ReadTimeout: 30 * time.Second,
+		Prefork:      false,
+		BodyLimit:    4 * 1024 * 1024,
+		ReadTimeout:  30 * time.Second,
 		WriteTimeout: 30 * time.Second,
 	})
 
@@ -146,17 +153,6 @@ func main() {
 		logger.Info("starting auth HTTP server", zap.String("port", "8080"))
 		if err := httpApp.Listen(":8080"); err != nil {
 			logger.Fatal("Failed to start HTTP server", zap.Error(err))
-		}
-	}()
-
-	// Start gRPC server
-	go func() {
-		listener, err := net.Listen("tcp", ":9090")
-		if err != nil {
-			logger.Fatal("Failed to listen", zap.Error(err))
-		}
-		if err := grpcServer.Serve(listener); err != nil {
-			logger.Fatal("Failed to start gRPC server", zap.Error(err))
 		}
 	}()
 

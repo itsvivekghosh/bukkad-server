@@ -208,7 +208,7 @@ func setDefaults(v *viper.Viper) {
 	v.SetDefault("redis.tls_skip_verify", false)
 
 	v.SetDefault("jwt.jwks_url", "")
-	v.SetDefault("jwt.issuer", "bhukkad")
+	v.SetDefault("jwt.issuer", "bhukkad-auth")
 	v.SetDefault("jwt.audience", "bhukkad-api")
 	v.SetDefault("jwt.access_ttl", "15m")
 	v.SetDefault("jwt.refresh_ttl", "168h")

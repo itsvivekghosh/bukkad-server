@@ -99,7 +99,7 @@ func main() {
 	tokenService = &ts
 
 	app := fiber.New(fiber.Config{
-		Prefork:     true,
+		Prefork:     false, // disabled: prefork multiplies pgx pools xN and re-executes main (extra listeners collide)
 		BodyLimit:    4 * 1024 * 1024,
 		ReadTimeout:  30 * time.Second,
 		WriteTimeout: 30 * time.Second,

@@ -27,6 +27,11 @@ func NewOperationsHandler(svc *service.AdminService) *OperationsHandler {
 
 func (h *OperationsHandler) RegisterRoutes(router fiber.Router) {
 	router.Get("/admin/operations-dashboard", h.GetDashboard)
+	router.Get("/admin/fraud-events", h.GetFraudEvents)
+	router.Get("/admin/cities", h.ProxyCities)
+	router.Post("/admin/cities", h.ProxyCities)
+	router.Delete("/admin/cities/:id", h.ProxyCities)
+	router.Get("/internal/admin/orders", h.GetAdminOrders)
 	router.Get("/admin/analytics", h.GetDashboard)
 	router.Get("/admin/revenue", h.GetRevenue)
 	router.Post("/admin/settlements/run", h.RunSettlements)
@@ -174,4 +179,33 @@ func (h *OperationsHandler) TestNotification(c *fiber.Ctx) error {
 	respBody, _ := io.ReadAll(resp.Body)
 	c.Set("Content-Type", resp.Header.Get("Content-Type"))
 	return c.Status(resp.StatusCode).Send(respBody)
+}
+
+// ProxyCities delegates city management to the identity platform cities
+// API (Java AdminUserOpsController parity via mesh).
+func (h *OperationsHandler) ProxyCities(c *fiber.Ctx) error {
+	base := os.Getenv("IDENTITY_SERVICE_URL")
+	if base == "" {
+		base = "http://identity-service:8080"
+	}
+	path := "/api/v1/platform/cities"
+	if c.Params("id") != "" {
+		path += "/" + c.Params("id")
+	}
+	req, err := http.NewRequestWithContext(c.Context(), c.Method(), strings.TrimRight(base, "/")+path, bytes.NewReader(c.Body()))
+	if err != nil {
+		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if authz := c.Get("Authorization"); authz != "" {
+		req.Header.Set("Authorization", authz)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return c.Status(http.StatusBadGateway).JSON(fiber.Map{"error": err.Error()})
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(resp.Body)
+	c.Set("Content-Type", resp.Header.Get("Content-Type"))
+	return c.Status(resp.StatusCode).Send(body)
 }

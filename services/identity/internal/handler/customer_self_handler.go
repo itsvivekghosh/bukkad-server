@@ -3,15 +3,16 @@ package handler
 import (
 	"github.com/bhukkad/identity/internal/model"
 	"github.com/bhukkad/identity/internal/service"
+	"github.com/bhukkad/platform/auth"
 	"github.com/gofiber/fiber/v2"
 	"github.com/google/uuid"
 )
 
 type CustomerSelfHandler struct {
-	userService        *service.UserService
-	identityService    *service.IdentityService
-	referralService    *service.ReferralService
-	complianceService  *service.ComplianceService
+	userService         *service.UserService
+	identityService     *service.IdentityService
+	referralService     *service.ReferralService
+	complianceService   *service.ComplianceService
 	refreshTokenService *service.RefreshTokenService
 }
 
@@ -33,13 +34,15 @@ func NewCustomerSelfHandler(
 
 func (h *CustomerSelfHandler) RegisterRoutes(router fiber.Router) {
 	me := router.Group("/customers/me")
+	me.Use(auth.AuthMiddleware())
 	me.Get("/profile", h.GetProfile)
 	me.Put("/profile", h.UpdateProfile)
 	me.Get("/referral", h.GetReferralInfo)
 	me.Get("/favorites", h.GetFavorites)
 	me.Post("/favorites", h.AddFavorite)
+	me.Post("/favorites/:restaurantId", h.AddFavorite)
 	me.Delete("/favorites/:restaurantId", h.DeleteFavorite)
-	
+
 	// Addresses
 	me.Get("/addresses", h.ListAddresses)
 	me.Post("/addresses", h.CreateAddress)
@@ -50,6 +53,33 @@ func (h *CustomerSelfHandler) RegisterRoutes(router fiber.Router) {
 	// GDPR
 	me.Get("/data-export", h.GetDataExport)
 	me.Delete("/data", h.DeleteAccount) // GDPR right to erasure
+
+	// Java-compatibility aliases under /customers/*
+	customers := router.Group("/customers")
+	customers.Use(auth.AuthMiddleware())
+	customers.Get("/profile", h.GetProfile)
+	customers.Put("/profile", h.UpdateProfile)
+	customers.Get("/addresses", h.ListAddresses)
+	customers.Post("/addresses", h.CreateAddress)
+	customers.Put("/addresses/:addressId", h.UpdateAddress)
+	customers.Delete("/addresses/:addressId", h.DeleteAddress)
+	customers.Get("/favorites", h.GetFavorites)
+	customers.Post("/favorites", h.AddFavorite)
+	customers.Post("/favorites/:restaurantId", h.AddFavorite)
+	customers.Delete("/favorites/:restaurantId", h.DeleteFavorite)
+	customers.Get("/data-export", h.GetDataExport)
+	customers.Get("/referral", h.GetReferralInfo)
+	withPathUser := func(next fiber.Handler) fiber.Handler {
+		return func(c *fiber.Ctx) error {
+			c.Locals("user_id", c.Params("id"))
+			return next(c)
+		}
+	}
+	customers.Get("/:id/referral", withPathUser(h.GetReferralInfo))
+	customers.Get("/:id/referral/code", withPathUser(h.GetReferralInfo))
+	customers.Get("/:id/referral/stats", withPathUser(h.GetReferralInfo))
+	router.Post("/referral/apply", auth.AuthMiddleware(), h.ApplyReferral)
+	router.Post("/referrals/generate", auth.AuthMiddleware(), h.GenerateReferralCode)
 }
 
 func (h *CustomerSelfHandler) GetProfile(c *fiber.Ctx) error {
@@ -120,11 +150,16 @@ func (h *CustomerSelfHandler) AddFavorite(c *fiber.Ctx) error {
 	var req struct {
 		RestaurantID string `json:"restaurant_id" validate:"required"`
 	}
-	if err := c.BodyParser(&req); err != nil {
-		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": err.Error()})
+	_ = c.BodyParser(&req)
+
+	// Route is POST /customers/favorites/:restaurantId — prefer the path
+	// param, fall back to the JSON body for backwards compatibility.
+	restaurantIDStr := c.Params("restaurantId")
+	if restaurantIDStr == "" {
+		restaurantIDStr = req.RestaurantID
 	}
 
-	restaurantID, err := uuid.Parse(req.RestaurantID)
+	restaurantID, err := uuid.Parse(restaurantIDStr)
 	if err != nil {
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "invalid restaurant ID"})
 	}
@@ -289,11 +324,11 @@ func (h *CustomerSelfHandler) DeleteAccount(c *fiber.Ctx) error {
 // ==================== AUTH ENDPOINTS ====================
 
 type RegisterRequest struct {
-	Email       string `json:"email" validate:"required,email"`
-	Password    string `json:"password" validate:"required,min=8"`
-	FirstName   string `json:"first_name" validate:"required"`
-	LastName    string `json:"last_name" validate:"required"`
-	Phone       string `json:"phone,omitempty"`
+	Email        string `json:"email" validate:"required,email"`
+	Password     string `json:"password" validate:"required,min=8"`
+	FirstName    string `json:"first_name" validate:"required"`
+	LastName     string `json:"last_name" validate:"required"`
+	Phone        string `json:"phone,omitempty"`
 	ReferralCode string `json:"referral_code,omitempty"`
 }
 
@@ -342,6 +377,9 @@ func (h *CustomerSelfHandler) Register(c *fiber.Ctx) error {
 	if err := c.BodyParser(&req); err != nil {
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": err.Error()})
 	}
+	if req.Email == "" || req.Password == "" {
+		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "email and password are required"})
+	}
 
 	resp, err := h.identityService.Register(c.Context(), &service.RegisterRequest{
 		Email:        req.Email,
@@ -356,8 +394,8 @@ func (h *CustomerSelfHandler) Register(c *fiber.Ctx) error {
 	}
 
 	return c.Status(fiber.StatusCreated).JSON(fiber.Map{
-		"user":         resp.User,
-		"access_token": resp.AccessToken,
+		"user":          resp.User,
+		"access_token":  resp.AccessToken,
 		"refresh_token": resp.RefreshToken,
 	})
 }
@@ -375,8 +413,8 @@ func (h *CustomerSelfHandler) Login(c *fiber.Ctx) error {
 	}
 
 	return c.Status(fiber.StatusOK).JSON(fiber.Map{
-		"user":         resp.User,
-		"access_token": resp.AccessToken,
+		"user":          resp.User,
+		"access_token":  resp.AccessToken,
 		"refresh_token": resp.RefreshToken,
 	})
 }
@@ -559,4 +597,37 @@ func (h *CustomerSelfHandler) ConfirmTOTP(c *fiber.Ctx) error {
 	}
 
 	return c.JSON(fiber.Map{"message": "TOTP confirmed"})
+}
+
+// ApplyReferral handles POST /referral/apply {code}.
+func (h *CustomerSelfHandler) ApplyReferral(c *fiber.Ctx) error {
+	userIDStr := c.Locals("user_id").(string)
+	userID, err := uuid.Parse(userIDStr)
+	if err != nil {
+		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "invalid user ID"})
+	}
+	var req struct {
+		Code string `json:"code"`
+	}
+	if err := c.BodyParser(&req); err != nil || req.Code == "" {
+		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "code is required"})
+	}
+	if err := h.referralService.InitializeNewCustomer(c.Context(), userID, req.Code); err != nil {
+		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": err.Error()})
+	}
+	return c.JSON(fiber.Map{"message": "referral applied", "code": req.Code})
+}
+
+// GenerateReferralCode handles POST /referrals/generate.
+func (h *CustomerSelfHandler) GenerateReferralCode(c *fiber.Ctx) error {
+	userIDStr := c.Locals("user_id").(string)
+	userID, err := uuid.Parse(userIDStr)
+	if err != nil {
+		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "invalid user ID"})
+	}
+	stats, err := h.referralService.GetReferralStats(c.Context(), userID)
+	if err != nil {
+		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+	}
+	return c.JSON(fiber.Map{"code": stats.Code, "stats": stats})
 }

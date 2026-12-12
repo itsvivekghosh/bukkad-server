@@ -23,6 +23,22 @@ type CouponRepositoryInterface interface {
 func (r *Repository) CreateCoupon(ctx context.Context, c *order_domain.Coupon) (*order_domain.Coupon, error) {
 	ctx, cancel := r.withTimeout(ctx)
 	defer cancel()
+	if c.MinimumOrderAmount == nil {
+		v := 0.0
+		c.MinimumOrderAmount = &v
+	}
+	if c.MaximumDiscountAmount == nil {
+		v := 0.0
+		c.MaximumDiscountAmount = &v
+	}
+	if c.UsageLimit == nil {
+		v := 0
+		c.UsageLimit = &v
+	}
+	if c.PerUserLimit == nil {
+		v := 0
+		c.PerUserLimit = &v
+	}
 
 	query := `
 		INSERT INTO coupons (
@@ -30,7 +46,7 @@ func (r *Repository) CreateCoupon(ctx context.Context, c *order_domain.Coupon) (
 			minimum_order_amount, maximum_discount_amount,
 			usage_limit, per_user_limit, valid_from, valid_until,
 			active, restaurant_id, created_at
-		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, NOW())
+		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, NOW())
 		RETURNING id, created_at
 	`
 	err := r.db.QueryRow(ctx, query,
@@ -78,7 +94,7 @@ func (r *Repository) UseCoupon(ctx context.Context, couponID, customerID int64, 
 	defer cancel()
 
 	query := `
-		INSERT INTO coupon_usages (coupon_id, customer_id, order_id, used_at)
+		INSERT INTO coupon_usage (coupon_id, customer_id, order_id, used_at)
 		VALUES ($1, $2, $3, NOW())
 	`
 	_, err := r.db.Exec(ctx, query, couponID, customerID, orderID)
@@ -94,6 +110,22 @@ func (r *Repository) UseCoupon(ctx context.Context, couponID, customerID int64, 
 func (r *Repository) UpdateCoupon(ctx context.Context, c *order_domain.Coupon) error {
 	ctx, cancel := r.withTimeout(ctx)
 	defer cancel()
+	if c.MinimumOrderAmount == nil {
+		v := 0.0
+		c.MinimumOrderAmount = &v
+	}
+	if c.MaximumDiscountAmount == nil {
+		v := 0.0
+		c.MaximumDiscountAmount = &v
+	}
+	if c.UsageLimit == nil {
+		v := 0
+		c.UsageLimit = &v
+	}
+	if c.PerUserLimit == nil {
+		v := 0
+		c.PerUserLimit = &v
+	}
 
 	query := `
 		UPDATE coupons SET
@@ -199,7 +231,7 @@ func (r *Repository) GetCouponUsageCount(ctx context.Context, couponID int64) (i
 	defer cancel()
 
 	var count int64
-	err := r.db.QueryRow(ctx, `SELECT COUNT(*) FROM coupon_usages WHERE coupon_id = $1`, couponID).Scan(&count)
+	err := r.db.QueryRow(ctx, `SELECT COUNT(*) FROM coupon_usage WHERE coupon_id = $1`, couponID).Scan(&count)
 	return count, err
 }
 
@@ -207,7 +239,7 @@ func (r *Repository) GetCouponUsage(ctx context.Context, couponID, customerID in
 	ctx, cancel := r.withTimeout(ctx)
 	defer cancel()
 
-	query := `SELECT id, coupon_id, customer_id, order_id, used_at FROM coupon_usages WHERE coupon_id = $1 AND customer_id = $2`
+	query := `SELECT id, coupon_id, customer_id, order_id, used_at FROM coupon_usage WHERE coupon_id = $1 AND customer_id = $2`
 	var usage order_domain.CouponUsage
 	err := r.db.QueryRow(ctx, query, couponID, customerID).Scan(
 		&usage.ID, &usage.CouponID, &usage.CustomerID, &usage.OrderID, &usage.UsedAt,
@@ -222,7 +254,7 @@ func (r *Repository) GetCouponUsages(ctx context.Context, couponID int64) ([]*or
 	ctx, cancel := r.withTimeout(ctx)
 	defer cancel()
 
-	query := `SELECT id, coupon_id, customer_id, order_id, used_at FROM coupon_usages WHERE coupon_id = $1 ORDER BY used_at DESC`
+	query := `SELECT id, coupon_id, customer_id, order_id, used_at FROM coupon_usage WHERE coupon_id = $1 ORDER BY used_at DESC`
 	rows, err := r.db.Query(ctx, query, couponID)
 	if err != nil {
 		return nil, err

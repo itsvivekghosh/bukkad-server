@@ -19,12 +19,12 @@ func NewNotificationHandler(svc *service.NotificationService) *NotificationHandl
 
 func (h *NotificationHandler) RegisterRoutes(router fiber.Router) {
 	api := router.Group("/api/v1/notifications")
-	
+
 	api.Post("/", h.SendNotification)
 	api.Get("/", h.ListNotifications)
 	api.Get("/:id", h.GetNotification)
 	api.Post("/batch", h.SendBatch)
-	
+
 	// Template management
 	templates := router.Group("/api/v1/templates")
 	templates.Post("/", h.CreateTemplate)
@@ -36,6 +36,12 @@ func (h *NotificationHandler) SendNotification(c *fiber.Ctx) error {
 	var req domain.SendNotificationRequest
 	if err := c.BodyParser(&req); err != nil {
 		return c.Status(400).JSON(fiber.Map{"error": "Invalid request body"})
+	}
+	if req.Recipient.ID == "" {
+		return c.Status(400).JSON(fiber.Map{"error": "recipient.id is required"})
+	}
+	if req.Channel == "" {
+		return c.Status(400).JSON(fiber.Map{"error": "channel is required"})
 	}
 
 	notification := &domain.Notification{

@@ -1,6 +1,7 @@
 package user
 
 import (
+	"errors"
 	"context"
 	"net/http"
 	"strconv"
@@ -188,6 +189,10 @@ func (h *UserHandler) ActivateUser(c *fiber.Ctx) error {
 	ctx := c.Context()
 
 	if err := h.svc.ActivateUser(ctx, id); err != nil {
+		var se *service.StatusError
+		if errors.As(err, &se) && (se.Code == 429 || se.Code == 404) {
+			return c.Status(se.Code).JSON(fiber.Map{"error": err.Error()})
+		}
 		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
 	}
 
@@ -204,6 +209,10 @@ func (h *UserHandler) DeactivateUser(c *fiber.Ctx) error {
 	ctx := c.Context()
 
 	if err := h.svc.DeactivateUser(ctx, id); err != nil {
+		var se *service.StatusError
+		if errors.As(err, &se) && (se.Code == 429 || se.Code == 404) {
+			return c.Status(se.Code).JSON(fiber.Map{"error": err.Error()})
+		}
 		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
 	}
 

@@ -1,17 +1,19 @@
 package handler
 
 import (
+	"github.com/bhukkad/platform/auth"
 	"strings"
 
+	"github.com/bhukkad/identity/internal/model"
 	"github.com/bhukkad/identity/internal/service"
 	"github.com/gofiber/fiber/v2"
 	"github.com/google/uuid"
 )
 
 type CustomerAccountHandler struct {
-	userService             *service.UserService
-	complianceService       *service.ComplianceService
-	refreshTokenService     *service.RefreshTokenService
+	userService              *service.UserService
+	complianceService        *service.ComplianceService
+	refreshTokenService      *service.RefreshTokenService
 	notificationPrefsService *service.NotificationPreferencesService
 }
 
@@ -31,11 +33,23 @@ func NewCustomerAccountHandler(
 
 func (h *CustomerAccountHandler) RegisterRoutes(router fiber.Router) {
 	account := router.Group("/customers/me/account")
+	account.Use(auth.AuthMiddleware())
 	account.Get("/notification-preferences", h.GetNotificationPreferences)
 	account.Put("/notification-preferences", h.UpdateNotificationPreferences)
 	account.Get("/membership/status", h.GetMembershipStatus)
 	account.Get("/compliance/export", h.ExportCompliance)
 	account.Get("/data-export", h.GetDataExport)
+
+	// Java-compatibility aliases under /customers/*
+	cust := router.Group("/customers")
+	cust.Use(auth.AuthMiddleware())
+	cust.Get("/membership/status", h.GetMembershipStatus)
+	cust.Get("/notification-preferences", h.GetNotificationPreferences)
+	cust.Put("/notification-preferences", h.UpdateNotificationPreferences)
+	cust.Post("/compliance/export", h.ExportCompliance)
+	cust.Post("/device-tokens", h.RegisterDeviceToken)
+	cust.Get("/device-tokens", h.ListDeviceTokens)
+	cust.Delete("/device-tokens", h.DeleteDeviceToken)
 }
 
 func (h *CustomerAccountHandler) GetNotificationPreferences(c *fiber.Ctx) error {
@@ -104,4 +118,66 @@ func (h *CustomerAccountHandler) GetDataExport(c *fiber.Ctx) error {
 	}
 
 	return c.JSON(data)
+}
+
+// RegisterDeviceToken handles POST /customers/device-tokens.
+func (h *CustomerAccountHandler) RegisterDeviceToken(c *fiber.Ctx) error {
+	userIDStr := c.Locals("user_id").(string)
+	userID, err := uuid.Parse(userIDStr)
+	if err != nil {
+		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "invalid user ID"})
+	}
+	var req struct {
+		Token    string `json:"token"`
+		Platform string `json:"platform"`
+	}
+	if err := c.BodyParser(&req); err != nil || req.Token == "" {
+		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "token is required"})
+	}
+	dt, err := h.userService.CreateDeviceToken(c.Context(), userID, req.Token, req.Platform)
+	if err != nil {
+		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+	}
+	return c.Status(fiber.StatusCreated).JSON(dt)
+}
+
+// ListDeviceTokens handles GET /customers/device-tokens.
+func (h *CustomerAccountHandler) ListDeviceTokens(c *fiber.Ctx) error {
+	userIDStr := c.Locals("user_id").(string)
+	userID, err := uuid.Parse(userIDStr)
+	if err != nil {
+		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "invalid user ID"})
+	}
+	tokens, err := h.userService.GetDeviceTokens(c.Context(), userID)
+	if err != nil {
+		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+	}
+	if tokens == nil {
+		tokens = []*model.DeviceToken{}
+	}
+	return c.JSON(tokens)
+}
+
+// DeleteDeviceToken handles DELETE /customers/device-tokens.
+func (h *CustomerAccountHandler) DeleteDeviceToken(c *fiber.Ctx) error {
+	userIDStr := c.Locals("user_id").(string)
+	userID, err := uuid.Parse(userIDStr)
+	if err != nil {
+		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "invalid user ID"})
+	}
+	token := c.Query("token")
+	if token == "" {
+		var req struct {
+			Token string `json:"token"`
+		}
+		_ = c.BodyParser(&req)
+		token = req.Token
+	}
+	if token == "" {
+		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "token is required"})
+	}
+	if err := h.userService.DeleteDeviceToken(c.Context(), userID, token); err != nil {
+		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+	}
+	return c.JSON(fiber.Map{"message": "device token removed"})
 }

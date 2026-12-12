@@ -34,32 +34,32 @@ type Metrics struct {
 	OrdersCancelledTotal *prometheus.CounterVec
 	OrderValue           *prometheus.HistogramVec
 
-	PaymentsTotal        *prometheus.CounterVec
-	PaymentAmount        *prometheus.HistogramVec
-	PaymentDuration      *prometheus.HistogramVec
+	PaymentsTotal   *prometheus.CounterVec
+	PaymentAmount   *prometheus.HistogramVec
+	PaymentDuration *prometheus.HistogramVec
 
-	DeliveriesAssignedTotal *prometheus.CounterVec
+	DeliveriesAssignedTotal  *prometheus.CounterVec
 	DeliveriesCompletedTotal *prometheus.CounterVec
-	DeliveryDuration        *prometheus.HistogramVec
+	DeliveryDuration         *prometheus.HistogramVec
 
 	// System metrics
-	ActiveConnections prometheus.Gauge
-		DatabaseConnections prometheus.Gauge
-		RedisConnections  prometheus.Gauge
-		KafkaLag          *prometheus.GaugeVec
+	ActiveConnections   prometheus.Gauge
+	DatabaseConnections prometheus.Gauge
+	RedisConnections    prometheus.Gauge
+	KafkaLag            *prometheus.GaugeVec
 
-		// Connection pool metrics
-		DBConnectionPoolActive prometheus.Gauge
+	// Connection pool metrics
+	DBConnectionPoolActive prometheus.Gauge
 
-		// Database query metrics
-		DBQueryDuration *prometheus.HistogramVec
+	// Database query metrics
+	DBQueryDuration *prometheus.HistogramVec
 
-		// Kafka metrics
-		KafkaMessagesSentTotal *prometheus.CounterVec
+	// Kafka metrics
+	KafkaMessagesSentTotal *prometheus.CounterVec
 
-		// Circuit breaker metrics
-		CircuitBreakerState     *prometheus.GaugeVec
-		CircuitBreakerTripsTotal *prometheus.CounterVec
+	// Circuit breaker metrics
+	CircuitBreakerState      *prometheus.GaugeVec
+	CircuitBreakerTripsTotal *prometheus.CounterVec
 
 	// Error metrics
 	ErrorsTotal *prometheus.CounterVec
@@ -222,6 +222,9 @@ func (m *Metrics) HTTPMetricsMiddleware() fiber.Handler {
 		start := time.Now()
 		method := c.Method()
 		path := c.Path()
+		if route := c.Route(); route != nil && route.Path != "" {
+			path = route.Path
+		}
 
 		m.HTTPRequestsInFlight.WithLabelValues(method, path).Inc()
 		defer m.HTTPRequestsInFlight.WithLabelValues(method, path).Dec()
@@ -249,7 +252,7 @@ func (m *Metrics) PrometheusHandler() fiber.Handler {
 
 		// Create a custom response writer that wraps fasthttp response
 		rw := &fasthttpResponseWriter{Response: resp}
-		
+
 		// Convert fasthttp request to http.Request
 		httpReq, err := convertRequest(ctx, req)
 		if err != nil {
@@ -515,7 +518,7 @@ func DatabaseHealthCheckPool(db *database.Pool) HealthCheckFunc {
 		}
 		stats := db.Stat()
 		return HealthCheck{
-			Status:  "healthy",
+			Status: "healthy",
 			Message: fmt.Sprintf("pool max=%d active=%d idle=%d constructing=%d",
 				stats.MaxConns(), stats.AcquiredConns(), stats.IdleConns(), stats.ConstructingConns()),
 		}
