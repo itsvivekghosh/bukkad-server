@@ -2,8 +2,14 @@ package order
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"fmt"
+
+	// pgconn for unique-violation (23505) detection on idempotency races.
 	json "github.com/goccy/go-json"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"math"
 	"sync"
 	"time"
@@ -16,6 +22,7 @@ import (
 	"github.com/bhukkad/commerce/pkg/kafka"
 	"github.com/bhukkad/commerce/pkg/redis"
 	"github.com/google/uuid"
+	goredis "github.com/redis/go-redis/v9"
 )
 
 // CircuitBreakerState mirrors the package-level state for the service layer
@@ -150,6 +157,8 @@ func (b *Bulkhead) Close() {
 }
 
 type Service struct {
+	brokerOnce    sync.Once
+	broker        *OrderEventBroker
 	repo          order_repo.RepositoryInterface
 	kafka         kafka.ProducerInterface
 	redis         redis.ClientInterface
@@ -176,7 +185,50 @@ func NewService(repo order_repo.RepositoryInterface, kafkaProducer kafka.Produce
 	}
 }
 
+// ErrInvalidOrderRequest marks client-side validation failures so handlers
+// can map them to 400 instead of 500.
+var (
+	ErrOrderNotFound       = fmt.Errorf("order not found")
+	ErrOrderNotCancellable = fmt.Errorf("order not cancellable")
+)
+var ErrInvalidOrderRequest = fmt.Errorf("invalid order request")
+
+// ResolveCustomerID maps a JWT subject (UUID from identity service, or a
+// legacy numeric id) to the BIGINT customer id commerce data is keyed by.
+func (s *Service) ResolveCustomerID(ctx context.Context, sub string) (int64, error) {
+	return s.repo.ResolveLegacyCustomerID(ctx, sub)
+}
+
 func (s *Service) CreateOrder(ctx context.Context, req *order_domain.OrderCreateRequest) (*order_domain.OrderResponse, error) {
+	// Input validation (previously missing: empty/zero-qty orders reached
+	// the database and surfaced as 500s).
+	if req == nil {
+		return nil, fmt.Errorf("%w: request is required", ErrInvalidOrderRequest)
+	}
+	if req.CustomerID <= 0 && req.GuestPhone == "" {
+		return nil, fmt.Errorf("%w: customer_id is required", ErrInvalidOrderRequest)
+	}
+	if req.RestaurantID <= 0 && req.RestaurantUUID == "" {
+		return nil, fmt.Errorf("%w: restaurant_id is required", ErrInvalidOrderRequest)
+	}
+	if len(req.Items) == 0 {
+		return nil, fmt.Errorf("%w: at least one item is required", ErrInvalidOrderRequest)
+	}
+	for _, item := range req.Items {
+		if item.Quantity <= 0 {
+			return nil, fmt.Errorf("%w: item quantity must be positive", ErrInvalidOrderRequest)
+		}
+		if item.UnitPrice < 0 {
+			return nil, fmt.Errorf("%w: item unit_price must not be negative", ErrInvalidOrderRequest)
+		}
+		if item.MenuItemID <= 0 {
+			return nil, fmt.Errorf("%w: item menu_item_id is required", ErrInvalidOrderRequest)
+		}
+	}
+	if req.RestaurantID < 0 {
+		return nil, fmt.Errorf("%w: restaurant_id must not be negative", ErrInvalidOrderRequest)
+	}
+
 	// Validate optional catalog restaurant UUID (dual-identity write).
 	var restaurantUUIDPtr *string
 	if req.RestaurantUUID != "" {
@@ -187,24 +239,74 @@ func (s *Service) CreateOrder(ctx context.Context, req *order_domain.OrderCreate
 		restaurantUUIDPtr = &u
 	}
 
-	// Check idempotency with circuit breaker protection
+	// Check idempotency with circuit breaker protection.
+	// BUG FIX: previously ran unconditionally, so requests without an
+	// idempotency key all collided on the shared cache key "order:create:"
+	// and every subsequent keyless order returned the FIRST cached order.
 	idempotencyKey := fmt.Sprintf("order:create:%s", req.IdempotencyKey)
-	existing, err := s.redis.GetWithCircuitBreaker(ctx, idempotencyKey)
-	if err != nil {
-		log.Error().Err(err).Str("idempotency_key", idempotencyKey).Msg("idempotency check failed")
-	} else if existing != nil {
-		val, resErr := existing.Result()
-		if resErr == nil && val != "" {
-			var resp order_domain.OrderResponse
-			if unmarshalErr := json.Unmarshal([]byte(val), &resp); unmarshalErr == nil {
-				log.Debug().Str("idempotency_key", idempotencyKey).Int64("order_id", resp.ID).Msg("returning cached order response")
-				return &resp, nil
+	if req.IdempotencyKey != "" {
+		existing, err := s.redis.GetWithCircuitBreaker(ctx, idempotencyKey)
+		if err != nil {
+			log.Error().Err(err).Str("idempotency_key", idempotencyKey).Msg("idempotency check failed")
+		} else if existing != nil {
+			val, resErr := existing.Result()
+			if resErr == nil && val != "" {
+				var resp order_domain.OrderResponse
+				if unmarshalErr := json.Unmarshal([]byte(val), &resp); unmarshalErr == nil {
+					log.Debug().Str("idempotency_key", idempotencyKey).Int64("order_id", resp.ID).Msg("returning cached order response")
+					return &resp, nil
+				}
 			}
 		}
 	}
 
 	// Generate order number
 	orderNumber := fmt.Sprintf("ORD-%d-%s", time.Now().Unix(), uuid.New().String()[:8])
+
+	// Server-side price + inventory validation for UUID-identified items.
+	// Client-supplied prices are overridden with catalog-authoritative ones.
+	var inventoryReserves []order_repo.InventoryReserve
+	{
+		// Clients that identify the restaurant by catalog UUID must also
+		// identify every item by UUID so prices/inventory are validated
+		// server-side; mixing a trusted restaurant UUID with legacy
+		// client-priced numeric items is rejected.
+		if req.RestaurantUUID != "" {
+			for _, it := range req.Items {
+				if it.MenuItemUUID == "" {
+					return nil, fmt.Errorf("menu_item_uuid is required for all items when restaurant_uuid is specified")
+				}
+			}
+		}
+		var uuids []string
+		for _, it := range req.Items {
+			if it.MenuItemUUID != "" {
+				uuids = append(uuids, it.MenuItemUUID)
+			}
+		}
+		if len(uuids) > 0 {
+			prices, err := s.repo.GetMenuItemPricesByUUIDs(ctx, uuids)
+			if err != nil {
+				return nil, err
+			}
+			for i := range req.Items {
+				u := req.Items[i].MenuItemUUID
+				if u == "" {
+					continue
+				}
+				mp, ok := prices[u]
+				if !ok {
+					return nil, fmt.Errorf("menu item not found: %s", u)
+				}
+				if req.RestaurantUUID != "" && mp.RestaurantID != req.RestaurantUUID {
+					return nil, fmt.Errorf("menu item %s does not belong to restaurant %s", u, req.RestaurantUUID)
+				}
+				req.Items[i].UnitPrice = mp.Price
+				req.Items[i].ItemName = mp.Name
+				inventoryReserves = append(inventoryReserves, order_repo.InventoryReserve{MenuItemUUID: u, Quantity: req.Items[i].Quantity})
+			}
+		}
+	}
 
 	// Calculate totals
 	var subtotal float64
@@ -242,6 +344,8 @@ func (s *Service) CreateOrder(ctx context.Context, req *order_domain.OrderCreate
 		RestaurantUUID:      restaurantUUIDPtr,
 		Status:              order_domain.OrderStatusCreated,
 		TotalAmount:         totalAmount,
+		CreatedAt:           time.Now(),
+		UpdatedAt:           time.Now(),
 		Currency:            "INR",
 		OrderNumber:         orderNumber,
 		Subtotal:            subtotal,
@@ -261,52 +365,60 @@ func (s *Service) CreateOrder(ctx context.Context, req *order_domain.OrderCreate
 		RecipientPhone:      req.RecipientPhone,
 		CouponID:            couponID,
 		Version:             1,
+		IdempotencyKey: func() *string {
+			if req.IdempotencyKey != "" {
+				k := req.IdempotencyKey
+				return &k
+			}
+			return nil
+		}(),
 	}
 
-	createdOrder, err := s.repo.CreateOrder(ctx, o)
-	if err != nil {
-		return nil, fmt.Errorf("create order: %w", err)
-	}
-
-	// Create order items
+	items := make([]*order_domain.OrderItem, 0, len(req.Items))
 	for _, itemReq := range req.Items {
-		item := &order_domain.OrderItem{
-			OrderID:             createdOrder.ID,
+		var itemUUID *string
+		if itemReq.MenuItemUUID != "" {
+			u := itemReq.MenuItemUUID
+			itemUUID = &u
+		}
+		items = append(items, &order_domain.OrderItem{
 			MenuItemID:          itemReq.MenuItemID,
+			MenuItemUUID:        itemUUID,
 			ItemName:            itemReq.ItemName,
 			UnitPrice:           itemReq.UnitPrice,
 			Quantity:            itemReq.Quantity,
 			SpecialInstructions: itemReq.SpecialInstructions,
-		}
-		if err := s.repo.CreateOrderItem(ctx, item); err != nil {
-			return nil, fmt.Errorf("create order item: %w", err)
-		}
+		})
 	}
 
-	// Apply coupon usage if applicable
-	if couponID != nil {
-		if err := s.repo.UseCoupon(ctx, *couponID, req.CustomerID, &createdOrder.ID); err != nil {
-			return nil, fmt.Errorf("use coupon: %w", err)
+	// Single transaction: order + items + coupon usage + inventory reserves
+	// + outbox event (durable; relay publishes to Kafka asynchronously).
+	createdOrder, err := s.repo.CreateOrderWithItems(ctx, o, items, couponID, req.CustomerID, inventoryReserves, req.WalletAmountUsed, subtotal, "order.created", func(created *order_domain.Order) interface{} {
+		return OrderCreatedEvent{
+			OrderID:         created.ID,
+			CustomerID:      req.CustomerID,
+			RestaurantID:    req.RestaurantID,
+			TotalAmount:     totalAmount,
+			OrderNumber:     orderNumber,
+			Items:           req.Items,
+			ScheduledAt:     req.ScheduledAt,
+			FulfillmentType: req.FulfillmentType,
 		}
-	}
-
-	// Publish order created event with circuit breaker and bulkhead protection
-	event := OrderCreatedEvent{
-		OrderID:         createdOrder.ID,
-		CustomerID:      req.CustomerID,
-		RestaurantID:    req.RestaurantID,
-		TotalAmount:     totalAmount,
-		OrderNumber:     orderNumber,
-		Items:           req.Items,
-		ScheduledAt:     req.ScheduledAt,
-		FulfillmentType: req.FulfillmentType,
-	}
-	publishErr := s.kafkaBulkhead.Execute(ctx, func() error {
-		return s.publishEvent(ctx, "order.created", event)
 	})
-	if publishErr != nil {
-		log.Error().Err(publishErr).Int64("order_id", createdOrder.ID).Str("order_number", orderNumber).Msg("failed to publish order.created event (bulkhead/circuit breaker)")
+	if err != nil {
+		var pgErr *pgconn.PgError
+		if errors.As(err, &pgErr) && pgErr.Code == "23505" && req.IdempotencyKey != "" {
+			if existingOrder, gerr := s.repo.GetOrderByIdempotencyKey(ctx, req.IdempotencyKey); gerr == nil && existingOrder != nil {
+				log.Info().Str("idempotency_key", req.IdempotencyKey).Int64("order_id", existingOrder.ID).Msg("duplicate create collapsed onto existing order via DB idempotency key")
+				return s.buildOrderResponse(existingOrder), nil
+			}
+		}
+		return nil, fmt.Errorf("create order: %w", err)
 	}
+
+	// order.created is durably enqueued in the outbox within the creation
+	// transaction; the outbox relay publishes it to Kafka asynchronously.
+	s.publishOrderBrokerEvent(createdOrder, string(createdOrder.Status))
 
 	resp := s.buildOrderResponse(createdOrder)
 	respJSON, marshalErr := json.Marshal(resp)
@@ -314,8 +426,10 @@ func (s *Service) CreateOrder(ctx context.Context, req *order_domain.OrderCreate
 		log.Error().Err(marshalErr).Int64("order_id", createdOrder.ID).Msg("failed to marshal order response")
 		return nil, fmt.Errorf("marshal order response: %w", marshalErr)
 	}
-	if _, setErr := s.redis.SetWithCircuitBreaker(ctx, idempotencyKey, respJSON, 24*time.Hour); setErr != nil {
-		log.Warn().Err(setErr).Int64("order_id", createdOrder.ID).Str("idempotency_key", idempotencyKey).Msg("failed to cache order response in redis")
+	if req.IdempotencyKey != "" {
+		if _, setErr := s.redis.SetWithCircuitBreaker(ctx, idempotencyKey, respJSON, 24*time.Hour); setErr != nil {
+			log.Warn().Err(setErr).Int64("order_id", createdOrder.ID).Str("idempotency_key", idempotencyKey).Msg("failed to cache order response in redis")
+		}
 	}
 
 	log.Info().Int64("order_id", createdOrder.ID).Str("order_number", orderNumber).Str("customer_id", fmt.Sprintf("%d", req.CustomerID)).Str("restaurant_id", fmt.Sprintf("%d", req.RestaurantID)).Float64("total_amount", totalAmount).Msg("order created successfully")
@@ -350,6 +464,21 @@ func (s *Service) GetOrderWithItems(ctx context.Context, id int64) (*order_domai
 	return s.repo.GetOrderWithItems(ctx, id)
 }
 
+// ListScheduledOrders returns the customer's SCHEDULED orders.
+func (s *Service) ListScheduledOrders(ctx context.Context, customerID int64) ([]*order_domain.Order, error) {
+	responses, err := s.ListOrdersByCustomerOptimized(ctx, customerID, 0, 100)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]*order_domain.Order, 0)
+	for _, resp := range responses {
+		if resp != nil && resp.Order != nil && resp.Order.Status == order_domain.OrderStatusScheduled {
+			out = append(out, resp.Order)
+		}
+	}
+	return out, nil
+}
+
 // ListOrdersByCustomerOptimized lists a customer's orders using the optimized
 // customer_id + created_at access path backed by a composite index.
 func (s *Service) ListOrdersByCustomerOptimized(ctx context.Context, customerID int64, offset, limit int) ([]*order_domain.OrderResponse, error) {
@@ -376,30 +505,68 @@ func (s *Service) GetOrderByNumber(ctx context.Context, orderNumber string) (*or
 	return s.GetOrder(ctx, o.ID)
 }
 
+// OrderBroker returns the lazily-initialized SSE event broker, attaching
+// the Redis Pub/Sub bridge when a go-redis client is available.
+func (s *Service) OrderBroker() *OrderEventBroker {
+	s.brokerOnce.Do(func() {
+		s.broker = NewOrderEventBroker()
+		if s.redis != nil {
+			if rc, ok := s.redis.GetUnderlyingClient().(*goredis.Client); ok && rc != nil {
+				s.broker.AttachRedis(rc)
+			}
+		}
+	})
+	return s.broker
+}
+
+func (s *Service) publishOrderBrokerEvent(order *order_domain.Order, status string) {
+	if order == nil {
+		return
+	}
+	s.OrderBroker().PublishOrderEvent(order.ID, order.RestaurantID, status, map[string]interface{}{
+		"order_id":      order.ID,
+		"restaurant_id": order.RestaurantID,
+		"status":        status,
+		"order_number":  order.OrderNumber,
+	})
+}
+
 func (s *Service) UpdateOrderStatus(ctx context.Context, id int64, status order_domain.OrderStatus) error {
-	return s.repo.UpdateOrderStatus(ctx, id, status)
+	existing, _ := s.repo.GetOrderByID(ctx, id)
+	consume := status == order_domain.OrderStatusDelivered
+	if consume {
+		if err := s.repo.UpdateOrderStatusWithInventory(ctx, id, status, true); err != nil {
+			return err
+		}
+	} else if err := s.repo.UpdateOrderStatus(ctx, id, status); err != nil {
+		return err
+	}
+	if existing != nil {
+		existing.Status = status
+		s.publishOrderBrokerEvent(existing, string(status))
+	}
+	return nil
 }
 
 func (s *Service) CancelOrder(ctx context.Context, id int64, reason string, cancelledBy string) error {
 	o, err := s.repo.GetOrderByID(ctx, id)
 	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) || errors.Is(err, sql.ErrNoRows) {
+			return fmt.Errorf("%w", ErrOrderNotFound)
+		}
 		return err
 	}
 	if o == nil {
-		return fmt.Errorf("order not found")
+		return fmt.Errorf("%w", ErrOrderNotFound)
 	}
 
 	if !o.CanCancel() {
-		return fmt.Errorf("order cannot be cancelled in current status: %s", o.Status)
+		return fmt.Errorf("%w: order cannot be cancelled in current status: %s", ErrOrderNotCancellable, o.Status)
 	}
 
 	o.Status = order_domain.OrderStatusCancelled
 	o.CancellationReason = reason
 	o.CancelledBy = cancelledBy
-
-	if err := s.repo.UpdateOrder(ctx, o); err != nil {
-		return err
-	}
 
 	event := OrderCancelledEvent{
 		OrderID:      o.ID,
@@ -409,11 +576,10 @@ func (s *Service) CancelOrder(ctx context.Context, id int64, reason string, canc
 		CancelledBy:  cancelledBy,
 		RefundAmount: o.TotalAmount,
 	}
-	if err := s.kafkaBulkhead.Execute(ctx, func() error {
-		return s.publishEvent(ctx, "order.cancelled", event)
-	}); err != nil {
-		log.Error().Err(err).Int64("order_id", o.ID).Msg("failed to publish order.cancelled event")
+	if err := s.repo.CancelOrderWithOutbox(ctx, o, event); err != nil {
+		return err
 	}
+	s.publishOrderBrokerEvent(o, string(order_domain.OrderStatusCancelled))
 
 	return nil
 }
@@ -754,7 +920,10 @@ func (s *Service) GetOrderTimeline(ctx context.Context, orderID int64) ([]*order
 func (s *Service) AddToCart(ctx context.Context, customerID int64, item *order_domain.CartItem) (*order_domain.CartItem, error) {
 	cart, err := s.repo.GetCart(ctx, customerID)
 	if err != nil || cart == nil {
-		cart, _ = s.repo.CreateCart(ctx, &order_domain.Cart{CustomerID: customerID, Status: "ACTIVE"})
+		cart, err = s.repo.CreateCart(ctx, &order_domain.Cart{CustomerID: customerID, Status: "ACTIVE"})
+		if err != nil || cart == nil {
+			return nil, fmt.Errorf("failed to create cart: %w", err)
+		}
 	}
 	item.CartID = cart.ID
 	return s.repo.CreateCartItem(ctx, item)

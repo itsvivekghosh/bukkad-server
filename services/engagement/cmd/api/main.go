@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -16,6 +17,8 @@ import (
 	"github.com/bhukkad/engagement/internal/service/live"
 	"github.com/bhukkad/engagement/internal/service/notification"
 	"github.com/bhukkad/platform/auth"
+	platformdb "github.com/bhukkad/platform/database"
+	"github.com/bhukkad/platform/kafka"
 	"github.com/bhukkad/platform/observability"
 	"github.com/bhukkad/platform/outbox"
 	"github.com/gofiber/fiber/v2"
@@ -40,7 +43,8 @@ func main() {
 		os.Exit(1)
 	}
 	var err error
-	db, err = pgxpool.New(ctx, dsn)
+	maxConns, minConns := platformdb.PoolBudgetFromEnv("ENGAGEMENT_DB_MAX_CONNS", 64, false)
+	db, err = platformdb.NewPoolFromDSN(ctx, dsn, maxConns, minConns)
 	if err != nil {
 		slog.Error("failed to connect to database", "error", err)
 		os.Exit(1)
@@ -75,13 +79,21 @@ func main() {
 		audience = "bhukkad-api"
 	}
 	if err := auth.InitJWKSManager(jwksURL, issuer, audience); err != nil {
-		slog.Error("failed to initialize JWKS manager", "error", err)
-		os.Exit(1)
+		slog.Warn("failed to initialize JWKS manager at startup; will retry lazily on first authenticated request", "error", err)
 	}
 
 	// Initialize outbox for reliable event publishing
 	outboxRepo := outbox.NewSQLRepository(sqlDB)
 	outboxClient := outbox.NewClient(outboxRepo)
+
+	// Relay platform outbox events to Kafka when brokers are configured.
+	if brokers := os.Getenv("KAFKA_BROKERS"); brokers != "" {
+		kafkaProducer := kafka.NewProducer(strings.Split(brokers, ","), "engagement-events")
+		outboxRelay := outbox.NewRelay(outboxClient, func(ctx context.Context, e *outbox.Event) error {
+			return kafkaProducer.Publish(ctx, []byte(e.EventType), e.Payload)
+		}, 500*time.Millisecond, 100, 10)
+		go outboxRelay.Run(context.Background())
+	}
 
 	// Initialize repositories used by the notification dispatcher.
 	// EngagementService constructs its own domain repositories internally.
@@ -154,10 +166,10 @@ func main() {
 	}
 	twilioSender := notification.NewTwilioSmsSender(twilioConfig)
 	emailChannel := notification.NewEmailNotificationChannel(
-		os.Getenv("SMTP_HOST"), 
-		587, 
-		os.Getenv("SMTP_USER"), 
-		os.Getenv("SMTP_PASSWORD"), 
+		os.Getenv("SMTP_HOST"),
+		587,
+		os.Getenv("SMTP_USER"),
+		os.Getenv("SMTP_PASSWORD"),
 		os.Getenv("FROM_EMAIL"),
 	)
 	pushChannel := notification.NewPushNotificationChannel(
@@ -172,7 +184,12 @@ func main() {
 	engagementService.SetNotificationDispatcher(dispatcher)
 
 	// Initialize SSE handlers
-	replayStore := live.NewInMemoryOrderLiveReplayStore()
+	var replayStore *live.OrderLiveReplayStore
+	if redisClient != nil {
+		replayStore = live.NewRedisOrderLiveReplayStore(redisClient, 1000)
+	} else {
+		replayStore = live.NewInMemoryOrderLiveReplayStore()
+	}
 	chatbotSseHandler := service.NewChatbotSSEHandler(nil, replayStore)
 
 	// Initialize controllers
@@ -183,9 +200,9 @@ func main() {
 	growthController := controller.NewGrowthController(engagementService)
 	loyaltySelfController := controller.NewLoyaltySelfController(engagementService)
 	liveStreamController := controller.NewLiveStreamController(
-		engagementService, 
-		orderLiveSseBridge, 
-		kitchenLiveSseBridge, 
+		engagementService,
+		orderLiveSseBridge,
+		kitchenLiveSseBridge,
 		riderLiveSseBridge,
 	)
 	referralController := controller.NewReferralController(engagementService)
@@ -194,7 +211,7 @@ func main() {
 	chatWebSocketController := controller.NewChatWebSocketController(engagementService)
 
 	app := fiber.New(fiber.Config{
-		Prefork:     true,
+		Prefork:      false, // disabled: prefork multiplies pgx pools xN and re-executes main (extra listeners collide)
 		BodyLimit:    4 * 1024 * 1024,
 		ReadTimeout:  30 * time.Second,
 		WriteTimeout: 30 * time.Second,
@@ -229,10 +246,10 @@ func main() {
 
 	// Register all routes
 	api := app.Group("/api/v1")
-	
+
 	// Apply auth middleware to all API routes
 	api.Use(auth.AuthMiddleware())
-	
+
 	postController.RegisterRoutes(api)
 	orderFromPostController.RegisterRoutes(api)
 	chatbotController.RegisterRoutes(api)
@@ -284,6 +301,12 @@ func main() {
 		}
 		if err := c.BodyParser(&req); err != nil {
 			return c.Status(400).JSON(fiber.Map{"error": err.Error()})
+		}
+		if req.Channel == "" {
+			req.Channel = "email"
+		}
+		if req.UserID == "" || req.Template == "" {
+			return c.Status(400).JSON(fiber.Map{"error": "user_id and template are required"})
 		}
 		err := dispatcher.Send(c.Context(), &repository.Notification{
 			ID:        "test-" + time.Now().Format("20060102150405"),

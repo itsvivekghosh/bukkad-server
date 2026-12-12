@@ -7,9 +7,9 @@ import (
 	"github.com/bhukkad/admin/internal/model"
 	"github.com/bhukkad/admin/internal/service"
 	"github.com/bhukkad/platform/observability/tracing"
-	"go.opentelemetry.io/otel/trace"
 	"github.com/gofiber/fiber/v2"
 	"github.com/google/uuid"
+	"go.opentelemetry.io/otel/trace"
 )
 
 type ConsentHandler struct {

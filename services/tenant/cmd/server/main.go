@@ -9,25 +9,25 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/bhukkad/platform/auth"
+	"github.com/bhukkad/platform/metering"
+	"github.com/bhukkad/platform/observability/tracing"
 	"github.com/bhukkad/tenant/internal/config"
 	"github.com/bhukkad/tenant/internal/domain/repository"
 	"github.com/bhukkad/tenant/internal/domain/service"
 	"github.com/bhukkad/tenant/internal/handler/grpc"
 	"github.com/bhukkad/tenant/internal/handler/http"
-	"github.com/bhukkad/tenant/internal/infrastructure/database"
 	"github.com/bhukkad/tenant/internal/infrastructure/cache"
+	"github.com/bhukkad/tenant/internal/infrastructure/database"
 	"github.com/bhukkad/tenant/internal/infrastructure/messaging"
-	"github.com/bhukkad/platform/auth"
-	"github.com/bhukkad/platform/metering"
-	"github.com/bhukkad/platform/observability/tracing"
 	"github.com/gofiber/fiber/v2"
 	"github.com/gofiber/fiber/v2/middleware/cors"
 	"github.com/gofiber/fiber/v2/middleware/recover"
+	"github.com/redis/go-redis/v9"
 	"go.uber.org/zap"
 	grpcgo "google.golang.org/grpc"
 	"google.golang.org/grpc/health"
 	healthv1 "google.golang.org/grpc/health/grpc_health_v1"
-	"github.com/redis/go-redis/v9"
 
 	tenantv1 "github.com/bhukkad/api/gen/go/tenant/v1"
 )
@@ -45,11 +45,11 @@ func main() {
 
 	// Initialize OpenTelemetry tracer
 	tracerProvider, err := tracing.InitTracer(tracing.TracerConfig{
-		ServiceName:         getServiceName(cfg, "tenant-service"),
-		ServiceVersion:      getServiceVersion(cfg),
-		Environment:         getEnvironment(cfg),
-		OTLPEndpoint:        cfg.Tracing.OTLPEndpoint,
-		SampleRate:          cfg.Tracing.SampleRate,
+		ServiceName:          getServiceName(cfg, "tenant-service"),
+		ServiceVersion:       getServiceVersion(cfg),
+		Environment:          getEnvironment(cfg),
+		OTLPEndpoint:         cfg.Tracing.OTLPEndpoint,
+		SampleRate:           cfg.Tracing.SampleRate,
 		EnableStdoutExporter: cfg.Tracing.EnableStdoutExporter,
 	})
 	if err != nil {
@@ -100,7 +100,7 @@ func main() {
 		audience = "bhukkad-api"
 	}
 	if err := auth.InitJWKSManager(jwksURL, issuer, audience); err != nil {
-		logger.Fatal("Failed to initialize JWKS manager", zap.Error(err))
+		logger.Warn("Failed to initialize JWKS manager at startup; will retry lazily on first authenticated request", zap.Error(err))
 	}
 
 	// Initialize repositories
@@ -163,16 +163,16 @@ func main() {
 	httpApp.Use(recover.New())
 	httpApp.Use(cors.New())
 
-	// Apply auth middleware to HTTP routes
-	httpApp.Use(auth.AuthMiddleware())
-
-	// Register health endpoints
+	// Register health endpoints BEFORE auth middleware (probes must be public)
 	httpApp.Get("/health/live", func(c *fiber.Ctx) error {
 		return c.SendString("OK")
 	})
 	httpApp.Get("/health/ready", func(c *fiber.Ctx) error {
 		return c.SendString("OK")
 	})
+
+	// Apply auth middleware to HTTP routes
+	httpApp.Use(auth.AuthMiddleware())
 
 	// Initialize HTTP handler and register routes
 	tenantHandler := http.NewTenantHandler(tenantService, logger)

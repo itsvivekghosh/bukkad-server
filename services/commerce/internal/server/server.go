@@ -2,38 +2,40 @@ package server
 
 import (
 	"context"
+	"fmt"
+	"sync/atomic"
 	"time"
 
 	"github.com/bhukkad/commerce/internal/config"
+	delivery_handler "github.com/bhukkad/commerce/internal/handler/delivery"
 	order_handler "github.com/bhukkad/commerce/internal/handler/order"
 	payment_handler "github.com/bhukkad/commerce/internal/handler/payment"
-	delivery_handler "github.com/bhukkad/commerce/internal/handler/delivery"
 	"github.com/bhukkad/commerce/internal/middleware"
 	"github.com/bhukkad/commerce/internal/observability"
+	"github.com/bhukkad/commerce/internal/outbox"
+	delivery_repo "github.com/bhukkad/commerce/internal/repository/delivery"
 	order_repo "github.com/bhukkad/commerce/internal/repository/order"
 	payment_repo "github.com/bhukkad/commerce/internal/repository/payment"
-	delivery_repo "github.com/bhukkad/commerce/internal/repository/delivery"
+	delivery_service "github.com/bhukkad/commerce/internal/service/delivery"
 	order_service "github.com/bhukkad/commerce/internal/service/order"
 	payment_service "github.com/bhukkad/commerce/internal/service/payment"
-	delivery_service "github.com/bhukkad/commerce/internal/service/delivery"
 	"github.com/bhukkad/commerce/pkg/database"
 	"github.com/bhukkad/commerce/pkg/kafka"
 	"github.com/bhukkad/commerce/pkg/redis"
 	"github.com/bhukkad/platform/auth"
 	"github.com/gofiber/fiber/v2"
-	"github.com/gofiber/fiber/v2/middleware/logger"
-	"github.com/gofiber/fiber/v2/middleware/recover"
+	fiberrecover "github.com/gofiber/fiber/v2/middleware/recover"
 	goredis "github.com/redis/go-redis/v9"
 	"github.com/rs/zerolog/log"
 )
 
 type Server struct {
-	app       *fiber.App
-	cfg       *config.Config
-	db        *database.Pool
-	redis     *redis.Client
-	kafka     *kafka.Producer
-	metrics   *observability.Metrics
+	app           *fiber.App
+	cfg           *config.Config
+	db            *database.Pool
+	redis         *redis.Client
+	kafka         *kafka.Producer
+	metrics       *observability.Metrics
 	healthChecker *observability.HealthChecker
 }
 
@@ -62,6 +64,17 @@ func New(cfg *config.Config, db *database.Pool, redisClient *redis.Client, kafka
 		healthChecker: healthChecker,
 	}
 
+	// Transactional outbox relay: publishes order/payment outbox events
+	// (written in the same TX as the domain change) to Kafka.
+	outboxProcessor := outbox.NewOutboxProcessor(db, kafkaProducer, outbox.OutboxConfig{
+		PollInterval: 500 * time.Millisecond,
+		BatchSize:    100,
+		MaxRetries:   5,
+	})
+	if err := outboxProcessor.Start(context.Background()); err != nil {
+		log.Warn().Err(err).Msg("failed to start outbox processor")
+	}
+
 	s.setupMiddleware()
 	s.setupRoutes()
 
@@ -70,7 +83,7 @@ func New(cfg *config.Config, db *database.Pool, redisClient *redis.Client, kafka
 
 func (s *Server) setupMiddleware() {
 	// Recovery
-	s.app.Use(recover.New())
+	s.app.Use(fiberrecover.New())
 
 	// W3C tracecontext propagation: extract incoming trace context into user context
 	s.app.Use(middleware.TracePropagationMiddleware())
@@ -78,21 +91,29 @@ func (s *Server) setupMiddleware() {
 	// Metrics middleware (should be early to capture all requests)
 	s.app.Use(s.metrics.HTTPMetricsMiddleware())
 
-	// Logger
-	s.app.Use(logger.New(logger.Config{
-		Format:     "${time} ${status} ${method} ${path} ${latency}\n",
-		TimeFormat: "2006-01-02T15:04:05.000Z",
-		TimeZone:   "UTC",
-	}))
+	// Access logging (sampled): errors, slow requests, and ~1% of successes.
+	// Per-request logging at high TPS dominates IO; metrics carry the rest.
+	var accessCounter uint64
+	s.app.Use(func(c *fiber.Ctx) error {
+		start := time.Now()
+		err := c.Next()
+		status := c.Response().StatusCode()
+		dur := time.Since(start)
+		sampled := atomic.AddUint64(&accessCounter, 1)%100 == 0
+		if status >= 400 || dur > time.Second || sampled {
+			log.Info().Int("status", status).Str("method", c.Method()).Str("path", c.Path()).Dur("latency", dur).Msg("http_request")
+		}
+		return err
+	})
 
 	// Security headers (applied to every response)
 	s.app.Use(middleware.SecurityHeaders(middleware.SecurityHeadersCfg{
-		Enabled:         true,
-		AllowedOrigins:  []string{"https://app.bhukkad.in", "https://www.bhukkad.in"},
+		Enabled:          true,
+		AllowedOrigins:   []string{"https://app.bhukkad.in", "https://www.bhukkad.in"},
 		AllowCredentials: true,
-		EnableHSTS:      true,
-		HSTSMaxAge:      31536000,
-		CSP:             "default-src 'self'; base-uri 'self'; block-all-mixed-content",
+		EnableHSTS:       true,
+		HSTSMaxAge:       31536000,
+		CSP:              "default-src 'self'; base-uri 'self'; block-all-mixed-content",
 	}))
 
 	// Hardened CORS (no wildcard origins; credentials only for allowed origins)
@@ -111,7 +132,7 @@ func (s *Server) setupMiddleware() {
 	// Redis-backed sliding window rate limiter (shared across replicas)
 	s.app.Use(middleware.NewRateLimiter(
 		s.redis.GetUnderlyingClient().(*goredis.Client),
-		100, // default per-IP limit per minute
+		100,  // default per-IP limit per minute
 		1000, // default per-API-key limit per minute
 		1*time.Minute,
 		nil, // per-endpoint limits (nil => defaults)
@@ -121,10 +142,24 @@ func (s *Server) setupMiddleware() {
 	s.app.Use(timeoutMiddleware(25 * time.Second))
 
 	// Structured logging with correlation IDs
-	s.app.Use(structuredLoggingMiddleware())
+	// structuredLoggingMiddleware superseded by the sampled access log above.
+	// s.app.Use(structuredLoggingMiddleware())
 
 	// Request ID
 	s.app.Use(middleware.RequestID())
+
+	// Public endpoints (health/metrics/docs) MUST be registered before auth
+	// middleware so unauthenticated probes/scrapers can reach them.
+	s.app.Get("/health", s.healthChecker.HealthHandler())
+	s.app.Get("/health/live", func(c *fiber.Ctx) error {
+		return c.JSON(fiber.Map{
+			"status":    "ok",
+			"service":   "commerce-go",
+			"timestamp": time.Now().UTC().Format(time.RFC3339),
+		})
+	})
+	s.app.Get("/health/ready", s.healthChecker.HealthHandler())
+	s.app.Get("/metrics", s.metrics.PrometheusHandler())
 
 	// Auth middleware - use platform/auth JWKS validation
 	s.app.Use(auth.AuthMiddleware())
@@ -147,6 +182,17 @@ func (s *Server) setupRoutes() {
 	// Initialize handlers
 	orderHandler := order_handler.New(orderSvc)
 	paymentHandler := payment_handler.New(paymentSvc)
+	// Dunning processor: retries due payment dunning runs every minute.
+	go func() {
+		ticker := time.NewTicker(time.Minute)
+		defer ticker.Stop()
+		for range ticker.C {
+			if err := paymentSvc.ProcessDueDunningRuns(context.Background()); err != nil {
+				log.Warn().Err(err).Msg("dunning processing failed")
+			}
+		}
+	}()
+
 	deliveryHandler := delivery_handler.New(deliverySvc)
 	giftCardHandler := order_handler.NewGiftCardHandler(giftCardSvc)
 	groupOrderHandler := order_handler.NewGroupOrderHandler(groupOrderSvc)
@@ -157,24 +203,6 @@ func (s *Server) setupRoutes() {
 
 	// API routes
 	api := s.app.Group("/api/v1")
-
-	// Health check
-	s.app.Get("/health", s.healthChecker.HealthHandler())
-
-	// Liveness probe - process is alive
-	s.app.Get("/health/live", func(c *fiber.Ctx) error {
-		return c.JSON(fiber.Map{
-			"status":    "ok",
-			"service":   "commerce-go",
-			"timestamp": time.Now().UTC().Format(time.RFC3339),
-		})
-	})
-
-	// Readiness probe - composite, returns 503 if any dependency is unhealthy
-	s.app.Get("/health/ready", s.healthChecker.HealthHandler())
-
-	// Metrics endpoint
-	s.app.Get("/metrics", s.metrics.PrometheusHandler())
 
 	// OpenAPI / Swagger UI (inline to avoid extra deps)
 	doc := fiber.Map{
@@ -192,29 +220,20 @@ func (s *Server) setupRoutes() {
 		return c.SendString(`<!DOCTYPE html><html><head><title>Commerce API Docs</title><link rel="stylesheet" href="https://unpkg.com/swagger-ui-dist@5/swagger-ui.css"></head><body><div id="swagger-ui"></div><script src="https://unpkg.com/swagger-ui-dist@5/swagger-ui-bundle.js"></script><script>window.onload=()=>{SwaggerUIBundle({url:"/openapi.json",dom_id:"#swagger-ui"});}</script></body></html>`)
 	})
 
-	// Health check (legacy)
-	s.app.Get("/health", func(c *fiber.Ctx) error {
-		return c.JSON(fiber.Map{
-			"status":    "ok",
-			"service":   "commerce-go",
-			"timestamp": time.Now().UTC().Format(time.RFC3339),
-		})
-	})
-
 	// Circuit breaker state endpoints
 	s.app.Get("/circuit-breakers/kafka", func(c *fiber.Ctx) error {
 		return c.JSON(fiber.Map{
-			"service":    "kafka",
-			"state":      s.kafka.CircuitBreakerState(),
-			"timestamp":  time.Now().UTC().Format(time.RFC3339),
+			"service":   "kafka",
+			"state":     s.kafka.CircuitBreakerState(),
+			"timestamp": time.Now().UTC().Format(time.RFC3339),
 		})
 	})
 
 	s.app.Get("/circuit-breakers/redis", func(c *fiber.Ctx) error {
 		return c.JSON(fiber.Map{
-			"service":    "redis",
-			"state":      s.redis.CircuitBreakerState(),
-			"timestamp":  time.Now().UTC().Format(time.RFC3339),
+			"service":   "redis",
+			"state":     s.redis.CircuitBreakerState(),
+			"timestamp": time.Now().UTC().Format(time.RFC3339),
 		})
 	})
 
@@ -301,6 +320,14 @@ func timeoutMiddleware(d time.Duration) fiber.Handler {
 
 		done := make(chan error, 1)
 		go func() {
+			// Recover here: a panic in this goroutine bypasses Fiber's
+			// recover middleware (different goroutine) and would crash
+			// the whole process.
+			defer func() {
+				if r := recover(); r != nil {
+					done <- fmt.Errorf("panic: %v", r)
+				}
+			}()
 			done <- c.Next()
 		}()
 

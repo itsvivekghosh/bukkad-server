@@ -69,9 +69,12 @@ func (c *OrderFromPostController) CreateOrderFromPost(ctx *fiber.Ctx) error {
 }
 
 func (c *OrderFromPostController) GetOrderFromPost(ctx *fiber.Ctx) error {
-	orderID := ctx.Params("id")
-	_ = orderID
-	return ctx.JSON(fiber.Map{"message": "order not found"})
+	conversionID := ctx.Params("id")
+	conversion, err := c.service.GetConversionByID(ctx.Context(), conversionID)
+	if err != nil {
+		return ctx.Status(404).JSON(fiber.Map{"error": "conversion not found"})
+	}
+	return ctx.JSON(conversion)
 }
 
 func (c *OrderFromPostController) GetOrdersByPost(ctx *fiber.Ctx) error {
@@ -84,7 +87,16 @@ func (c *OrderFromPostController) GetOrdersByPost(ctx *fiber.Ctx) error {
 }
 
 func (c *OrderFromPostController) CancelOrderFromPost(ctx *fiber.Ctx) error {
-	orderID := ctx.Params("id")
-	_ = orderID
-	return ctx.JSON(fiber.Map{"message": "order cancelled"})
+	conversionID := ctx.Params("id")
+	if _, err := c.service.GetConversionByID(ctx.Context(), conversionID); err != nil {
+		return ctx.Status(404).JSON(fiber.Map{"error": "conversion not found"})
+	}
+	if err := c.service.UpdateConversionStatus(ctx.Context(), conversionID, "cancelled"); err != nil {
+		return ctx.Status(500).JSON(fiber.Map{"error": err.Error()})
+	}
+	updated, err := c.service.GetConversionByID(ctx.Context(), conversionID)
+	if err != nil {
+		return ctx.JSON(fiber.Map{"message": "conversion cancelled", "conversion_id": conversionID})
+	}
+	return ctx.JSON(fiber.Map{"message": "conversion cancelled", "conversion_id": conversionID, "conversion": updated})
 }

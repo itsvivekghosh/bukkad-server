@@ -1,13 +1,15 @@
 package handler
 
 import (
+	"github.com/google/uuid"
 	"net/http"
+	"time"
 
 	"github.com/bhukkad/admin/internal/model"
 	"github.com/bhukkad/admin/internal/service"
 	"github.com/bhukkad/platform/observability/tracing"
-	"go.opentelemetry.io/otel/trace"
 	"github.com/gofiber/fiber/v2"
+	"go.opentelemetry.io/otel/trace"
 )
 
 type AnalyticsExportHandler struct {
@@ -27,6 +29,11 @@ func (h *AnalyticsExportHandler) RegisterRoutes(router fiber.Router) {
 	export.Get("/restaurants", h.ExportRestaurants)
 	export.Get("/riders", h.ExportRiders)
 	export.Get("/payments", h.ExportPayments)
+	export.Post("/", h.CreateExportJob)
+
+	// Java-path alias: POST /admin/exports (router is /admin group)
+	exportsAlias := router.Group("/exports")
+	exportsAlias.Post("", h.CreateExportJob)
 
 	// Revenue data (JSON, not CSV)
 	revenue := router.Group("/revenue")
@@ -105,4 +112,33 @@ func (h *AnalyticsExportHandler) GetRevenueData(c *fiber.Ctx) error {
 	}
 
 	return c.Status(http.StatusOK).JSON(data)
+}
+
+// CreateExportJob handles POST /admin/export and POST /admin/exports.
+func (h *AnalyticsExportHandler) CreateExportJob(c *fiber.Ctx) error {
+	var req struct {
+		EntityType string `json:"entity_type"`
+		Format     string `json:"format"`
+	}
+	if err := c.BodyParser(&req); err != nil {
+		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "Invalid request body"})
+	}
+	if req.EntityType == "" {
+		req.EntityType = "orders"
+	}
+	if req.Format == "" {
+		req.Format = "CSV"
+	}
+	job := &model.DataExportJob{
+		ID:         uuid.New(),
+		EntityType: req.EntityType,
+		Format:     req.Format,
+		Status:     "PENDING",
+		CreatedAt:  time.Now(),
+		UpdatedAt:  time.Now(),
+	}
+	if err := h.service.CreateDataExportJob(c.Context(), job); err != nil {
+		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+	}
+	return c.Status(http.StatusCreated).JSON(job)
 }

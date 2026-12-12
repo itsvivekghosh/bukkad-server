@@ -6,31 +6,34 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	jwt "github.com/golang-jwt/jwt/v5"
 	"math/big"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
-
-	"github.com/golang-jwt/jwt/v5"
 )
 
 type JWKSManager struct {
-	jwksURL        string
-	client         *http.Client
-	cache          map[string]*rsa.PublicKey
-	cacheMux       sync.RWMutex
-	issuer         string
-	audience       string
+	jwksURL         string
+	client          *http.Client
+	cache           map[string]*rsa.PublicKey
+	cacheMux        sync.RWMutex
+	issuer          string
+	audience        string
 	refreshInterval time.Duration
 }
 
+// JWKSManagerInstance is the global JWKS manager instance for middleware.
+var JWKSManagerInstance *JWKSManager
+
 func NewJWKSManager(jwksURL, issuer, audience string) *JWKSManager {
 	return &JWKSManager{
-		jwksURL:        jwksURL,
-		client:         &http.Client{Timeout: 5 * time.Second},
-		cache:          make(map[string]*rsa.PublicKey),
-		issuer:         issuer,
-		audience:       audience,
+		jwksURL:         jwksURL,
+		client:          &http.Client{Timeout: 5 * time.Second},
+		cache:           make(map[string]*rsa.PublicKey),
+		issuer:          issuer,
+		audience:        audience,
 		refreshInterval: 1 * time.Hour,
 	}
 }
@@ -107,26 +110,14 @@ func parseRSAPublicKey(nStr, eStr string) (*rsa.PublicKey, error) {
 	if err != nil {
 		return nil, err
 	}
-
-	n := new(big.Int).SetBytes(nBytes)
-	e := 0
-	for _, b := range eBytes {
-		e = e*256 + int(b)
-	}
-
-	return &rsa.PublicKey{
-		N: n,
-		E: e,
-	}, nil
+	e := big.NewInt(0).SetBytes(eBytes)
+	n := big.NewInt(0).SetBytes(nBytes)
+	return &rsa.PublicKey{N: n, E: int(e.Int64())}, nil
 }
 
 func base64URLDecode(s string) ([]byte, error) {
-	// Add padding if needed
-	switch len(s) % 4 {
-	case 2:
-		s += "=="
-	case 3:
-		s += "="
+	if len(s)%4 != 0 {
+		s += strings.Repeat("=", 4-len(s)%4)
 	}
 	return base64.URLEncoding.DecodeString(s)
 }
@@ -135,7 +126,6 @@ func (m *JWKSManager) GetPublicKey(kid string) (*rsa.PublicKey, error) {
 	m.cacheMux.RLock()
 	key, ok := m.cache[kid]
 	m.cacheMux.RUnlock()
-
 	if ok {
 		return key, nil
 	}
@@ -144,71 +134,56 @@ func (m *JWKSManager) GetPublicKey(kid string) (*rsa.PublicKey, error) {
 	if err := m.refreshKeys(context.Background()); err != nil {
 		return nil, err
 	}
-
 	m.cacheMux.RLock()
 	key, ok = m.cache[kid]
 	m.cacheMux.RUnlock()
-
 	if !ok {
 		return nil, fmt.Errorf("key not found: %s", kid)
 	}
 	return key, nil
 }
 
-type Claims struct {
-	UserID      string            `json:"user_id,omitempty"`
-	Email       string            `json:"email,omitempty"`
-	TenantID    string            `json:"tenant_id,omitempty"`
-	Roles       []string          `json:"roles,omitempty"`
-	Permissions []string          `json:"permissions,omitempty"`
-	Metadata    map[string]string `json:"metadata,omitempty"`
-	jwt.RegisteredClaims
-}
-
+// ValidateToken parses and validates a JWT against the cached JWKS keys,
+// enforcing issuer/audience/expiry when configured. The subject claim is
+// mirrored into UserID when the token does not carry an explicit user_id
+// (identity-issued tokens carry the user id only in `sub`).
 func (m *JWKSManager) ValidateToken(tokenString string) (*Claims, error) {
-	token, err := jwt.ParseWithClaims(tokenString, &Claims{}, func(token *jwt.Token) (interface{}, error) {
+	parserOpts := []jwt.ParserOption{}
+	if m.issuer != "" {
+		parserOpts = append(parserOpts, jwt.WithIssuer(m.issuer))
+	}
+	if m.audience != "" {
+		parserOpts = append(parserOpts, jwt.WithAudience(m.audience))
+	}
+	parser := jwt.NewParser(parserOpts...)
+
+	claims := &Claims{}
+	_, err := parser.ParseWithClaims(tokenString, claims, func(token *jwt.Token) (interface{}, error) {
 		if _, ok := token.Method.(*jwt.SigningMethodRSA); !ok {
 			return nil, fmt.Errorf("unexpected signing method: %v", token.Header["alg"])
 		}
-
-		kid, ok := token.Header["kid"].(string)
-		if !ok {
-			// If there's only one key in the JWKS, allow missing kid header
-			if len(m.cache) == 1 {
-				for _, key := range m.cache {
-					return key, nil
-				}
+		kid, _ := token.Header["kid"].(string)
+		if kid == "" {
+			m.cacheMux.RLock()
+			for _, key := range m.cache {
+				m.cacheMux.RUnlock()
+				return key, nil
 			}
-			return nil, fmt.Errorf("missing kid header")
+			m.cacheMux.RUnlock()
+			return nil, fmt.Errorf("no keys available and token has no kid")
 		}
-
 		return m.GetPublicKey(kid)
-	}, jwt.WithValidMethods([]string{"RS256", "RS384", "RS512"}))
-
+	})
 	if err != nil {
 		return nil, err
 	}
-
-	claims, ok := token.Claims.(*Claims)
-	if !ok || !token.Valid {
-		return nil, fmt.Errorf("invalid token")
+	if claims.UserID == "" {
+		claims.UserID = claims.Subject
 	}
-
-	// Validate standard claims
-	if claims.Issuer != m.issuer {
-		return nil, fmt.Errorf("invalid issuer")
-	}
-	// Check audience - jwt/v5 uses ClaimStrings which is []string
-	found := false
-	for _, aud := range claims.Audience {
-		if aud == m.audience {
-			found = true
-			break
-		}
-	}
-	if !found {
-		return nil, fmt.Errorf("invalid audience")
-	}
-
 	return claims, nil
+}
+
+// GetJWKSManager returns the global JWKS manager instance, if set.
+func GetJWKSManager() *JWKSManager {
+	return JWKSManagerInstance
 }

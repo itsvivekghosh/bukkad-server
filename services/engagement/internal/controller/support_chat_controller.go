@@ -17,16 +17,27 @@ func NewSupportChatController(s *service.EngagementService) *SupportChatControll
 
 func (c *SupportChatController) RegisterRoutes(api fiber.Router) {
 	support := api.Group("/support")
-	
+
 	// Chat rooms
 	support.Post("/rooms", c.CreateRoom)
 	support.Get("/rooms", c.ListRooms)
 	support.Get("/rooms/:id", c.GetRoom)
-	
+
 	// Messages
 	support.Post("/rooms/:id/messages", c.SendMessage)
+	support.Post("/rooms/:id/messages/attachments", c.AddAttachments)
+
+	// Java-path aliases under /support/chat/*
+	chat := api.Group("/support/chat")
+	chat.Post("/rooms", c.CreateRoom)
+	chat.Get("/rooms", c.ListRooms)
+	chat.Get("/rooms/:id", c.GetRoom)
+	chat.Post("/rooms/:id/messages", c.SendMessage)
+	chat.Get("/rooms/:id/messages", c.GetMessages)
+	chat.Post("/messages/:messageId/attachments", c.AddAttachments)
+	api.Post("/chat/messages/:messageId/attachments", c.AddAttachments)
 	support.Get("/rooms/:id/messages", c.GetMessages)
-	
+
 	// Tickets
 	support.Post("/tickets", c.CreateTicket)
 	support.Get("/tickets", c.ListTickets)
@@ -44,7 +55,7 @@ func (c *SupportChatController) CreateRoom(ctx *fiber.Ctx) error {
 	if err := ctx.BodyParser(&req); err != nil {
 		return ctx.Status(400).JSON(fiber.Map{"error": err.Error()})
 	}
-	
+
 	room, err := c.service.CreateSupportRoom(ctx.Context(), req.UserID)
 	if err != nil {
 		return ctx.Status(500).JSON(fiber.Map{"error": err.Error()})
@@ -82,7 +93,7 @@ func (c *SupportChatController) SendMessage(ctx *fiber.Ctx) error {
 	if err := ctx.BodyParser(&req); err != nil {
 		return ctx.Status(400).JSON(fiber.Map{"error": err.Error()})
 	}
-	
+
 	if err := c.service.SendSupportMessage(ctx.Context(), roomID, req.SenderID, req.Content); err != nil {
 		return ctx.Status(500).JSON(fiber.Map{"error": err.Error()})
 	}
@@ -92,7 +103,7 @@ func (c *SupportChatController) SendMessage(ctx *fiber.Ctx) error {
 // GetMessages handles GET /api/v1/support/rooms/:id/messages
 func (c *SupportChatController) GetMessages(ctx *fiber.Ctx) error {
 	roomID := ctx.Params("id")
-	
+
 	messages, err := c.service.GetSupportMessages(ctx.Context(), roomID)
 	if err != nil {
 		return ctx.Status(500).JSON(fiber.Map{"error": err.Error()})
@@ -109,7 +120,7 @@ func (c *SupportChatController) CreateTicket(ctx *fiber.Ctx) error {
 	if err := ctx.BodyParser(&req); err != nil {
 		return ctx.Status(400).JSON(fiber.Map{"error": err.Error()})
 	}
-	
+
 	ticket, err := c.service.CreateSupportTicket(ctx.Context(), int64(req.UserID), req.Subject)
 	if err != nil {
 		return ctx.Status(500).JSON(fiber.Map{"error": err.Error()})
@@ -193,4 +204,31 @@ func (c *SupportChatController) ResolveTicket(ctx *fiber.Ctx) error {
 		return ctx.Status(500).JSON(fiber.Map{"error": err.Error()})
 	}
 	return ctx.JSON(ticket)
+}
+
+// AddAttachments handles POST /support/chat/messages/:messageId/attachments
+// (and the /support/rooms/:id/messages/attachments variant).
+func (c *SupportChatController) AddAttachments(ctx *fiber.Ctx) error {
+	messageID := ctx.Params("messageId")
+	if messageID == "" {
+		messageID = ctx.Params("id")
+	}
+	var req struct {
+		Attachments []string `json:"attachments"`
+		URLs        []string `json:"urls"`
+	}
+	if err := ctx.BodyParser(&req); err != nil {
+		return ctx.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "Invalid request body"})
+	}
+	urls := req.Attachments
+	if len(urls) == 0 {
+		urls = req.URLs
+	}
+	if len(urls) == 0 {
+		return ctx.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "attachments are required"})
+	}
+	if err := c.service.AddMessageAttachments(ctx.Context(), messageID, urls); err != nil {
+		return ctx.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+	}
+	return ctx.Status(fiber.StatusCreated).JSON(fiber.Map{"message_id": messageID, "attachments": urls})
 }

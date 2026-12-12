@@ -1,7 +1,10 @@
 package payment
 
 import (
+	"net/http"
+	"encoding/json"
 	"strconv"
+	"strings"
 	"time"
 
 	payment_domain "github.com/bhukkad/commerce/internal/domain/payment"
@@ -63,18 +66,59 @@ func (h *Handler) RegisterRoutes(router fiber.Router) {
 
 	// Payment by order alias
 	payments.Get("/orders/:orderId", h.GetPaymentByOrder)
+
+	// Commission tiers (Java PaymentOperationsController parity)
+	commission := router.Group("/commission")
+	commission.Get("/tiers", h.ListCommissionTiers)
+	commission.Post("/tiers", h.CreateCommissionTier)
+	commission.Get("/restaurants/:restaurantId", h.GetRestaurantCommission)
+
+	// Dunning
+	dunning := router.Group("/dunning")
+	dunning.Get("/pending", h.ListPendingDunning)
+	dunning.Post("/", h.CreateDunningRun)
+
+	// Internal wallet adjustments (service-to-service)
+	router.Post("/internal/wallet/credit", h.InternalWalletCredit)
+	router.Post("/internal/wallet/debit", h.InternalWalletDebit)
+	// Single-call settlement (create + process run)
+	router.Post("/settlement", h.CreateAndProcessSettlement)
+	// Java webhook path alias
+	router.Post("/webhook/payment", h.HandleWebhook)
+	router.Post("/customers/:customerId/wallet/top-up", h.TopUpWalletAlias)
+
+	// Wallet cursor pagination (Java parity + /wallet alias)
+	router.Get("/wallet/transactions", h.GetWalletTransactions)
+	router.Get("/wallet/transactions/cursor", h.GetWalletTransactionsCursor)
+	router.Get("/customers/wallet/transactions/cursor", h.GetWalletTransactionsCursor)
 }
 
 type CreatePaymentRequest struct {
-	OrderID        int64  `json:"order_id" validate:"required"`
-	CustomerID     int64  `json:"customer_id" validate:"required"`
-	Amount         string `json:"amount" validate:"required"`
-	Currency       string `json:"currency"`
-	Purpose        string `json:"purpose"`
-	PaymentMethod  string `json:"payment_method"`
-	IdempotencyKey string `json:"idempotency_key" validate:"required"`
-	WalletAmount   string `json:"wallet_amount"`
-	GatewayAmount  string `json:"gateway_amount"`
+	OrderID        int64           `json:"order_id" validate:"required"`
+	CustomerID     int64           `json:"customer_id" validate:"required"`
+	Amount         json.RawMessage `json:"amount" validate:"required"`
+	Currency       string          `json:"currency"`
+	Purpose        string          `json:"purpose"`
+	PaymentMethod  string          `json:"payment_method"`
+	IdempotencyKey string          `json:"idempotency_key" validate:"required"`
+	WalletAmount   json.RawMessage `json:"wallet_amount"`
+	GatewayAmount  json.RawMessage `json:"gateway_amount"`
+}
+
+// parseDecimalField accepts a JSON number (200.5) or a quoted decimal
+// string ("200.50") — frontends/Java clients send numeric amounts, while
+// the original contract used strings. Empty/missing yields zero.
+func parseDecimalField(raw json.RawMessage) decimal.Decimal {
+	s := strings.TrimSpace(string(raw))
+	if s == "" || s == "null" {
+		return decimal.Zero
+	}
+	s = strings.Trim(s, `"`)
+	d, err := decimal.NewFromString(s)
+	if err != nil {
+		return decimal.Zero
+	}
+	return d
 }
 
 func (h *Handler) CreatePayment(c *fiber.Ctx) error {
@@ -83,15 +127,9 @@ func (h *Handler) CreatePayment(c *fiber.Ctx) error {
 		return c.Status(400).JSON(fiber.Map{"error": "Invalid request body"})
 	}
 
-	amount, _ := decimal.NewFromString(req.Amount)
-	walletAmount := decimal.Zero
-	if req.WalletAmount != "" {
-		walletAmount, _ = decimal.NewFromString(req.WalletAmount)
-	}
-	gatewayAmount := decimal.Zero
-	if req.GatewayAmount != "" {
-		gatewayAmount, _ = decimal.NewFromString(req.GatewayAmount)
-	}
+	amount := parseDecimalField(req.Amount)
+	walletAmount := parseDecimalField(req.WalletAmount)
+	gatewayAmount := parseDecimalField(req.GatewayAmount)
 
 	paymentReq := &payment_domain.PaymentCreateRequest{
 		OrderID:        req.OrderID,
@@ -247,8 +285,8 @@ func (h *Handler) GetWalletTransactions(c *fiber.Ctx) error {
 
 // Refund endpoints
 type RefundRequest struct {
-	Amount   string `json:"amount" validate:"required"`
-	Reason   string `json:"reason" validate:"required"`
+	Amount string `json:"amount" validate:"required"`
+	Reason string `json:"reason" validate:"required"`
 }
 
 func (h *Handler) RefundPayment(c *fiber.Ctx) error {
@@ -502,4 +540,183 @@ func (h *Handler) GetRestaurantSettlements(c *fiber.Ctx) error {
 	}
 
 	return c.JSON(settlements)
+}
+
+// ListCommissionTiers handles GET /commission/tiers.
+func (h *Handler) ListCommissionTiers(c *fiber.Ctx) error {
+	tiers, err := h.svc.ListCommissionTiers(c.Context())
+	if err != nil {
+		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+	}
+	if tiers == nil {
+		tiers = []*payment_domain.CommissionTier{}
+	}
+	return c.JSON(tiers)
+}
+
+// CreateCommissionTier handles POST /commission/tiers.
+func (h *Handler) CreateCommissionTier(c *fiber.Ctx) error {
+	var req struct {
+		MinOrderCount int             `json:"min_order_count"`
+		MaxOrderCount *int            `json:"max_order_count"`
+		CommissionPct decimal.Decimal `json:"commission_pct"`
+	}
+	if err := c.BodyParser(&req); err != nil {
+		return c.Status(400).JSON(fiber.Map{"error": "Invalid request body"})
+	}
+	if req.CommissionPct.LessThan(decimal.Zero) || req.CommissionPct.GreaterThan(decimal.NewFromInt(100)) {
+		return c.Status(400).JSON(fiber.Map{"error": "commission_pct must be between 0 and 100"})
+	}
+	tier, err := h.svc.CreateCommissionTier(c.Context(), &payment_domain.CommissionTier{
+		MinOrderCount: req.MinOrderCount,
+		MaxOrderCount: req.MaxOrderCount,
+		CommissionPct: req.CommissionPct,
+		Active:        true,
+	})
+	if err != nil {
+		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+	}
+	return c.Status(201).JSON(tier)
+}
+
+// GetRestaurantCommission handles GET /commission/restaurants/:restaurantId.
+func (h *Handler) GetRestaurantCommission(c *fiber.Ctx) error {
+	rate, ok, err := h.svc.GetRestaurantCommission(c.Context(), c.Params("restaurantId"))
+	if err != nil {
+		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+	}
+	return c.JSON(fiber.Map{"restaurant_id": c.Params("restaurantId"), "commission_rate": rate, "configured": ok})
+}
+
+// ListPendingDunning handles GET /dunning/pending.
+func (h *Handler) ListPendingDunning(c *fiber.Ctx) error {
+	runs, err := h.svc.ListPendingDunningRuns(c.Context(), c.QueryInt("limit", 100))
+	if err != nil {
+		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+	}
+	if runs == nil {
+		runs = []*payment_domain.DunningRun{}
+	}
+	return c.JSON(runs)
+}
+
+// CreateDunningRun handles POST /dunning.
+func (h *Handler) CreateDunningRun(c *fiber.Ctx) error {
+	var req struct {
+		PaymentID int64 `json:"payment_id"`
+	}
+	if err := c.BodyParser(&req); err != nil || req.PaymentID == 0 {
+		return c.Status(400).JSON(fiber.Map{"error": "payment_id is required"})
+	}
+	run, err := h.svc.CreateDunningRun(c.Context(), req.PaymentID)
+	if err != nil {
+		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+	}
+	return c.Status(201).JSON(run)
+}
+
+// GetWalletTransactionsCursor handles GET /wallet/transactions/cursor.
+func (h *Handler) GetWalletTransactionsCursor(c *fiber.Ctx) error {
+	customerIDStr := c.Query("customer_id")
+	if customerIDStr == "" {
+		if v, ok := c.Locals("user_id").(string); ok {
+			customerIDStr = v
+		}
+	}
+	customerID, err := strconv.ParseInt(customerIDStr, 10, 64)
+	if err != nil {
+		return c.Status(400).JSON(fiber.Map{"error": "invalid customer_id"})
+	}
+	limit := c.QueryInt("limit", 20)
+	cursor := int64(c.QueryInt("cursor", 0))
+	txs, err := h.svc.GetWalletTransactionsCursor(c.Context(), customerID, cursor, limit)
+	if err != nil {
+		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+	}
+	var nextCursor int64
+	if len(txs) == limit && limit > 0 {
+		nextCursor = txs[len(txs)-1].ID
+	}
+	return c.JSON(fiber.Map{"items": txs, "next_cursor": nextCursor, "has_next": nextCursor != 0})
+}
+
+// InternalWalletCredit handles POST /internal/wallet/credit.
+func (h *Handler) InternalWalletCredit(c *fiber.Ctx) error {
+	var req struct {
+		CustomerID int64           `json:"customer_id"`
+		Amount     decimal.Decimal `json:"amount"`
+		Reference  string          `json:"reference"`
+	}
+	if err := c.BodyParser(&req); err != nil || req.CustomerID == 0 || req.Amount.LessThanOrEqual(decimal.Zero) {
+		return c.Status(400).JSON(fiber.Map{"error": "customer_id and positive amount are required"})
+	}
+	if err := h.svc.CreditWallet(c.Context(), req.CustomerID, req.Amount, req.Reference); err != nil {
+		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+	}
+	return c.JSON(fiber.Map{"message": "wallet credited", "customer_id": req.CustomerID})
+}
+
+// InternalWalletDebit handles POST /internal/wallet/debit.
+func (h *Handler) InternalWalletDebit(c *fiber.Ctx) error {
+	var req struct {
+		CustomerID int64           `json:"customer_id"`
+		Amount     decimal.Decimal `json:"amount"`
+		Reference  string          `json:"reference"`
+	}
+	if err := c.BodyParser(&req); err != nil || req.CustomerID == 0 || req.Amount.LessThanOrEqual(decimal.Zero) {
+		return c.Status(400).JSON(fiber.Map{"error": "customer_id and positive amount are required"})
+	}
+	if err := h.svc.DebitWallet(c.Context(), req.CustomerID, req.Amount, req.Reference); err != nil {
+		return c.Status(400).JSON(fiber.Map{"error": err.Error()})
+	}
+	return c.JSON(fiber.Map{"message": "wallet debited", "customer_id": req.CustomerID})
+}
+
+// CreateAndProcessSettlement handles POST /settlement (create + process in one call).
+func (h *Handler) CreateAndProcessSettlement(c *fiber.Ctx) error {
+	var req struct {
+		RunDate string `json:"run_date"`
+	}
+	_ = c.BodyParser(&req)
+	runDate := time.Now()
+	if req.RunDate != "" {
+		parsed, err := time.Parse("2006-01-02", req.RunDate)
+		if err != nil {
+			return c.Status(400).JSON(fiber.Map{"error": "Invalid run_date format, use YYYY-MM-DD"})
+		}
+		runDate = parsed
+	}
+	run, err := h.svc.CreateSettlementRun(c.Context(), runDate)
+	if err != nil {
+		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+	}
+	if err := h.svc.ProcessSettlementRun(c.Context(), run.ID); err != nil {
+		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+	}
+	updated, err := h.svc.GetSettlementRun(c.Context(), run.ID)
+	if err != nil {
+		return c.JSON(run)
+	}
+	return c.Status(201).JSON(updated)
+}
+
+// TopUpWalletAlias adapts POST /customers/:customerId/wallet/top-up by
+// injecting the path customer id into the request body.
+func (h *Handler) TopUpWalletAlias(c *fiber.Ctx) error {
+	var body map[string]interface{}
+	if err := c.BodyParser(&body); err != nil {
+		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "Invalid request body"})
+	}
+	if body == nil {
+		body = map[string]interface{}{}
+	}
+	if cid, perr := strconv.ParseInt(c.Params("customerId"), 10, 64); perr == nil {
+		body["customer_id"] = cid
+	} else {
+		body["customer_id"] = c.Params("customerId")
+	}
+	raw, _ := json.Marshal(body)
+	c.Context().Request.SetBodyRaw(raw)
+	c.Context().Request.Header.SetContentType("application/json")
+	return h.TopUpWallet(c)
 }

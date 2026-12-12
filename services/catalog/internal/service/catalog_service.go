@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"sort"
@@ -12,8 +13,12 @@ import (
 
 	"github.com/bhukkad/catalog/internal/model"
 	"github.com/bhukkad/catalog/internal/repository"
+	"github.com/bhukkad/platform/cache"
 	"github.com/bhukkad/platform/kafka"
+	"github.com/bhukkad/platform/outbox"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/redis/go-redis/v9"
 	"github.com/shopspring/decimal"
 	"go.uber.org/zap"
 )
@@ -34,6 +39,8 @@ type CatalogService struct {
 	promoBannerRepo *repository.PromoBannerRepository
 	searchRepo      *repository.SearchRepository
 	kafkaProducer   *kafka.Producer
+	outboxClient    *outbox.Client
+	cacheAside      *cache.CacheAside
 	logger          *zap.Logger
 
 	// Extended repositories (optional; set via NewCatalogServiceExtended).
@@ -113,6 +120,8 @@ type CatalogServiceDeps struct {
 	CustomizationOptionRepo repository.CustomizationOptionRepository
 	TenantRepo              repository.TenantRepository
 	StockReservationRepo    repository.StockReservationRepository
+	OutboxClient            *outbox.Client
+	RedisClient             redis.UniversalClient
 }
 
 // NewCatalogServiceExtended constructs a CatalogService with the extended
@@ -142,7 +151,41 @@ func NewCatalogServiceExtended(
 	svc.customizationOptionRepo = deps.CustomizationOptionRepo
 	svc.tenantRepo = deps.TenantRepo
 	svc.stockReservationRepo = deps.StockReservationRepo
+	svc.outboxClient = deps.OutboxClient
+	if deps.RedisClient != nil {
+		svc.cacheAside = cache.NewCacheAsideUniversal(deps.RedisClient, "catalog", 5*time.Minute)
+	}
 	return svc
+}
+
+// publishOutbox enqueues a domain event via the platform outbox (best
+// effort: failures are logged and never fail the business operation).
+// invalidateRestaurantCache drops cached restaurant + menu entries.
+func (s *CatalogService) invalidateRestaurantCache(ctx context.Context, id uuid.UUID) {
+	if s.cacheAside == nil {
+		return
+	}
+	_ = s.cacheAside.Delete(ctx, "restaurant:"+id.String())
+	_ = s.cacheAside.DeletePattern(ctx, "menu:"+id.String()+":*")
+}
+
+// invalidateMenuCache drops cached menu listings for a restaurant.
+func (s *CatalogService) invalidateMenuCache(ctx context.Context, restaurantID uuid.UUID) {
+	if s.cacheAside == nil {
+		return
+	}
+	_ = s.cacheAside.DeletePattern(ctx, "menu:"+restaurantID.String()+":*")
+}
+
+func (s *CatalogService) publishOutbox(ctx context.Context, aggregateID, aggregateType, eventType string, payload map[string]interface{}) {
+	if s.outboxClient == nil {
+		return
+	}
+	if err := s.outboxClient.Enqueue(ctx, aggregateID, aggregateType, eventType, payload); err != nil {
+		if s.logger != nil {
+			s.logger.Warn("failed to enqueue outbox event", zap.String("event_type", eventType), zap.String("aggregate_id", aggregateID), zap.Error(err))
+		}
+	}
 }
 
 // Restaurant operations
@@ -165,17 +208,55 @@ func (s *CatalogService) CreateRestaurant(ctx context.Context, restaurant *model
 		"name": restaurant.Name,
 		"city": restaurant.City,
 	})
+	s.publishOutbox(ctx, restaurant.ID.String(), "restaurant", "RestaurantCreated", map[string]interface{}{
+		"restaurant_id": restaurant.ID.String(),
+		"name":          restaurant.Name,
+		"city":          restaurant.City,
+	})
+	s.invalidateRestaurantCache(ctx, restaurant.ID)
 
 	return nil
 }
 
 func (s *CatalogService) GetRestaurant(ctx context.Context, id uuid.UUID) (*model.Restaurant, error) {
+	if s.cacheAside != nil {
+		var cached *model.Restaurant
+		if err := s.cacheAside.GetWithTTL(ctx, "restaurant:"+id.String(), &cached, 5*time.Minute, func() (interface{}, error) {
+			return s.restaurantRepo.GetRestaurantByID(ctx, id)
+		}); err == nil {
+			return cached, nil
+		}
+	}
 	return s.restaurantRepo.GetRestaurantByID(ctx, id)
 }
 
 // GetOwnerOrderStats aggregates commerce orders for owner analytics.
+// GetOnboardingStatus returns the owner's onboarding pipeline status
+// (mirrors Java MenuOpsController onboardingStatus semantics).
+func (s *CatalogService) GetOnboardingStatus(ctx context.Context, userID string) (map[string]interface{}, error) {
+	mine, err := s.restaurantRepo.ListRestaurantsByOwnerText(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+	if len(mine) == 0 {
+		return map[string]interface{}{"status": "NOT_STARTED", "step": "SIGNUP", "restaurants": 0}, nil
+	}
+	first := mine[0]
+	return map[string]interface{}{
+		"status":        "APPROVED",
+		"step":          "COMPLETE",
+		"restaurants":   len(mine),
+		"restaurant_id": first.ID.String(),
+	}, nil
+}
+
 func (s *CatalogService) GetOwnerOrderStats(ctx context.Context, id uuid.UUID, days int) (int64, float64, float64, error) {
 	return s.restaurantRepo.GetOwnerOrderStats(ctx, id, days)
+}
+
+// SetOnboardingStatus updates a restaurant's onboarding status.
+func (s *CatalogService) SetOnboardingStatus(ctx context.Context, id uuid.UUID, status string) error {
+	return s.restaurantRepo.SetOnboardingStatus(ctx, id, status)
 }
 
 // ListOwnerSettlements returns paginated owner settlements.
@@ -190,7 +271,16 @@ func (s *CatalogService) ListOwnerSettlementsCursor(ctx context.Context, id uuid
 
 func (s *CatalogService) UpdateRestaurant(ctx context.Context, restaurant *model.Restaurant) error {
 	restaurant.UpdatedAt = time.Now()
-	return s.restaurantRepo.UpdateRestaurant(ctx, restaurant)
+	if err := s.restaurantRepo.UpdateRestaurant(ctx, restaurant); err != nil {
+		return err
+	}
+	s.publishOutbox(ctx, restaurant.ID.String(), "restaurant", "RestaurantUpdated", map[string]interface{}{
+		"restaurant_id": restaurant.ID.String(),
+		"name":          restaurant.Name,
+		"city":          restaurant.City,
+	})
+	s.invalidateRestaurantCache(ctx, restaurant.ID)
+	return nil
 }
 
 // SetRestaurantCommission validates and persists a commission rate (0-100%).
@@ -202,7 +292,14 @@ func (s *CatalogService) SetRestaurantCommission(ctx context.Context, id uuid.UU
 }
 
 func (s *CatalogService) DeleteRestaurant(ctx context.Context, id uuid.UUID) error {
-	return s.restaurantRepo.DeleteRestaurant(ctx, id)
+	if err := s.restaurantRepo.DeleteRestaurant(ctx, id); err != nil {
+		return err
+	}
+	s.publishOutbox(ctx, id.String(), "restaurant", "RestaurantDeleted", map[string]interface{}{
+		"restaurant_id": id.String(),
+	})
+	s.invalidateRestaurantCache(ctx, id)
+	return nil
 }
 
 func (s *CatalogService) UpdateRestaurantStatus(ctx context.Context, id uuid.UUID, isOpen bool) error {
@@ -267,7 +364,12 @@ func (s *CatalogService) UpdateCommissionRate(ctx context.Context, id uuid.UUID,
 
 // GetCommissionTiers returns the commission tiers configuration
 func (s *CatalogService) GetCommissionTiers(ctx context.Context) ([]model.CommissionTier, error) {
-	// Return default commission tiers
+	if s.extendedRepo != nil {
+		if tiers, err := s.extendedRepo.GetCommissionTiers(ctx); err == nil && len(tiers) > 0 {
+			return tiers, nil
+		}
+	}
+	// Fallback defaults when the commission_tiers table is empty/unavailable.
 	tiers := []model.CommissionTier{
 		{ID: "1", Name: "Standard", Rate: 0.15, MinOrders: 0, MaxOrders: 100},
 		{ID: "2", Name: "Silver", Rate: 0.12, MinOrders: 100, MaxOrders: 500},
@@ -287,13 +389,22 @@ func (s *CatalogService) GetRestaurantCommission(ctx context.Context, id uuid.UU
 		return nil, fmt.Errorf("restaurant not found")
 	}
 
-	// Return default commission for now
 	commission := &model.RestaurantCommission{
 		RestaurantID:   id,
 		CommissionRate: 0.15,
 		Tier:           "Standard",
-		TotalEarnings:  0,
-		PendingPayout:  0,
+	}
+	// Rate/tier from DB commission tiers when available.
+	if tiers, terr := s.GetCommissionTiers(ctx); terr == nil && len(tiers) > 0 {
+		commission.CommissionRate = tiers[0].Rate
+		commission.Tier = tiers[0].Name
+	}
+	// Earnings from settlement records when the extended repo is wired.
+	if s.extendedRepo != nil {
+		if paid, pending, terr := s.extendedRepo.GetRestaurantSettlementTotals(ctx, id); terr == nil {
+			commission.TotalEarnings = paid
+			commission.PendingPayout = pending
+		}
 	}
 	return commission, nil
 }
@@ -308,8 +419,13 @@ func (s *CatalogService) SettlePayouts(ctx context.Context, id uuid.UUID) error 
 		return fmt.Errorf("restaurant not found")
 	}
 
-	// This would need a settlement repository and logic
-	// For now, we just return success
+	// Record a settlement run row (auditable trigger). Amounts are filled
+	// by the commerce revenue settlement job; catalog has no order data.
+	if s.extendedRepo != nil {
+		if err := s.extendedRepo.CreateSettlementRun(ctx, id); err != nil {
+			return err
+		}
+	}
 	restaurant.UpdatedAt = time.Now()
 	return s.restaurantRepo.UpdateRestaurant(ctx, restaurant)
 }
@@ -322,6 +438,7 @@ func (s *CatalogService) GetBestsellers(ctx context.Context, restaurantID uuid.U
 	filter := model.MenuItemSearchFilter{
 		RestaurantID: restaurantID,
 		IsAvailable:  boolPtr(true),
+		Page:         1,
 		PageSize:     limit,
 		SortBy:       "popularity",
 	}
@@ -336,6 +453,7 @@ func (s *CatalogService) GetRecommended(ctx context.Context, restaurantID uuid.U
 	filter := model.MenuItemSearchFilter{
 		RestaurantID: restaurantID,
 		IsAvailable:  boolPtr(true),
+		Page:         1,
 		PageSize:     limit,
 		SortBy:       "rating",
 	}
@@ -350,10 +468,56 @@ func (s *CatalogService) AcknowledgeInventoryAlert(ctx context.Context, id uuid.
 	return s.extendedRepo.AcknowledgeInventoryAlert(ctx, id)
 }
 
-// SyncStockReservation syncs stock reservation with inventory
+// computeSyncedReserved partitions reservations into active quantity and
+// expired IDs (pure helper for testability).
+func computeSyncedReserved(reservations []*model.StockReservation, now time.Time) (int, []uuid.UUID) {
+	activeTotal := 0
+	var expired []uuid.UUID
+	for _, r := range reservations {
+		if r == nil || !strings.EqualFold(r.Status, model.ReservationStatusActive) {
+			continue
+		}
+		if r.ExpiresAt != nil && r.ExpiresAt.Before(now) {
+			expired = append(expired, r.ID)
+			continue
+		}
+		activeTotal += r.Quantity
+	}
+	return activeTotal, expired
+}
+
+// SyncStockReservation reconciles inventory.reserved_qty with the sum of
+// active stock reservations for a menu item, expiring overdue holds.
 func (s *CatalogService) SyncStockReservation(ctx context.Context, menuItemID uuid.UUID) error {
-	// This would sync the stock reservation with the actual inventory
-	// For now, we just return success
+	if s.stockReservationRepo == nil {
+		return fmt.Errorf("stock reservation repository not configured")
+	}
+	if s.inventoryRepo == nil {
+		return fmt.Errorf("inventory repository not configured")
+	}
+	reservations, err := s.stockReservationRepo.ListStockReservationsByMenuItem(ctx, menuItemID)
+	if err != nil {
+		return err
+	}
+	activeTotal, expired := computeSyncedReserved(reservations, time.Now())
+	for _, id := range expired {
+		if err := s.stockReservationRepo.UpdateStockReservationStatus(ctx, id, model.ReservationStatusExpired); err != nil {
+			return err
+		}
+		_ = s.stockReservationRepo.DeleteReservationCache(ctx, id)
+	}
+	inventory, err := s.inventoryRepo.GetInventory(ctx, menuItemID)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil // nothing tracked for this item yet
+		}
+		return err
+	}
+	if inventory.ReservedQty != activeTotal {
+		inventory.ReservedQty = activeTotal
+		inventory.UpdatedAt = time.Now()
+		return s.inventoryRepo.UpdateInventory(ctx, inventory)
+	}
 	return nil
 }
 
@@ -396,6 +560,17 @@ func (s *CatalogService) CreateCategory(ctx context.Context, category *model.Cat
 }
 
 func (s *CatalogService) GetCategoriesByRestaurant(ctx context.Context, restaurantID uuid.UUID) ([]*model.Category, error) {
+	if s.cacheAside != nil {
+		var cached []*model.Category
+		if err := s.cacheAside.GetWithTTL(ctx, "categories:"+restaurantID.String(), &cached, 5*time.Minute, func() (interface{}, error) {
+			return s.categoryRepo.GetCategoriesByRestaurant(ctx, restaurantID)
+		}); err == nil {
+			if cached == nil {
+				cached = []*model.Category{}
+			}
+			return cached, nil
+		}
+	}
 	return s.categoryRepo.GetCategoriesByRestaurant(ctx, restaurantID)
 }
 
@@ -410,6 +585,17 @@ func (s *CatalogService) DeleteCategory(ctx context.Context, id uuid.UUID) error
 
 // Cuisine operations
 func (s *CatalogService) GetAllCuisines(ctx context.Context) ([]*model.Cuisine, error) {
+	if s.cacheAside != nil {
+		var cached []*model.Cuisine
+		if err := s.cacheAside.GetWithTTL(ctx, "cuisines:all", &cached, 10*time.Minute, func() (interface{}, error) {
+			return s.cuisineRepo.GetAllCuisines(ctx)
+		}); err == nil {
+			if cached == nil {
+				cached = []*model.Cuisine{}
+			}
+			return cached, nil
+		}
+	}
 	return s.cuisineRepo.GetAllCuisines(ctx)
 }
 
@@ -475,8 +661,47 @@ func (s *CatalogService) CreateMenuItem(ctx context.Context, item *model.MenuIte
 		"category_id":   item.CategoryID.String(),
 		"price":         item.Price,
 	})
+	s.publishOutbox(ctx, item.ID.String(), "menu_item", "MenuItemCreated", map[string]interface{}{
+		"menu_item_id":  item.ID.String(),
+		"restaurant_id": item.RestaurantID.String(),
+		"name":          item.Name,
+		"price":         item.Price,
+	})
+	s.invalidateMenuCache(ctx, item.RestaurantID)
 
 	return nil
+}
+
+// menuCacheKey includes every filter dimension so differently-filtered
+// listings never share a cache entry.
+func menuCacheKey(restaurantID uuid.UUID, filter model.MenuItemSearchFilter) string {
+	veg := "any"
+	if filter.IsVeg != nil {
+		if *filter.IsVeg {
+			veg = "veg"
+		} else {
+			veg = "nonveg"
+		}
+	}
+	avail := "any"
+	if filter.IsAvailable != nil {
+		if *filter.IsAvailable {
+			avail = "available"
+		} else {
+			avail = "unavailable"
+		}
+	}
+	tags := append([]string(nil), filter.Tags...)
+	sort.Strings(tags)
+	return fmt.Sprintf("menu:%s:%d:%d:%s:%s:q=%s:cat=%s:veg=%s:avail=%s:min=%s:max=%s:tags=%s",
+		restaurantID.String(), filter.Page, filter.PageSize, filter.SortBy, filter.SortOrder,
+		filter.Query, filter.CategoryID.String(), veg, avail,
+		filter.MinPrice.String(), filter.MaxPrice.String(), strings.Join(tags, ","))
+}
+
+type menuItemsCacheEntry struct {
+	Items []*model.MenuItem `json:"items"`
+	Total int64             `json:"total"`
 }
 
 func (s *CatalogService) GetMenuItems(ctx context.Context, restaurantID uuid.UUID, filter model.MenuItemSearchFilter) ([]*model.MenuItem, int64, error) {
@@ -493,6 +718,23 @@ func (s *CatalogService) GetMenuItems(ctx context.Context, restaurantID uuid.UUI
 		filter.SortOrder = "asc"
 	}
 
+	if s.cacheAside != nil {
+		key := menuCacheKey(restaurantID, filter)
+		var cached menuItemsCacheEntry
+		if err := s.cacheAside.GetWithTTL(ctx, key, &cached, time.Minute, func() (interface{}, error) {
+			items, total, err := s.menuItemRepo.GetMenuItemsByRestaurant(ctx, restaurantID, filter)
+			if err != nil {
+				return nil, err
+			}
+			return menuItemsCacheEntry{Items: items, Total: total}, nil
+		}); err == nil {
+			if cached.Items == nil {
+				cached.Items = []*model.MenuItem{}
+			}
+			return cached.Items, cached.Total, nil
+		}
+	}
+
 	return s.menuItemRepo.GetMenuItemsByRestaurant(ctx, restaurantID, filter)
 }
 
@@ -502,11 +744,30 @@ func (s *CatalogService) GetMenuItem(ctx context.Context, id uuid.UUID) (*model.
 
 func (s *CatalogService) UpdateMenuItem(ctx context.Context, item *model.MenuItem) error {
 	item.UpdatedAt = time.Now()
-	return s.menuItemRepo.UpdateMenuItem(ctx, item)
+	if err := s.menuItemRepo.UpdateMenuItem(ctx, item); err != nil {
+		return err
+	}
+	s.publishOutbox(ctx, item.ID.String(), "menu_item", "MenuItemUpdated", map[string]interface{}{
+		"menu_item_id":  item.ID.String(),
+		"restaurant_id": item.RestaurantID.String(),
+		"name":          item.Name,
+		"is_available":  item.IsAvailable,
+	})
+	s.invalidateMenuCache(ctx, item.RestaurantID)
+	return nil
 }
 
 func (s *CatalogService) DeleteMenuItem(ctx context.Context, id uuid.UUID) error {
-	return s.menuItemRepo.DeleteMenuItem(ctx, id)
+	if err := s.menuItemRepo.DeleteMenuItem(ctx, id); err != nil {
+		return err
+	}
+	s.publishOutbox(ctx, id.String(), "menu_item", "MenuItemDeleted", map[string]interface{}{
+		"menu_item_id": id.String(),
+	})
+	if s.cacheAside != nil {
+		_ = s.cacheAside.DeletePattern(ctx, "menu:*")
+	}
+	return nil
 }
 
 func (s *CatalogService) UpdateMenuItemAvailability(ctx context.Context, id uuid.UUID, isAvailable bool) error {
@@ -1382,7 +1643,16 @@ func (s *CatalogService) SubmitReview(ctx context.Context, review *model.Review)
 	if review.Status == "" {
 		review.Status = model.ReviewStatusPending
 	}
-	return s.reviewRepo.CreateReview(ctx, review)
+	if err := s.reviewRepo.CreateReview(ctx, review); err != nil {
+		return err
+	}
+	s.publishOutbox(ctx, review.ID.String(), "review", "ReviewSubmitted", map[string]interface{}{
+		"review_id":     review.ID.String(),
+		"restaurant_id": review.RestaurantID.String(),
+		"customer_id":   review.CustomerID.String(),
+		"rating":        review.Rating,
+	})
+	return nil
 }
 
 func (s *CatalogService) GetReview(ctx context.Context, id uuid.UUID) (*model.Review, error) {
@@ -1411,6 +1681,11 @@ func (s *CatalogService) ModerateReview(ctx context.Context, id uuid.UUID, statu
 	if err := s.reviewRepo.UpdateReview(ctx, review); err != nil {
 		return nil, err
 	}
+	s.publishOutbox(ctx, review.ID.String(), "review", "ReviewModerated", map[string]interface{}{
+		"review_id":     review.ID.String(),
+		"restaurant_id": review.RestaurantID.String(),
+		"status":        string(status),
+	})
 	return review, nil
 }
 
@@ -1787,11 +2062,6 @@ func (s *CatalogService) GetMenuSnapshot(ctx context.Context, restaurantID strin
 		return nil, err
 	}
 	return map[string]interface{}{"restaurant_id": restaurantID, "items": items, "count": len(items)}, nil
-}
-
-// GetOwnerSettlementsCursor returns settlements with cursor pagination
-func (s *CatalogService) GetOwnerSettlementsCursor(ctx context.Context, ownerID string, cursor string, limit int) ([]interface{}, string, error) {
-	return []interface{}{}, "", nil
 }
 
 // ==================== CUSTOMIZATION SERVICE METHODS ====================

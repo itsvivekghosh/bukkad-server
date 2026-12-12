@@ -71,3 +71,34 @@ func TestDefaultRouteConfigs_AliasRewrites(t *testing.T) {
 		}
 	}
 }
+
+func BenchmarkSelectUpstream(b *testing.B) {
+	rt := NewRouteTable(nil)
+	cfg := RouteConfig{
+		Service:    "catalog-service",
+		PathPrefix: "/api/v1/catalog",
+		Upstreams:  []string{"http://catalog-1:8080", "http://catalog-2:8080", "http://catalog-3:8080"},
+		LBStrategy: "round_robin",
+	}
+	b.ReportAllocs()
+	for i := 0; i < b.N; i++ {
+		_ = rt.selectUpstream(cfg)
+	}
+}
+
+func BenchmarkDirectorRegexRewrite(b *testing.B) {
+	rt := NewRouteTable(nil)
+	cfg := RouteConfig{
+		Service:      "identity-service",
+		PathPrefix:   "/api/v1/identity",
+		Upstreams:    []string{"http://identity-service:8080"},
+		RegexRewrite: `^/api/v1/identity(/.*)$`,
+		RewritePath:  "/api/v1$1",
+	}
+	director := rt.createDirector(cfg)
+	b.ReportAllocs()
+	for i := 0; i < b.N; i++ {
+		req := httptest.NewRequest("GET", "/api/v1/identity/customers/me", nil)
+		director(req)
+	}
+}

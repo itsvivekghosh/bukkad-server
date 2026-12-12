@@ -3,6 +3,8 @@ package service
 import (
 	"context"
 	"fmt"
+	"sort"
+	"strings"
 	"time"
 
 	"github.com/bhukkad/identity/internal/model"
@@ -23,7 +25,37 @@ func NewPlatformService(platformRepo *repository.PlatformRepository, tenantRepo 
 }
 
 func (s *PlatformService) GetPlatformCities(ctx context.Context) ([]string, error) {
-	return s.platformRepo.GetPlatformCities(ctx)
+	restaurantCities, err := s.platformRepo.GetPlatformCities(ctx)
+	if err != nil {
+		return nil, err
+	}
+	managed, err := s.platformRepo.ListManagedCities(ctx)
+	if err != nil {
+		return nil, err
+	}
+	seen := make(map[string]bool)
+	merged := make([]string, 0, len(restaurantCities)+len(managed))
+	for _, c := range append(restaurantCities, managed...) {
+		if !seen[c] {
+			seen[c] = true
+			merged = append(merged, c)
+		}
+	}
+	sort.Strings(merged)
+	return merged, nil
+}
+
+// CreateCity adds a managed city (admin).
+func (s *PlatformService) CreateCity(ctx context.Context, name string) (string, error) {
+	if strings.TrimSpace(name) == "" {
+		return "", fmt.Errorf("city name is required")
+	}
+	return s.platformRepo.CreateCity(ctx, strings.TrimSpace(name))
+}
+
+// DeleteCity removes a managed city (admin).
+func (s *PlatformService) DeleteCity(ctx context.Context, id string) error {
+	return s.platformRepo.DeleteCity(ctx, id)
 }
 
 func (s *PlatformService) GetTenantByDomain(ctx context.Context, domain string) (*model.Tenant, error) {

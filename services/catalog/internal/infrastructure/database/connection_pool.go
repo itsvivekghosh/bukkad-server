@@ -1,9 +1,11 @@
 package database
 
 import (
+	"os"
 	"context"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -29,6 +31,10 @@ func NewPool(ctx context.Context, cfg Config) (*Pool, error) {
 	poolConfig.MaxConns = cfg.MaxConns; poolConfig.MinConns = cfg.MinConns
 	poolConfig.MaxConnLifetime = cfg.MaxConnLifetime; poolConfig.MaxConnIdleTime = cfg.MaxConnIdleTime
 	poolConfig.HealthCheckPeriod = time.Minute
+	if poolConfig.ConnConfig.RuntimeParams == nil { poolConfig.ConnConfig.RuntimeParams = map[string]string{} }
+	if _, ok := poolConfig.ConnConfig.RuntimeParams["statement_timeout"]; !ok { poolConfig.ConnConfig.RuntimeParams["statement_timeout"] = "5000" }
+	if _, ok := poolConfig.ConnConfig.RuntimeParams["lock_timeout"]; !ok { poolConfig.ConnConfig.RuntimeParams["lock_timeout"] = "2000" }
+	if os.Getenv("PGBOUNCER_TRANSACTION_MODE") == "true" { poolConfig.ConnConfig.DefaultQueryExecMode = pgx.QueryExecModeSimpleProtocol }
 	pool, err := pgxpool.NewWithConfig(ctx, poolConfig)
 	if err != nil { return nil, err }
 	if err := pool.Ping(ctx); err != nil { pool.Close(); return nil, err }

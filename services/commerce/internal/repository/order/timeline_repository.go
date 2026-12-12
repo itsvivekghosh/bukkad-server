@@ -17,7 +17,7 @@ func (r *Repository) GetOrderTimeline(ctx context.Context, orderID int64) ([]*or
 	ctx, cancel := r.withTimeout(ctx)
 	defer cancel()
 
-	query := `SELECT id, order_id, event_type, status, message, actor_id, actor_role, created_at FROM order_timeline_events WHERE order_id = $1 ORDER BY created_at ASC`
+	query := `SELECT id, order_id, event_type, status, message, actor_id, COALESCE(actor_role,'') as actor_role, created_at FROM order_timeline_events WHERE order_id = $1 ORDER BY created_at ASC`
 	rows, err := r.db.Query(ctx, query, orderID)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get order timeline: %w", err)

@@ -8,11 +8,11 @@ RUN apk add --no-cache git gcc musl-dev
 
 ARG SERVICE
 COPY go.mod go.sum ./
-RUN go mod download
+RUN --mount=type=cache,target=/go/pkg/mod go mod download
 
 COPY . .
 
-RUN go build -ldflags="-s -w" -o /app/server ./cmd/$SERVICE/
+RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build go build -ldflags="-s -w" -o /app/server ./cmd/$SERVICE/
 
 FROM alpine:3.19
 

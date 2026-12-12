@@ -1,10 +1,15 @@
 package handler
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
+	"os"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/bhukkad/catalog/internal/model"
@@ -42,6 +47,20 @@ func (h *CatalogHandler) startSpan(ctx context.Context, name string) (context.Co
 	return tracing.StartSpan(ctx, name)
 }
 
+// parseLocalsUserID extracts the authenticated user ID from Fiber locals,
+// tolerating both string (platform JWT claims) and uuid.UUID forms.
+func parseLocalsUserID(c *fiber.Ctx) (uuid.UUID, error) {
+	v := c.Locals("user_id")
+	switch id := v.(type) {
+	case uuid.UUID:
+		return id, nil
+	case string:
+		return uuid.Parse(id)
+	default:
+		return uuid.Nil, fmt.Errorf("invalid user ID")
+	}
+}
+
 func (h *CatalogHandler) RegisterRoutes(router fiber.Router) {
 	// Public routes
 	restaurants := router.Group("/restaurants")
@@ -75,6 +94,8 @@ func (h *CatalogHandler) RegisterRoutes(router fiber.Router) {
 	adminRestaurants.Put("/:id/approve", h.ApproveRestaurant)
 	adminRestaurants.Put("/:id/suspend", h.SuspendRestaurant)
 	adminRestaurants.Put("/:id/commission", h.SetRestaurantCommission)
+	adminRestaurants.Put("/:id/onboarding", h.SetOnboardingStatus)
+	adminRestaurants.Put("/:id/settle-payouts", h.SettlePayouts)
 
 	// Category management
 	categories := protected.Group("/categories")
@@ -113,6 +134,7 @@ func (h *CatalogHandler) RegisterRoutes(router fiber.Router) {
 	adminReviews := protected.Group("/admin/reviews")
 	adminReviews.Use(h.authSvc.RequireAnyRoleMiddleware("admin"))
 	adminReviews.Put("/:review_id/moderate", h.ModerateReview)
+	adminReviews.Put("/:review_id/approve", h.ApproveReviewAlias)
 
 	// Menu category CRUD (owner-or-admin)
 	menuCategories := protected.Group("/menu-categories")
@@ -144,6 +166,15 @@ func (h *CatalogHandler) RegisterRoutes(router fiber.Router) {
 	menuVersions.Get("/:id", h.GetMenuVersion)
 	menuVersions.Post("/:id/publish", h.PublishMenuVersion)
 	menuVersions.Get("/:id/preview", h.PreviewMenuVersion)
+
+	// Java-path aliases: /menu/versions/*
+	versionsAlias := protected.Group("/menu/versions")
+	versionsAlias.Use(h.authSvc.RequireAnyRoleMiddleware("admin", "manager"))
+	versionsAlias.Post("", h.SnapshotMenuVersion)
+	versionsAlias.Get("", h.GetMenuVersionHistory)
+	versionsAlias.Get("/:id", h.GetMenuVersion)
+	versionsAlias.Post("/:id/publish", h.PublishMenuVersion)
+	versionsAlias.Get("/:id/preview", h.PreviewMenuVersion)
 
 	// Promo banner CRUD (admin)
 	promoBanners := protected.Group("/admin/promo-banners")
@@ -398,6 +429,9 @@ func (h *CatalogHandler) CreateMenuItem(c *fiber.Ctx) error {
 	if err := c.BodyParser(&req); err != nil {
 		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": err.Error()})
 	}
+	if req.RestaurantID == uuid.Nil || req.Name == "" {
+		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "restaurant_id and name are required"})
+	}
 
 	ctx, span := h.startSpan(c.Context(), "CreateMenuItem")
 	defer span.End()
@@ -551,6 +585,9 @@ func (h *CatalogHandler) CreateMenuCategory(c *fiber.Ctx) error {
 	var req model.MenuCategory
 	if err := c.BodyParser(&req); err != nil {
 		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": err.Error()})
+	}
+	if req.RestaurantID == uuid.Nil || req.Name == "" {
+		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "restaurant_id and name are required"})
 	}
 
 	ctx, span := h.startSpan(c.Context(), "CreateMenuCategory")
@@ -907,15 +944,23 @@ func (h *CatalogHandler) SubmitReview(c *fiber.Ctx) error {
 		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": err.Error()})
 	}
 
-	// Get customer ID from auth context (simplified - would use auth middleware in production)
-	customerID := c.Locals("user_id")
-	if customerID == nil {
+	// Get customer ID from auth context
+	customerIDStr := c.Locals("user_id")
+	if customerIDStr == nil {
 		return c.Status(http.StatusUnauthorized).JSON(fiber.Map{"error": "unauthenticated"})
+	}
+
+	customerID, err := parseLocalsUserID(c)
+	if err != nil {
+		return c.Status(http.StatusUnauthorized).JSON(fiber.Map{"error": "invalid user ID"})
+	}
+	if req.Rating < 1 || req.Rating > 5 {
+		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "rating must be between 1 and 5"})
 	}
 
 	review := &model.Review{
 		RestaurantID:   req.RestaurantID,
-		CustomerID:     customerID.(uuid.UUID),
+		CustomerID:     customerID,
 		Rating:         req.Rating,
 		Comment:        req.Comment,
 		FoodRating:     req.FoodRating,
@@ -1040,7 +1085,11 @@ func (h *CatalogHandler) ListMyReviews(c *fiber.Ctx) error {
 	ctx, span := h.startSpan(c.Context(), "ListMyReviews")
 	defer span.End()
 
-	reviews, total, err := h.service.ListReviewsByCustomer(ctx, customerID.(uuid.UUID), page, pageSize)
+	uid, perr := parseLocalsUserID(c)
+	if perr != nil {
+		return c.Status(http.StatusUnauthorized).JSON(fiber.Map{"error": "invalid user ID"})
+	}
+	reviews, total, err := h.service.ListReviewsByCustomer(ctx, uid, page, pageSize)
 	if err != nil {
 		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
 	}
@@ -2118,6 +2167,11 @@ func (h *CatalogHandler) registerExtraRoutes(router fiber.Router) {
 	router.Get("/menu/items/category/:categoryId", h.GetMenuItemsByCategory)
 	router.Get("/menu/categories/restaurant/:restaurantId", h.GetMenuCategoriesForRestaurant)
 	router.Get("/cuisines/:id", h.GetCuisineByID)
+	// Java-path aliases
+	router.Get("/search/restaurants", h.SearchRestaurants)
+	router.Get("/inventory/stock-reservation/enabled", h.StockReservationEnabled)
+	router.Get("/restaurants/onboarding/status", h.authSvc.AuthMiddleware(), h.GetOnboardingStatus)
+	router.Post("/restaurants/onboarding/signup", h.authSvc.AuthMiddleware(), h.OnboardingSignup)
 	router.Get("/reviews/menu-items/:menuItemId", h.GetMenuItemReviews)
 	router.Get("/reviews/order/:orderId", h.GetReviewsByOrder)
 	// Home aliases
@@ -2345,6 +2399,32 @@ func (h *CatalogHandler) GetOwnerAnalytics(c *fiber.Ctx) error {
 }
 
 // GetOwnerSettlements handles GET /restaurants/owner/:id/settlements.
+// GetOnboardingStatus handles GET /restaurants/onboarding/status.
+func (h *CatalogHandler) GetOnboardingStatus(c *fiber.Ctx) error {
+	userID, _ := c.Locals("user_id").(string)
+	if userID == "" {
+		return c.Status(http.StatusUnauthorized).JSON(fiber.Map{"error": "authenticated owner required"})
+	}
+	roles, _ := c.Locals("roles").([]string)
+	allowed := false
+	for _, r := range roles {
+		if strings.EqualFold(r, "admin") || strings.EqualFold(r, "restaurant_owner") || strings.EqualFold(r, "manager") {
+			allowed = true
+			break
+		}
+	}
+	if !allowed {
+		return c.Status(http.StatusForbidden).JSON(fiber.Map{"error": "restaurant owner access required"})
+	}
+	ctx, span := h.startSpan(c.Context(), "GetOnboardingStatus")
+	defer span.End()
+	status, err := h.service.GetOnboardingStatus(ctx, userID)
+	if err != nil {
+		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+	}
+	return c.JSON(status)
+}
+
 func (h *CatalogHandler) GetOwnerSettlements(c *fiber.Ctx) error {
 	id, err := uuid.Parse(c.Params("id"))
 	if err != nil {
@@ -2553,4 +2633,133 @@ func (h *CatalogHandler) ClearOwnerBusyMode(c *fiber.Ctx) error {
 		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
 	}
 	return c.JSON(fiber.Map{"id": id, "busyMode": false})
+}
+
+// SetOnboardingStatus handles PUT /admin/restaurants/:id/onboarding.
+func (h *CatalogHandler) SetOnboardingStatus(c *fiber.Ctx) error {
+	id, err := uuid.Parse(c.Params("id"))
+	if err != nil {
+		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "Invalid restaurant ID"})
+	}
+	var req struct {
+		Status string `json:"status"`
+	}
+	if err := c.BodyParser(&req); err != nil || req.Status == "" {
+		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "status is required"})
+	}
+	ctx, span := h.startSpan(c.Context(), "SetOnboardingStatus")
+	defer span.End()
+	if err := h.service.SetOnboardingStatus(ctx, id, req.Status); err != nil {
+		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+	}
+	return c.JSON(fiber.Map{"id": id, "onboarding_status": req.Status})
+}
+
+// ApproveReviewAlias handles PUT /admin/reviews/:review_id/approve.
+func (h *CatalogHandler) ApproveReviewAlias(c *fiber.Ctx) error {
+	c.Context().URI().QueryArgs().Set("status", string(model.ReviewStatusApproved))
+	return h.ModerateReview(c)
+}
+
+// SettlePayouts handles PUT /admin/restaurants/:id/settle-payouts by
+// delegating settlement processing to the commerce service.
+func (h *CatalogHandler) SettlePayouts(c *fiber.Ctx) error {
+	if _, err := uuid.Parse(c.Params("id")); err != nil {
+		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "Invalid restaurant ID"})
+	}
+	base := os.Getenv("COMMERCE_SERVICE_URL")
+	if base == "" {
+		base = "http://commerce-service:8103"
+	}
+	base = strings.TrimRight(base, "/")
+	runDate := time.Now().Format("2006-01-02")
+	createBody, _ := json.Marshal(fiber.Map{"run_date": runDate})
+	createReq, err := http.NewRequestWithContext(c.Context(), http.MethodPost, base+"/api/v1/settlements/runs", bytes.NewReader(createBody))
+	if err != nil {
+		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+	}
+	createReq.Header.Set("Content-Type", "application/json")
+	if authz := c.Get("Authorization"); authz != "" {
+		createReq.Header.Set("Authorization", authz)
+	}
+	createResp, err := http.DefaultClient.Do(createReq)
+	if err != nil {
+		return c.Status(http.StatusBadGateway).JSON(fiber.Map{"error": err.Error()})
+	}
+	defer createResp.Body.Close()
+	createBodyBytes, _ := io.ReadAll(createResp.Body)
+	if createResp.StatusCode >= 300 {
+		c.Set("Content-Type", createResp.Header.Get("Content-Type"))
+		return c.Status(createResp.StatusCode).Send(createBodyBytes)
+	}
+	var run struct {
+		ID int64 `json:"id"`
+	}
+	if err := json.Unmarshal(createBodyBytes, &run); err != nil || run.ID == 0 {
+		return c.Status(http.StatusBadGateway).JSON(fiber.Map{"error": "invalid settlement run response"})
+	}
+	processReq, err := http.NewRequestWithContext(c.Context(), http.MethodPost, base+"/api/v1/settlements/runs/"+strconv.FormatInt(run.ID, 10)+"/process", nil)
+	if err != nil {
+		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+	}
+	if authz := c.Get("Authorization"); authz != "" {
+		processReq.Header.Set("Authorization", authz)
+	}
+	processResp, err := http.DefaultClient.Do(processReq)
+	if err != nil {
+		return c.Status(http.StatusBadGateway).JSON(fiber.Map{"error": err.Error()})
+	}
+	defer processResp.Body.Close()
+	processBody, _ := io.ReadAll(processResp.Body)
+	c.Set("Content-Type", processResp.Header.Get("Content-Type"))
+	return c.Status(processResp.StatusCode).Send(processBody)
+}
+
+// OnboardingSignup handles POST /restaurants/onboarding/signup.
+func (h *CatalogHandler) OnboardingSignup(c *fiber.Ctx) error {
+	var req struct {
+		BusinessName string `json:"business_name"`
+		Name         string `json:"name"`
+		FSSAINumber  string `json:"fssai_number"`
+		Email        string `json:"email"`
+		Phone        string `json:"phone"`
+		City         string `json:"city"`
+		Address      string `json:"address"`
+		State        string `json:"state"`
+	}
+	if err := c.BodyParser(&req); err != nil {
+		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "Invalid request body"})
+	}
+	name := req.Name
+	if name == "" {
+		name = req.BusinessName
+	}
+	if name == "" {
+		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "business_name is required"})
+	}
+	ownerIDStr, _ := c.Locals("user_id").(string)
+	restaurant := &model.Restaurant{
+		Name: name, City: req.City,
+		Address: req.Address, State: req.State,
+	}
+	if req.Email != "" {
+		restaurant.Email = &req.Email
+	}
+	if req.Phone != "" {
+		restaurant.Phone = &req.Phone
+	}
+	ctx, span := h.startSpan(c.Context(), "OnboardingSignup")
+	defer span.End()
+	if err := h.service.CreateRestaurant(ctx, restaurant); err != nil {
+		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+	}
+	_ = h.service.SetOnboardingStatus(ctx, restaurant.ID, "PENDING_VERIFICATION")
+	return c.Status(http.StatusCreated).JSON(fiber.Map{
+		"owner_id":      ownerIDStr,
+		"business_name": name,
+		"fssai_number":  req.FSSAINumber,
+		"restaurant_id": restaurant.ID.String(),
+		"status":        "PENDING_VERIFICATION",
+		"message":       "restaurant onboarding submitted",
+	})
 }

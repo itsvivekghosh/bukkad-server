@@ -15,23 +15,26 @@ type OrderItemRepositoryInterface interface {
 	DeleteOrderItem(ctx context.Context, itemID int64) error
 }
 
-func (r *Repository) CreateOrderItem(ctx context.Context, item *order_domain.OrderItem) error {
-	ctx, cancel := r.withTimeout(ctx)
-	defer cancel()
-
+func (r *Repository) createOrderItemWithQuerier(ctx context.Context, q querier, item *order_domain.OrderItem) error {
 	query := `
-		INSERT INTO order_items (order_id, menu_item_id, item_name, unit_price, quantity, special_instructions)
-		VALUES ($1, $2, $3, $4, $5, $6)
+		INSERT INTO order_items (order_id, menu_item_id, menu_item_uuid, item_name, unit_price, quantity, special_instructions)
+		VALUES ($1, $2, $3, $4, $5, $6, $7)
 		RETURNING id, created_at
 	`
-	err := r.db.QueryRow(ctx, query,
-		item.OrderID, item.MenuItemID, item.ItemName, item.UnitPrice,
+	err := q.QueryRow(ctx, query,
+		item.OrderID, item.MenuItemID, item.MenuItemUUID, item.ItemName, item.UnitPrice,
 		item.Quantity, item.SpecialInstructions,
 	).Scan(&item.ID, &item.CreatedAt)
 	if err != nil {
 		return fmt.Errorf("failed to create order item: %w", err)
 	}
 	return nil
+}
+
+func (r *Repository) CreateOrderItem(ctx context.Context, item *order_domain.OrderItem) error {
+	ctx, cancel := r.withTimeout(ctx)
+	defer cancel()
+	return r.createOrderItemWithQuerier(ctx, r.db, item)
 }
 
 func (r *Repository) GetOrderItems(ctx context.Context, orderID int64) ([]*order_domain.OrderItem, error) {

@@ -7,8 +7,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/bhukkad/commerce/pkg/kafka"
 	"github.com/bhukkad/commerce/pkg/database"
+	"github.com/bhukkad/commerce/pkg/kafka"
 	"github.com/rs/zerolog"
 )
 
@@ -18,22 +18,23 @@ type OutboxProcessor struct {
 	logger        zerolog.Logger
 	pollInterval  time.Duration
 	batchSize     int
+	maxRetries    int
 	running       bool
 	stopCh        chan struct{}
 	mu            sync.RWMutex
 }
 
 type OutboxEvent struct {
-	ID              int64     `db:"id"`
-	EventType       string    `db:"event_type"`
-	AggregateType   string    `db:"aggregate_type"`
-	AggregateID     int64     `db:"aggregate_id"`
-	Payload         string    `db:"payload"`
-	Status          string    `db:"status"`
-	RetryCount      int       `db:"retry_count"`
-	LastError       string    `db:"last_error"`
-	CreatedAt       time.Time `db:"created_at"`
-	PublishedAt     *time.Time `db:"published_at"`
+	ID                  int64      `db:"id"`
+	EventType           string     `db:"event_type"`
+	AggregateType       string     `db:"aggregate_type"`
+	AggregateID         int64      `db:"aggregate_id"`
+	Payload             string     `db:"payload"`
+	Status              string     `db:"status"`
+	RetryCount          int        `db:"retry_count"`
+	LastError           string     `db:"last_error"`
+	CreatedAt           time.Time  `db:"created_at"`
+	PublishedAt         *time.Time `db:"published_at"`
 	ProcessingStartedAt *time.Time `db:"processing_started_at"`
 }
 
@@ -62,6 +63,7 @@ func NewOutboxProcessor(db *database.Pool, kafkaProducer *kafka.Producer, cfg Ou
 		logger:        logger,
 		pollInterval:  cfg.PollInterval,
 		batchSize:     cfg.BatchSize,
+		maxRetries:    cfg.MaxRetries,
 		stopCh:        make(chan struct{}),
 	}
 }
@@ -126,23 +128,44 @@ func (p *OutboxProcessor) processBatch(ctx context.Context) error {
 
 	p.logger.Debug().Int("count", len(events)).Msg("Processing outbox events")
 
+	// Publish the claimed batch with bounded parallelism (events for the
+	// same aggregate may reorder within the batch; downstream consumers
+	// are idempotent by aggregate_id/event id).
+	sem := make(chan struct{}, 10)
+	var wg sync.WaitGroup
 	for _, event := range events {
-		if err := p.processEvent(ctx, event); err != nil {
-			p.logger.Error().Err(err).Int64("event_id", event.ID).Str("event_type", event.EventType).Msg("Failed to process event")
-			// Continue processing other events
-		}
+		event := event
+		wg.Add(1)
+		sem <- struct{}{}
+		go func() {
+			defer wg.Done()
+			defer func() { <-sem }()
+			if err := p.processEvent(ctx, event); err != nil {
+				p.logger.Error().Err(err).Int64("event_id", event.ID).Str("event_type", event.EventType).Msg("Failed to process event")
+			}
+		}()
 	}
+	wg.Wait()
 
 	return nil
 }
 
 func (p *OutboxProcessor) fetchPendingEvents(ctx context.Context) ([]*OutboxEvent, error) {
+	// Atomically claim a batch: SKIP LOCKED prevents duplicate processing
+	// across replicas; stale PROCESSING rows are reclaimed after 5 minutes.
 	query := `
-		SELECT id, event_type, aggregate_type, aggregate_id, payload, status, retry_count, last_error, created_at, published_at, processing_started_at
-		FROM outbox_events
-		WHERE status = 'PENDING' OR (status = 'PROCESSING' AND processing_started_at < NOW() - INTERVAL '5 minutes')
-		ORDER BY created_at
-		LIMIT $1
+		WITH claimed AS (
+			SELECT id FROM outbox_events
+			WHERE status = 'PENDING' OR (status = 'PROCESSING' AND processing_started_at < NOW() - INTERVAL '5 minutes')
+			ORDER BY created_at
+			LIMIT $1
+			FOR UPDATE SKIP LOCKED
+		)
+		UPDATE outbox_events o
+		SET status = 'PROCESSING', processing_started_at = NOW(), retry_count = o.retry_count + 1
+		FROM claimed
+		WHERE o.id = claimed.id
+		RETURNING o.id, o.event_type, o.aggregate_type, o.aggregate_id, o.payload, o.status, o.retry_count, o.last_error, o.created_at, o.published_at, o.processing_started_at
 	`
 
 	rows, err := p.db.Query(ctx, query, p.batchSize)
@@ -168,11 +191,8 @@ func (p *OutboxProcessor) fetchPendingEvents(ctx context.Context) ([]*OutboxEven
 }
 
 func (p *OutboxProcessor) processEvent(ctx context.Context, event *OutboxEvent) error {
-	// Mark as processing
-	now := time.Now()
-	if _, err := p.db.Exec(ctx, `UPDATE outbox_events SET status = 'PROCESSING', processing_started_at = $2, retry_count = retry_count + 1 WHERE id = $1`, event.ID, now); err != nil {
-		return fmt.Errorf("mark processing: %w", err)
-	}
+	// Row was already claimed (status=PROCESSING, retry_count incremented)
+	// atomically by fetchPendingEvents.
 
 	// Parse payload to get key
 	var payload map[string]interface{}
@@ -201,7 +221,13 @@ func (p *OutboxProcessor) processEvent(ctx context.Context, event *OutboxEvent) 
 }
 
 func (p *OutboxProcessor) markFailed(ctx context.Context, eventID int64, errorMsg string) {
-	if _, err := p.db.Exec(ctx, `UPDATE outbox_events SET status = 'FAILED', last_error = $2 WHERE id = $1`, eventID, errorMsg); err != nil {
+	// Retry transient failures (back to PENDING) until maxRetries, then
+	// dead-letter as FAILED. retry_count was incremented at claim time.
+	maxRetries := p.maxRetries
+	if maxRetries <= 0 {
+		maxRetries = 5
+	}
+	if _, err := p.db.Exec(ctx, `UPDATE outbox_events SET status = CASE WHEN retry_count >= $3 THEN 'FAILED' ELSE 'PENDING' END, last_error = $2 WHERE id = $1`, eventID, errorMsg, maxRetries); err != nil {
 		p.logger.Error().Err(err).Int64("event_id", eventID).Msg("Failed to mark event as failed")
 	}
 }

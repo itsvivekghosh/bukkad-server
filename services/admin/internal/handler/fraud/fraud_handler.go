@@ -12,10 +12,14 @@ import (
 
 type FraudHandler struct {
 	service *service.AdminService
-	tracer   interface{ StartSpan(context.Context, string) (interface{}, interface{ End() }) }
+	tracer  interface {
+		StartSpan(context.Context, string) (interface{}, interface{ End() })
+	}
 }
 
-func NewFraudHandler(svc *service.AdminService, tracer interface{ StartSpan(context.Context, string) (interface{}, interface{ End() }) }) *FraudHandler {
+func NewFraudHandler(svc *service.AdminService, tracer interface {
+	StartSpan(context.Context, string) (interface{}, interface{ End() })
+}) *FraudHandler {
 	return &FraudHandler{
 		service: svc,
 		tracer:  tracer,
@@ -34,6 +38,7 @@ func (h *FraudHandler) RegisterRoutes(router fiber.Router) {
 	fraud.Get("/events", h.GetFraudEvents)
 	fraud.Get("/dashboard", h.GetFraudDashboard)
 	fraud.Get("/review-queue", h.GetReviewQueue)
+	fraud.Get("/pending", h.GetReviewQueue)
 	fraud.Post("/review-queue/:eventId/action", h.ReviewFraudEvent)
 	fraud.Get("/stats", h.GetFraudStats)
 }

@@ -97,10 +97,11 @@ func (s *IdentityService) Register(ctx context.Context, req *RegisterRequest) (*
 
 	// Insert user
 	var userID uuid.UUID
+	var userIDBigInt int64
 	err = tx.QueryRow(ctx,
 		`INSERT INTO users (email, password_hash, first_name, last_name, phone, is_verified, is_active, created_at, updated_at)
-		 VALUES ($1, $2, $3, $4, $5, false, true, NOW(), NOW()) RETURNING id`,
-		req.Email, string(hash), req.FirstName, req.LastName, req.Phone).Scan(&userID)
+		 VALUES ($1, $2, $3, $4, $5, false, true, NOW(), NOW()) RETURNING id, id_uuid`,
+		req.Email, string(hash), req.FirstName, req.LastName, req.Phone).Scan(&userIDBigInt, &userID)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create user: %w", err)
 	}
@@ -127,7 +128,7 @@ func (s *IdentityService) Register(ctx context.Context, req *RegisterRequest) (*
 
 	// Handle referral code if provided
 	if req.ReferralCode != "" {
-		err = s.processReferral(ctx, tx, req.ReferralCode, userID)
+		err = s.processReferral(ctx, tx, req.ReferralCode, userIDBigInt)
 		if err != nil {
 			// Log error but don't fail registration
 			fmt.Printf("referral processing failed: %v\n", err)
@@ -172,7 +173,7 @@ func (s *IdentityService) Register(ctx context.Context, req *RegisterRequest) (*
 	}, nil
 }
 
-func (s *IdentityService) processReferral(ctx context.Context, tx pgx.Tx, referralCode string, referredUserID uuid.UUID) error {
+func (s *IdentityService) processReferral(ctx context.Context, tx pgx.Tx, referralCode string, referredUserID int64) error {
 	var affiliateCodeID uuid.UUID
 	err := tx.QueryRow(ctx,
 		`SELECT id FROM affiliate_codes WHERE code = $1 AND is_active = true`, referralCode).Scan(&affiliateCodeID)

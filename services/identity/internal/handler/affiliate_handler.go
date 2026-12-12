@@ -92,7 +92,7 @@ func (h *AffiliateHandler) TrackAffiliate(c *fiber.Ctx) error {
 	if err := c.BodyParser(&req); err != nil {
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": err.Error()})
 	}
-	if req.Code == "" || req.ReferredUserID == 0 {
+	if req.Code == "" || req.ReferredUserID == uuid.Nil {
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "code and referred_user_id are required"})
 	}
 	if err := h.affiliateService.TrackAffiliate(c.Context(), &req); err != nil {

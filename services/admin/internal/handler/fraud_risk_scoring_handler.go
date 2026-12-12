@@ -19,6 +19,8 @@ func NewFraudRiskScoringHandler(svc *service.AdminService) *FraudRiskScoringHand
 func (h *FraudRiskScoringHandler) RegisterRoutes(router fiber.Router) {
 	fraud := router.Group("/fraud/risk")
 	fraud.Get("/score", h.GetFraudScore)
+	fraudAlias := router.Group("/fraud")
+	fraudAlias.Get("/score", h.GetFraudScore)
 }
 
 func (h *FraudRiskScoringHandler) GetFraudScore(c *fiber.Ctx) error {

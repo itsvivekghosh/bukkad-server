@@ -8,9 +8,9 @@ import (
 )
 
 type ChatBotController struct {
-	service        *service.EngagementService
-	supportBot     ai.SupportBotService
-	chatbotStream  *service.ChatbotSSEHandler
+	service       *service.EngagementService
+	supportBot    ai.SupportBotService
+	chatbotStream *service.ChatbotSSEHandler
 }
 
 func NewChatBotController(s *service.EngagementService, bot ai.SupportBotService, streamHandler *service.ChatbotSSEHandler) *ChatBotController {
@@ -23,37 +23,55 @@ func NewChatBotController(s *service.EngagementService, bot ai.SupportBotService
 
 func (c *ChatBotController) RegisterRoutes(api fiber.Router) {
 	chatbot := api.Group("/chatbot")
-	
+
 	chatbot.Post("/sessions", c.CreateSession)
 	chatbot.Get("/sessions/:sessionId", c.GetSession)
 	chatbot.Post("/sessions/:sessionId/message", c.SendMessage)
 	chatbot.Get("/sessions/:sessionId/stream", c.chatbotStream.HandleSSE)
 	chatbot.Post("/sessions/:sessionId/close", c.CloseSession)
+	api.Post("/live/chatbot/sessions/:sessionId/message", c.SendMessage)
 }
 
 func (c *ChatBotController) CreateSession(ctx *fiber.Ctx) error {
 	var req struct {
-		UserID string `json:"user_id" validate:"required"`
+		UserID       string `json:"user_id" validate:"required"`
+		RestaurantID string `json:"restaurant_id,omitempty"`
+		AgentID      string `json:"agent_id,omitempty"`
 	}
 	if err := ctx.BodyParser(&req); err != nil {
 		return ctx.Status(400).JSON(fiber.Map{"error": err.Error()})
 	}
-	
-	sessionID := "chatbot-" + req.UserID + "-" + generateSessionID()
-	
+
+	session, err := c.service.CreateChatSession(ctx.Context(), req.UserID, req.RestaurantID, req.AgentID)
+	if err != nil {
+		return ctx.Status(500).JSON(fiber.Map{"error": err.Error()})
+	}
+
 	return ctx.Status(201).JSON(fiber.Map{
-		"session_id": sessionID,
-		"user_id":    req.UserID,
-		"status":     "active",
+		"session_id":    session.ID,
+		"user_id":       session.UserID,
+		"restaurant_id": session.RestaurantID,
+		"agent_id":      session.AgentID,
+		"status":        session.Status,
+		"created_at":    session.CreatedAt,
 	})
 }
 
 func (c *ChatBotController) GetSession(ctx *fiber.Ctx) error {
 	sessionID := ctx.Params("sessionId")
-	// Return session info
+	session, err := c.service.GetChatSession(ctx.Context(), sessionID)
+	if err != nil {
+		return ctx.Status(404).JSON(fiber.Map{"error": "session not found"})
+	}
+
 	return ctx.JSON(fiber.Map{
-		"session_id": sessionID,
-		"status":     "active",
+		"session_id":    session.ID,
+		"user_id":       session.UserID,
+		"restaurant_id": session.RestaurantID,
+		"agent_id":      session.AgentID,
+		"status":        session.Status,
+		"created_at":    session.CreatedAt,
+		"updated_at":    session.UpdatedAt,
 	})
 }
 
@@ -65,28 +83,41 @@ func (c *ChatBotController) SendMessage(ctx *fiber.Ctx) error {
 	if err := ctx.BodyParser(&req); err != nil {
 		return ctx.Status(400).JSON(fiber.Map{"error": err.Error()})
 	}
-	
+
 	// Extract user ID from session or context
 	userID := ctx.Query("user_id")
 	if userID == "" {
 		userID = "anonymous"
 	}
-	
+
 	// Process message through support bot
 	response, err := c.supportBot.ProcessMessage(ctx.Context(), sessionID, userID, req.Message)
 	if err != nil {
 		return ctx.Status(500).JSON(fiber.Map{"error": err.Error()})
 	}
-	
+
+	// Also save the message to chat history
+	_, err = c.service.SendChatMessage(ctx.Context(), sessionID, userID, "user", req.Message, nil)
+	if err != nil {
+		// Log but don't fail
+	}
+
+	_, err = c.service.SendChatMessage(ctx.Context(), sessionID, "bot", "assistant", response, nil)
+	if err != nil {
+		// Log but don't fail
+	}
+
 	return ctx.JSON(fiber.Map{
-		"response":    response,
-		"session_id":  sessionID,
+		"response":   response,
+		"session_id": sessionID,
 	})
 }
 
 func (c *ChatBotController) CloseSession(ctx *fiber.Ctx) error {
 	sessionID := ctx.Params("sessionId")
-	// Close session logic
+	if err := c.service.CloseChatSession(ctx.Context(), sessionID); err != nil {
+		return ctx.Status(500).JSON(fiber.Map{"error": err.Error()})
+	}
 	return ctx.JSON(fiber.Map{"message": "session closed", "session_id": sessionID})
 }
 
