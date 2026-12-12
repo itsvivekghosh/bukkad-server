@@ -1,12 +1,14 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"fmt"
 	"log/slog"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -16,13 +18,17 @@ import (
 	"github.com/bhukkad/catalog/internal/service"
 	"github.com/bhukkad/platform/auth"
 	platformaws "github.com/bhukkad/platform/aws"
+	platformdb "github.com/bhukkad/platform/database"
 	"github.com/bhukkad/platform/kafka"
 	"github.com/bhukkad/platform/observability/tracing"
+	"github.com/bhukkad/platform/outbox"
 	"github.com/gofiber/fiber/v2"
 	"github.com/gofiber/fiber/v2/middleware/cors"
 	"github.com/gofiber/fiber/v2/middleware/limiter"
 	"github.com/gofiber/fiber/v2/middleware/recover"
 	"github.com/jackc/pgx/v5/stdlib"
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/common/expfmt"
 	"github.com/redis/go-redis/v9"
 	"go.uber.org/zap"
 )
@@ -30,9 +36,31 @@ import (
 var db *database.Pool
 var sqlDB *sql.DB
 
+// cacheRedisClient returns a Redis Cluster client when
+// REDIS_CLUSTER_ADDRS is set, otherwise the standalone client.
+func cacheRedisClient(fallback redis.UniversalClient) redis.UniversalClient {
+	if addrs := os.Getenv("REDIS_CLUSTER_ADDRS"); addrs != "" {
+		return redis.NewClusterClient(&redis.ClusterOptions{
+			Addrs:    strings.Split(addrs, ","),
+			Password: os.Getenv("REDIS_PASSWORD"),
+		})
+	}
+	return fallback
+}
+
+// kafkaBrokers returns configured Kafka brokers (KAFKA_BROKERS, comma
+// separated) falling back to localhost for local dev.
+func kafkaBrokers() []string {
+	if v := os.Getenv("KAFKA_BROKERS"); v != "" {
+		return strings.Split(v, ",")
+	}
+	return []string{"localhost:9092"}
+}
+
 func main() {
 	ctx := context.Background()
 
+	catalogMaxConns, catalogMinConns := platformdb.PoolBudgetFromEnv("DB_MAX_CONNS", 25, false)
 	poolConfig := database.Config{
 		Host:            getEnv("DB_HOST", "localhost"),
 		Port:            getEnvInt("DB_PORT", 5432),
@@ -40,8 +68,8 @@ func main() {
 		Password:        getEnv("DB_PASSWORD", "bhukkad"),
 		Name:            getEnv("DB_NAME", "bhukkad"),
 		SSLMode:         getEnv("DB_SSLMODE", "disable"),
-		MaxConns:        20,
-		MinConns:        5,
+		MaxConns:        catalogMaxConns,
+		MinConns:        catalogMinConns,
 		MaxConnLifetime: 30 * time.Minute,
 		MaxConnIdleTime: 5 * time.Minute,
 	}
@@ -77,7 +105,27 @@ func main() {
 	imageRepo := repository.NewImageRepository(db)
 	reviewRepo := repository.NewReviewRepository(db)
 	promoBannerRepo := repository.NewPromoBannerRepository(db)
-	searchRepo := repository.NewSearchRepository(db)
+	// Optional read replica for search traffic (DB_REPLICA_HOST etc.).
+	searchDB := db
+	if replicaHost := os.Getenv("DB_REPLICA_HOST"); replicaHost != "" {
+		replicaMax, replicaMin := platformdb.PoolBudgetFromEnv("REPLICA_DB_MAX_CONNS", 32, false)
+		replicaCfg := poolConfig
+		replicaCfg.Host = replicaHost
+		replicaCfg.Port = getEnvInt("DB_REPLICA_PORT", poolConfig.Port)
+		replicaCfg.User = getEnv("DB_REPLICA_USER", poolConfig.User)
+		replicaCfg.Password = getEnv("DB_REPLICA_PASSWORD", poolConfig.Password)
+		replicaCfg.Name = getEnv("DB_REPLICA_NAME", poolConfig.Name)
+		replicaCfg.MaxConns = replicaMax
+		replicaCfg.MinConns = replicaMin
+		if replicaPool, err := database.NewPool(ctx, replicaCfg); err == nil {
+			searchDB = replicaPool
+			defer replicaPool.Close()
+			slog.Info("catalog search using read replica", "host", replicaHost)
+		} else {
+			slog.Warn("failed to connect catalog read replica; falling back to primary", "error", err)
+		}
+	}
+	searchRepo := repository.NewSearchRepository(searchDB)
 
 	// Extended repositories
 	menuCategoryRepo := repository.NewMenuCategoryRepository(db)
@@ -86,7 +134,7 @@ func main() {
 	reservationRepo := repository.NewReservationRepository(db)
 	menuVersionRepo := repository.NewMenuVersionRepository(db)
 	extendedRepo := repository.NewExtendedRepository(db)
-	
+
 	// New repositories
 	customizationChoiceRepo := repository.NewCustomizationChoiceRepository(db)
 	customizationOptionRepo := repository.NewCustomizationOptionRepository(db)
@@ -98,23 +146,31 @@ func main() {
 	defer logger.Sync()
 
 	// Initialize outbox for reliable event publishing
-
-
+	outboxRepo := outbox.NewSQLRepository(sqlDB)
+	outboxClient := outbox.NewClient(outboxRepo)
 
 	// Initialize Kafka producer (optional)
-	kafkaProducer := kafka.NewProducer([]string{"localhost:9092"}, "catalog-events")
+	kafkaProducer := kafka.NewProducer(kafkaBrokers(), "catalog-events")
+
+	// Relay platform outbox events to Kafka (claimed batches, no duplicates).
+	outboxRelay := outbox.NewRelay(outboxClient, func(ctx context.Context, e *outbox.Event) error {
+		return kafkaProducer.Publish(ctx, []byte(e.EventType), e.Payload)
+	}, 500*time.Millisecond, 100, 10)
+	go outboxRelay.Run(context.Background())
 
 	// Initialize service with extended repositories
 	deps := service.CatalogServiceDeps{
-		MenuCategoryRepo:       menuCategoryRepo,
-		PromotionRepo:          promotionRepo,
-		ExperimentRepo:         experimentRepo,
-		ReservationRepo:        reservationRepo,
-		MenuVersionRepo:        menuVersionRepo,
+		MenuCategoryRepo:        menuCategoryRepo,
+		PromotionRepo:           promotionRepo,
+		ExperimentRepo:          experimentRepo,
+		ReservationRepo:         reservationRepo,
+		MenuVersionRepo:         menuVersionRepo,
 		CustomizationChoiceRepo: customizationChoiceRepo,
 		CustomizationOptionRepo: customizationOptionRepo,
-		TenantRepo:             tenantRepo,
-		StockReservationRepo:   stockReservationRepo,
+		TenantRepo:              tenantRepo,
+		StockReservationRepo:    stockReservationRepo,
+		OutboxClient:            outboxClient,
+		RedisClient:             cacheRedisClient(redisClient),
 	}
 	catalogService := service.NewCatalogServiceExtended(
 		restaurantRepo,
@@ -131,7 +187,7 @@ func main() {
 		kafkaProducer,
 		logger,
 	)
-	
+
 	// Set extended repository for backward compatibility
 	catalogService.SetExtendedRepository(extendedRepo)
 
@@ -171,7 +227,7 @@ func main() {
 	catalogHandler := handler.NewCatalogHandler(catalogService, authSvc, nil, tracer)
 
 	app := fiber.New(fiber.Config{
-		Prefork:     true,
+		Prefork:     false, // disabled: prefork multiplies pgx pools xN and re-executes main (extra listeners collide)
 		BodyLimit:   4 * 1024 * 1024,
 		ReadTimeout: 30 * time.Second,
 	})
@@ -183,8 +239,18 @@ func main() {
 	app.Use(cors.New())
 
 	app.Get("/metrics", func(c *fiber.Ctx) error {
-		c.Set("Content-Type", "text/plain; version=0.0.4")
-		return c.SendString("# Metrics endpoint\n")
+		mfs, err := prometheus.DefaultGatherer.Gather()
+		if err != nil {
+			return c.Status(500).SendString(err.Error())
+		}
+		var buf bytes.Buffer
+		for _, mf := range mfs {
+			if _, err := expfmt.MetricFamilyToText(&buf, mf); err != nil {
+				return c.Status(500).SendString(err.Error())
+			}
+		}
+		c.Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8; escaping=underscores")
+		return c.Send(buf.Bytes())
 	})
 
 	app.Get("/health/live", func(c *fiber.Ctx) error { return c.JSON(fiber.Map{"status": "ok"}) })
@@ -198,6 +264,8 @@ func main() {
 	// Register all catalog routes via handler
 	api := app.Group("/api/v1")
 	catalogHandler.RegisterRoutes(api)
+	// Java-path alias without /api/v1 prefix (internal service-to-service).
+	app.Get("/internal/menu/snapshot", catalogHandler.GetInternalMenuSnapshot)
 
 	go func() {
 		slog.Info("starting catalog", "port", "8101")

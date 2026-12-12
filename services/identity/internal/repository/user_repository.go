@@ -51,8 +51,8 @@ func (r *UserRepository) GetUserByID(ctx context.Context, id string) (*model.Use
 
 	var u model.User
 	queryErr := r.db.QueryRow(context.Background(),
-		`SELECT id, email, first_name, last_name, phone, password_hash, is_verified, is_active, mfa_enabled, roles, permissions, created_at, updated_at
-		 FROM users WHERE id = $1`, userID).Scan(&u.ID, &u.Email, &u.FirstName, &u.LastName, &u.Phone, &u.PasswordHash, &u.IsVerified, &u.IsActive, &u.MFAEnabled, &u.Roles, &u.Permissions, &u.CreatedAt, &u.UpdatedAt)
+		`SELECT id_uuid as id, email, first_name, last_name, phone, password_hash, is_verified, is_active, mfa_enabled, roles, permissions, created_at, updated_at
+		 FROM users WHERE id_uuid = $1`, userID).Scan(&u.ID, &u.Email, &u.FirstName, &u.LastName, &u.Phone, &u.PasswordHash, &u.IsVerified, &u.IsActive, &u.MFAEnabled, &u.Roles, &u.Permissions, &u.CreatedAt, &u.UpdatedAt)
 	if queryErr != nil {
 		return nil, queryErr
 	}
@@ -60,7 +60,7 @@ func (r *UserRepository) GetUserByID(ctx context.Context, id string) (*model.Use
 }
 
 func (r *UserRepository) UpdateProfile(ctx context.Context, userID uuid.UUID, firstName, lastName, phone string) error {
-	_, err := r.db.Exec(ctx, `UPDATE users SET first_name = COALESCE(NULLIF($2,''), first_name), last_name = COALESCE(NULLIF($3,''), last_name), phone = COALESCE(NULLIF($4,''), phone), updated_at = NOW() WHERE id = $1`, userID, firstName, lastName, phone)
+	_, err := r.db.Exec(ctx, `UPDATE users SET first_name = COALESCE(NULLIF($2,''), first_name), last_name = COALESCE(NULLIF($3,''), last_name), phone = COALESCE(NULLIF($4,''), phone), updated_at = NOW() WHERE id_uuid = $1`, userID, firstName, lastName, phone)
 	return err
 }
 
@@ -69,7 +69,7 @@ func (r *UserRepository) VerifyUser(ctx context.Context, id string) error {
 	if parseErr != nil {
 		return parseErr
 	}
-	_, execErr := r.db.Exec(ctx, `UPDATE users SET is_verified = true, updated_at = NOW() WHERE id = $1`, userID)
+	_, execErr := r.db.Exec(ctx, `UPDATE users SET is_verified = true, updated_at = NOW() WHERE id_uuid = $1`, userID)
 	return execErr
 }
 
@@ -78,7 +78,7 @@ func (r *UserRepository) ActivateUser(ctx context.Context, id string) error {
 	if parseErr != nil {
 		return parseErr
 	}
-	_, execErr := r.db.Exec(ctx, `UPDATE users SET is_active = true, updated_at = NOW() WHERE id = $1`, userID)
+	_, execErr := r.db.Exec(ctx, `UPDATE users SET is_active = true, updated_at = NOW() WHERE id_uuid = $1`, userID)
 	return execErr
 }
 
@@ -87,7 +87,7 @@ func (r *UserRepository) DeactivateUser(ctx context.Context, id string) error {
 	if parseErr != nil {
 		return parseErr
 	}
-	_, execErr := r.db.Exec(ctx, `UPDATE users SET is_active = false, updated_at = NOW() WHERE id = $1`, userID)
+	_, execErr := r.db.Exec(ctx, `UPDATE users SET is_active = false, updated_at = NOW() WHERE id_uuid = $1`, userID)
 	return execErr
 }
 
@@ -96,16 +96,16 @@ func (r *UserRepository) EraseUser(ctx context.Context, id string) error {
 	if parseErr != nil {
 		return parseErr
 	}
-	_, execErr := r.db.Exec(ctx, `DELETE FROM users WHERE id = $1`, userID)
+	_, execErr := r.db.Exec(ctx, `DELETE FROM users WHERE id_uuid = $1`, userID)
 	return execErr
 }
 
 func (r *UserRepository) GetUserByEmail(ctx context.Context, email string) (*model.User, error) {
 	var u model.User
 	queryErr := r.db.QueryRow(context.Background(),
-		`SELECT id, email, first_name, last_name, phone, password_hash, is_verified, is_active, mfa_enabled, roles, permissions, created_at, updated_at
+		`SELECT id, id_uuid as id, email, first_name, last_name, phone, password_hash, is_verified, is_active, mfa_enabled, roles, permissions, created_at, updated_at
 		 FROM users WHERE email = $1`, email).
-		Scan(&u.ID, &u.Email, &u.FirstName, &u.LastName, &u.Phone, &u.PasswordHash, &u.IsVerified, &u.IsActive, &u.MFAEnabled, &u.Roles, &u.Permissions, &u.CreatedAt, &u.UpdatedAt)
+		Scan(&u.BigIntID, &u.ID, &u.Email, &u.FirstName, &u.LastName, &u.Phone, &u.PasswordHash, &u.IsVerified, &u.IsActive, &u.MFAEnabled, &u.Roles, &u.Permissions, &u.CreatedAt, &u.UpdatedAt)
 	if queryErr != nil {
 		return nil, queryErr
 	}
@@ -115,16 +115,16 @@ func (r *UserRepository) GetUserByEmail(ctx context.Context, email string) (*mod
 // Address methods
 func (r *UserRepository) CreateAddress(ctx context.Context, addr *model.Address) error {
 	_, err := r.db.Exec(ctx,
-		`INSERT INTO user_addresses (id, user_id, address_line1, address_line2, city, state, postal_code, country, is_default, type, created_at, updated_at)
-		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, NOW(), NOW())`,
-		addr.ID, addr.UserID, addr.AddressLine1, addr.AddressLine2, addr.City, addr.State, addr.PostalCode, addr.Country, addr.IsDefault, addr.Type)
+		`INSERT INTO user_addresses (id, user_id, user_id_uuid, address_line1, address_line2, city, state, postal_code, country, is_default, type, created_at, updated_at)
+		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, NOW(), NOW())`,
+		addr.ID, addr.UserID, addr.UserID, addr.AddressLine1, addr.AddressLine2, addr.City, addr.State, addr.PostalCode, addr.Country, addr.IsDefault, addr.Type)
 	return err
 }
 
 func (r *UserRepository) GetAddresses(ctx context.Context, userID uuid.UUID) ([]*model.Address, error) {
 	rows, err := r.db.Query(ctx,
-		`SELECT id, user_id, address_line1, address_line2, city, state, postal_code, country, is_default, type, created_at, updated_at
-		 FROM user_addresses WHERE user_id = $1 ORDER BY is_default DESC, created_at DESC`, userID)
+		`SELECT id, user_id_uuid as user_id, address_line1, address_line2, city, state, postal_code, country, is_default, type, created_at, updated_at
+		 FROM user_addresses WHERE user_id_uuid = $1 ORDER BY is_default DESC, created_at DESC`, userID)
 	if err != nil {
 		return nil, err
 	}
@@ -144,8 +144,8 @@ func (r *UserRepository) GetAddresses(ctx context.Context, userID uuid.UUID) ([]
 func (r *UserRepository) GetAddressByID(ctx context.Context, userID, addressID uuid.UUID) (*model.Address, error) {
 	var a model.Address
 	err := r.db.QueryRow(ctx,
-		`SELECT id, user_id, address_line1, address_line2, city, state, postal_code, country, is_default, type, created_at, updated_at
-		 FROM user_addresses WHERE id = $1 AND user_id = $2`, addressID, userID).
+		`SELECT id, user_id_uuid as user_id, address_line1, address_line2, city, state, postal_code, country, is_default, type, created_at, updated_at
+		 FROM user_addresses WHERE id = $1 AND user_id_uuid = $2`, addressID, userID).
 		Scan(&a.ID, &a.UserID, &a.AddressLine1, &a.AddressLine2, &a.City, &a.State, &a.PostalCode, &a.Country, &a.IsDefault, &a.Type, &a.CreatedAt, &a.UpdatedAt)
 	if err != nil {
 		return nil, err
@@ -156,13 +156,13 @@ func (r *UserRepository) GetAddressByID(ctx context.Context, userID, addressID u
 func (r *UserRepository) UpdateAddress(ctx context.Context, addr *model.Address) error {
 	_, err := r.db.Exec(ctx,
 		`UPDATE user_addresses SET address_line1 = $3, address_line2 = $4, city = $5, state = $6, postal_code = $7, country = $8, is_default = $9, type = $10, updated_at = NOW()
-		 WHERE id = $1 AND user_id = $2`,
+		 WHERE id = $1 AND user_id_uuid = $2`,
 		addr.ID, addr.UserID, addr.AddressLine1, addr.AddressLine2, addr.City, addr.State, addr.PostalCode, addr.Country, addr.IsDefault, addr.Type)
 	return err
 }
 
 func (r *UserRepository) DeleteAddress(ctx context.Context, userID, addressID uuid.UUID) error {
-	_, err := r.db.Exec(ctx, `DELETE FROM user_addresses WHERE id = $1 AND user_id = $2`, addressID, userID)
+	_, err := r.db.Exec(ctx, `DELETE FROM user_addresses WHERE id = $1 AND user_id_uuid = $2`, addressID, userID)
 	return err
 }
 
@@ -180,7 +180,7 @@ func (r *UserRepository) SetDefaultAddress(ctx context.Context, userID, addressI
 	}
 
 	// Set new default
-	_, err = tx.Exec(ctx, `UPDATE user_addresses SET is_default = true WHERE id = $1 AND user_id = $2`, addressID, userID)
+	_, err = tx.Exec(ctx, `UPDATE user_addresses SET is_default = true WHERE id = $1 AND user_id_uuid = $2`, addressID, userID)
 	if err != nil {
 		return err
 	}
@@ -316,10 +316,10 @@ func (r *UserRepository) GetUserDataForExport(ctx context.Context, userID uuid.U
 	prefs, _ := r.GetNotificationPreferences(ctx, userID)
 
 	return map[string]interface{}{
-		"user":              user,
-		"addresses":         addresses,
-		"favorites":         favorites,
-		"device_tokens":     deviceTokens,
+		"user":               user,
+		"addresses":          addresses,
+		"favorites":          favorites,
+		"device_tokens":      deviceTokens,
 		"notification_prefs": prefs,
 	}, nil
 }
@@ -346,7 +346,28 @@ func (r *UserRepository) EraseUserData(ctx context.Context, userID uuid.UUID) er
 		"affiliate_codes",
 	}
 
-	for _, table := range tables {
+	// Only delete from tables that actually have a user_id column.
+	// (affiliate_codes/referrals etc. use different FK names; assuming
+	// user_id everywhere aborted the whole erasure with 42703.)
+	rows, qerr := tx.Query(ctx, `SELECT table_name FROM information_schema.columns WHERE table_schema='public' AND column_name='user_id' AND table_name = ANY($1)`, tables)
+	if qerr != nil {
+		return qerr
+	}
+	var tablesWithUserID []string
+	for rows.Next() {
+		var tn string
+		if scanErr := rows.Scan(&tn); scanErr != nil {
+			rows.Close()
+			return scanErr
+		}
+		tablesWithUserID = append(tablesWithUserID, tn)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+
+	for _, table := range tablesWithUserID {
 		_, err := tx.Exec(ctx, `DELETE FROM `+table+` WHERE user_id = $1`, userID)
 		if err != nil {
 			return err
@@ -354,7 +375,7 @@ func (r *UserRepository) EraseUserData(ctx context.Context, userID uuid.UUID) er
 	}
 
 	// Finally delete the user
-	_, err = tx.Exec(ctx, `DELETE FROM users WHERE id = $1`, userID)
+	_, err = tx.Exec(ctx, `DELETE FROM users WHERE id_uuid = $1`, userID)
 	if err != nil {
 		return err
 	}

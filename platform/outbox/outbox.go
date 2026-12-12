@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -19,6 +20,7 @@ type Event struct {
 	Payload       json.RawMessage `json:"payload"`
 	CreatedAt     time.Time       `json:"created_at"`
 	ProcessedAt   *time.Time      `json:"processed_at,omitempty"`
+	ClaimedAt     *time.Time      `json:"claimed_at,omitempty"`
 	RetryCount    int             `json:"retry_count"`
 	LastError     string          `json:"last_error,omitempty"`
 }
@@ -58,32 +60,45 @@ func (r *SQLRepository) Save(ctx context.Context, event *Event) error {
 	return err
 }
 
-// GetPending returns unprocessed events
+// GetPending claims a batch of unprocessed events using SELECT ... FOR
+// UPDATE SKIP LOCKED inside a short transaction, stamping claimed_at so
+// concurrent relays never process the same event twice. Stale claims
+// (older than 30s, e.g. after a crash) become eligible again.
 func (r *SQLRepository) GetPending(ctx context.Context, limit int) ([]*Event, error) {
-	query := `
-		SELECT id, aggregate_id, aggregate_type, event_type, payload, created_at, processed_at, retry_count, last_error
-		FROM platform_outbox_events
-		WHERE processed_at IS NULL AND retry_count < 10
-		ORDER BY created_at ASC
-		LIMIT $1
-	`
-
-	rows, err := r.db.QueryContext(ctx, query, limit)
+	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer tx.Rollback()
+
+	query := `
+		SELECT id, aggregate_id, aggregate_type, event_type, payload, created_at, processed_at, claimed_at, retry_count, last_error
+		FROM platform_outbox_events
+		WHERE processed_at IS NULL AND retry_count < 10
+		  AND (claimed_at IS NULL OR claimed_at < NOW() - INTERVAL '30 seconds')
+		ORDER BY created_at ASC
+		FOR UPDATE SKIP LOCKED
+		LIMIT $1
+	`
+
+	rows, err := tx.QueryContext(ctx, query, limit)
+	if err != nil {
+		return nil, err
+	}
 
 	var events []*Event
+	var ids []string
+	placeholders := make([]string, 0, limit)
 	for rows.Next() {
 		var event Event
 		var payload []byte
-		var processedAt sql.NullTime
+		var processedAt, claimedAt sql.NullTime
 
 		err := rows.Scan(
 			&event.ID, &event.AggregateID, &event.AggregateType, &event.EventType,
-			&payload, &event.CreatedAt, &processedAt, &event.RetryCount, &event.LastError)
+			&payload, &event.CreatedAt, &processedAt, &claimedAt, &event.RetryCount, &event.LastError)
 		if err != nil {
+			rows.Close()
 			return nil, err
 		}
 
@@ -91,23 +106,73 @@ func (r *SQLRepository) GetPending(ctx context.Context, limit int) ([]*Event, er
 		if processedAt.Valid {
 			event.ProcessedAt = &processedAt.Time
 		}
-
+		if claimedAt.Valid {
+			event.ClaimedAt = &claimedAt.Time
+		}
 		events = append(events, &event)
+		ids = append(ids, event.ID.String())
+		placeholders = append(placeholders, fmt.Sprintf("$%d", len(ids)))
 	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return nil, err
+	}
+	rows.Close()
 
-	return events, rows.Err()
+	if len(ids) > 0 {
+		updateQuery := `UPDATE platform_outbox_events SET claimed_at = NOW() WHERE id IN (` + joinComma(placeholders) + `)`
+		args := make([]interface{}, len(ids))
+		for i, id := range ids {
+			args[i] = id
+		}
+		if _, err := tx.ExecContext(ctx, updateQuery, args...); err != nil {
+			return nil, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return events, nil
+}
+
+func joinComma(parts []string) string {
+	out := ""
+	for i, s := range parts {
+		if i > 0 {
+			out += ","
+		}
+		out += s
+	}
+	return out
 }
 
 // MarkProcessed marks an event as processed
 func (r *SQLRepository) MarkProcessed(ctx context.Context, id uuid.UUID) error {
-	query := `UPDATE platform_outbox_events SET processed_at = NOW() WHERE id = $1`
+	if r == nil || r.db == nil {
+		return nil
+	}
+	query := `UPDATE platform_outbox_events SET processed_at = NOW(), claimed_at = NULL WHERE id = $1`
 	_, err := r.db.ExecContext(ctx, query, id)
 	return err
 }
 
 // MarkFailed marks an event as failed and increments retry count
 func (r *SQLRepository) MarkFailed(ctx context.Context, id uuid.UUID, errMsg string) error {
-	query := `UPDATE platform_outbox_events SET retry_count = retry_count + 1, last_error = $2 WHERE id = $1`
+	if r == nil || r.db == nil {
+		return nil
+	}
+	query := `UPDATE platform_outbox_events SET retry_count = retry_count + 1, last_error = $2, claimed_at = NULL WHERE id = $1`
+	_, err := r.db.ExecContext(ctx, query, id, errMsg)
+	return err
+}
+
+// MarkDead dead-letters an event that exhausted retries: terminally
+// processed with DEAD status so operators can inspect/replay it manually.
+func (r *SQLRepository) MarkDead(ctx context.Context, id uuid.UUID, errMsg string) error {
+	if r == nil || r.db == nil {
+		return nil
+	}
+	query := `UPDATE platform_outbox_events SET processed_at = NOW(), claimed_at = NULL, last_error = $2, status = 'DEAD' WHERE id = $1`
 	_, err := r.db.ExecContext(ctx, query, id, errMsg)
 	return err
 }
@@ -153,12 +218,12 @@ func (f PublisherFunc) Publish(ctx context.Context, e *Event) error {
 
 // Relay processes outbox events and publishes them
 type Relay struct {
-	client    *Client
-	publisher PublisherFunc
-	interval  time.Duration
-	batchSize int
+	client     *Client
+	publisher  PublisherFunc
+	interval   time.Duration
+	batchSize  int
 	maxRetries int
-	stopCh    chan struct{}
+	stopCh     chan struct{}
 }
 
 // NewRelay creates a new outbox relay
@@ -204,17 +269,40 @@ func (r *Relay) Stop() {
 	close(r.stopCh)
 }
 
+// relayWorkers bounds concurrent publishes per batch.
+const relayWorkers = 10
+
 func (r *Relay) processBatch(ctx context.Context) {
 	events, err := r.client.repo.GetPending(ctx, r.batchSize)
 	if err != nil {
 		return
 	}
 
+	sem := make(chan struct{}, relayWorkers)
+	var wg sync.WaitGroup
 	for _, event := range events {
-		if err := r.publisher(ctx, event); err != nil {
-			r.client.repo.MarkFailed(ctx, event.ID, err.Error())
-			return // Stop on first error, retry next batch
-		}
-		r.client.repo.MarkProcessed(ctx, event.ID)
+		event := event
+		wg.Add(1)
+		sem <- struct{}{}
+		go func() {
+			defer wg.Done()
+			defer func() { <-sem }()
+			r.processEvent(ctx, event)
+		}()
 	}
+	wg.Wait()
+}
+
+func (r *Relay) processEvent(ctx context.Context, event *Event) {
+	// Poison events that exhausted retries are dead-lettered (terminal
+	// processed_at + DEAD status) instead of blocking the batch forever.
+	if r.maxRetries > 0 && event.RetryCount >= r.maxRetries {
+		_ = r.client.repo.MarkDead(ctx, event.ID, "max retries exceeded")
+		return
+	}
+	if err := r.publisher(ctx, event); err != nil {
+		_ = r.client.repo.MarkFailed(ctx, event.ID, err.Error())
+		return // Other events in the batch still proceed.
+	}
+	_ = r.client.repo.MarkProcessed(ctx, event.ID)
 }

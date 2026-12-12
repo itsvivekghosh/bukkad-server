@@ -29,14 +29,6 @@ ALTER TABLE public.campaign_usages ALTER COLUMN id ADD GENERATED ALWAYS AS IDENT
 );
 
 -- ---- from restaurant ----
-ALTER TABLE public.coupon_usages ALTER COLUMN id ADD GENERATED ALWAYS AS IDENTITY (
-    SEQUENCE NAME public.coupon_usages_id_seq
-    START WITH 1
-    INCREMENT BY 1
-    NO MINVALUE
-    NO MAXVALUE
-    CACHE 1
-);
 
 -- ---- from restaurant ----
 -- (coupons table owned by commerce service; intentionally not created here)
@@ -591,7 +583,6 @@ CREATE INDEX IF NOT EXISTS idx_category_active ON public.menu_categories USING b
 CREATE INDEX IF NOT EXISTS idx_category_restaurant ON public.menu_categories USING btree (restaurant_id);
 CREATE INDEX IF NOT EXISTS idx_category_restaurant_active ON public.menu_categories USING btree (restaurant_id, active);
 CREATE INDEX IF NOT EXISTS idx_category_restaurant_order ON public.menu_categories USING btree (restaurant_id, display_order);
-CREATE INDEX IF NOT EXISTS idx_coupon_usages_customer ON public.coupon_usages USING btree (customer_id);
 CREATE INDEX IF NOT EXISTS idx_cuisine_name ON public.cuisines USING btree (name);
 CREATE INDEX IF NOT EXISTS idx_dlq_aggregate ON public.dead_letter_events USING btree (aggregate_type, aggregate_id);
 CREATE INDEX IF NOT EXISTS idx_dlq_status_created ON public.dead_letter_events USING btree (status, created_at);

@@ -17,6 +17,7 @@ const (
 	OrderStatusDelivered OrderStatus = "DELIVERED"
 	OrderStatusCancelled OrderStatus = "CANCELLED"
 	OrderStatusRefunded  OrderStatus = "REFUNDED"
+	OrderStatusScheduled OrderStatus = "SCHEDULED"
 )
 
 type FulfillmentType string
@@ -62,6 +63,7 @@ type Order struct {
 	CancelledBy           string          `json:"cancelled_by" db:"cancelled_by"`
 	CouponID              *int64          `json:"coupon_id,omitempty" db:"coupon_id"`
 	Version               int64           `json:"version" db:"version"`
+	IdempotencyKey        *string         `json:"idempotency_key,omitempty" db:"idempotency_key"`
 }
 
 func (o *Order) CanCancel() bool {
@@ -72,6 +74,7 @@ type OrderItem struct {
 	ID                  int64     `json:"id" db:"id"`
 	OrderID             int64     `json:"order_id" db:"order_id"`
 	MenuItemID          int64     `json:"menu_item_id" db:"menu_item_id"`
+	MenuItemUUID        *string   `json:"menu_item_uuid,omitempty" db:"menu_item_uuid"`
 	ItemName            string    `json:"item_name" db:"item_name"`
 	UnitPrice           float64   `json:"unit_price" db:"unit_price"`
 	Quantity            int       `json:"quantity" db:"quantity"`
@@ -340,7 +343,8 @@ type OrderCreateRequest struct {
 }
 
 type OrderItemRequest struct {
-	MenuItemID          int64                  `json:"menu_item_id" validate:"required"`
+	MenuItemID          int64                  `json:"menu_item_id"`
+	MenuItemUUID        string                 `json:"menu_item_uuid"`
 	ItemName            string                 `json:"item_name" validate:"required"`
 	UnitPrice           float64                `json:"unit_price" validate:"required"`
 	Quantity            int                    `json:"quantity" validate:"required,min=1"`

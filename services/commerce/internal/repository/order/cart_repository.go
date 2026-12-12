@@ -2,9 +2,12 @@ package order
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"fmt"
 
 	"github.com/bhukkad/commerce/internal/domain/order"
+	"github.com/jackc/pgx/v5"
 )
 
 // CartRepositoryInterface defines cart repository operations.
@@ -47,6 +50,9 @@ func (r *Repository) GetCart(ctx context.Context, customerID int64) (*order.Cart
 		&c.ID, &c.CustomerID, &c.Status, &c.CreatedAt, &c.UpdatedAt,
 	)
 	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) || errors.Is(err, pgx.ErrNoRows) {
+			return nil, nil
+		}
 		return nil, err
 	}
 	return &c, nil

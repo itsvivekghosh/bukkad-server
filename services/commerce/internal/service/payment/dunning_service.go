@@ -36,7 +36,17 @@ func (s *DunningService) GetRuns(ctx context.Context, paymentID int64) ([]*payme
 }
 
 func (s *DunningService) ProcessDueRuns(ctx context.Context) error {
-	return nil
+	runs, err := s.repo.ListDueDunningRuns(ctx, 100)
+	if err != nil {
+		return err
+	}
+	var firstErr error
+	for _, run := range runs {
+		if err := s.RetryPayment(ctx, run.ID); err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
+	return firstErr
 }
 
 func (s *DunningService) RetryPayment(ctx context.Context, runID int64) error {

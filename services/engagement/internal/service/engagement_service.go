@@ -1,6 +1,7 @@
 package service
 
 import (
+	"github.com/jackc/pgx/v5"
 	"context"
 	"encoding/json"
 	"errors"
@@ -17,34 +18,34 @@ import (
 )
 
 var (
-	ErrNotFound       = errors.New("not found")
-	ErrInvalidInput   = errors.New("invalid input")
-	ErrAlreadyExists  = errors.New("already exists")
-	ErrUnauthorized   = errors.New("unauthorized")
+	ErrNotFound           = errors.New("not found")
+	ErrInvalidInput       = errors.New("invalid input")
+	ErrAlreadyExists      = errors.New("already exists")
+	ErrUnauthorized       = errors.New("unauthorized")
 	ErrInsufficientPoints = errors.New("insufficient loyalty points")
 )
 
 type EngagementService struct {
-	postRepo             *repository.PostRepository
-	loyaltyRepo          *repository.LoyaltyRepository
-	fraudRepo            *repository.FraudRepository
-	notificationRepo     *repository.NotificationRepository
-	chatRepo             *repository.ChatRepository
-	surveyRepo           *repository.SurveyRepository
-	orderFromPostRepo    *repository.OrderFromPostRepository
-	loyaltyReconRepo     *repository.LoyaltyReconciliationRepository
-	referralTrackingRepo *repository.ReferralTrackingRepository
-	trendingDishRepo     *repository.TrendingDishRepository
-	attachmentRepo       *repository.AttachmentRepository
-	attachmentService    *AttachmentService
-	supportTicketRepo    *repository.SupportTicketRepository
-	supportRoomRepo      *repository.SupportRoomRepository
-	campaignRepo         *repository.CampaignRepository
-	orderLiveBridge      *live.OrderLiveSseBridge
-	kitchenLiveBridge    *live.KitchenLiveSseBridge
-	riderLiveBridge      *live.RiderLiveSseBridge
-	db                   *pgxpool.Pool
-	outboxClient         *outbox.Client
+	postRepo               *repository.PostRepository
+	loyaltyRepo            *repository.LoyaltyRepository
+	fraudRepo              *repository.FraudRepository
+	notificationRepo       *repository.NotificationRepository
+	chatRepo               *repository.ChatRepository
+	surveyRepo             *repository.SurveyRepository
+	orderFromPostRepo      *repository.OrderFromPostRepository
+	loyaltyReconRepo       *repository.LoyaltyReconciliationRepository
+	referralTrackingRepo   *repository.ReferralTrackingRepository
+	trendingDishRepo       *repository.TrendingDishRepository
+	attachmentRepo         *repository.AttachmentRepository
+	attachmentService      *AttachmentService
+	supportTicketRepo      *repository.SupportTicketRepository
+	supportRoomRepo        *repository.SupportRoomRepository
+	campaignRepo           *repository.CampaignRepository
+	orderLiveBridge        *live.OrderLiveSseBridge
+	kitchenLiveBridge      *live.KitchenLiveSseBridge
+	riderLiveBridge        *live.RiderLiveSseBridge
+	db                     *pgxpool.Pool
+	outboxClient           *outbox.Client
 	notificationDispatcher *notificationpkg.NotificationDispatcher
 }
 
@@ -111,9 +112,14 @@ func (s *EngagementService) RedeemLoyaltyPoints(ctx context.Context, userID stri
 }
 
 func (s *EngagementService) CalculateLoyaltyPoints(ctx context.Context, userID string) (int, error) {
-	// Business logic: calculate points based on order history, referrals, etc.
-	// For now, return current points
-	return s.loyaltyRepo.GetPoints(ctx, userID)
+	points, err := s.loyaltyRepo.GetPoints(ctx, userID)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return 0, nil
+		}
+		return 0, err
+	}
+	return points, nil
 }
 
 func (s *EngagementService) GetReferralCode(ctx context.Context, userID string) (*repository.ReferralCode, error) {
@@ -127,12 +133,12 @@ func (s *EngagementService) GetReferralCodeByCode(ctx context.Context, code stri
 func (s *EngagementService) CreateReferralCode(ctx context.Context, userID string) (*repository.ReferralCode, error) {
 	code := generateReferralCode()
 	rc := &repository.ReferralCode{
-		UserID:           userID,
-		Code:             code,
-		ReferralsCount:   0,
-		BonusEarned:      0,
-		CreatedAt:        time.Now(),
-		UpdatedAt:        time.Now(),
+		UserID:         userID,
+		Code:           code,
+		ReferralsCount: 0,
+		BonusEarned:    0,
+		CreatedAt:      time.Now(),
+		UpdatedAt:      time.Now(),
 	}
 	err := s.loyaltyRepo.CreateReferralCode(ctx, rc)
 	return rc, err
@@ -144,9 +150,9 @@ func (s *EngagementService) GetReferralStats(ctx context.Context, userID string)
 		return nil, err
 	}
 	return map[string]interface{}{
-		"code":              rc.Code,
-		"referrals_count":   rc.ReferralsCount,
-		"bonus_earned":      rc.BonusEarned,
+		"code":            rc.Code,
+		"referrals_count": rc.ReferralsCount,
+		"bonus_earned":    rc.BonusEarned,
 	}, nil
 }
 
@@ -252,18 +258,18 @@ func (s *EngagementService) GetFraudConfig(ctx context.Context) (map[string]inte
 func (s *EngagementService) GetFraudHealth(ctx context.Context) (map[string]interface{}, error) {
 	cases, _ := s.fraudRepo.ListAll(ctx, 1)
 	return map[string]interface{}{
-		"status":       "healthy",
-		"cases_today":  len(cases),
+		"status":      "healthy",
+		"cases_today": len(cases),
 	}, nil
 }
 
 func (s *EngagementService) GetFraudStats(ctx context.Context) (map[string]interface{}, error) {
 	cases, _ := s.fraudRepo.ListAll(ctx, 1000)
 	stats := map[string]int{
-		"total":     len(cases),
-		"pending":   0,
-		"reviewed":  0,
-		"rejected":  0,
+		"total":    len(cases),
+		"pending":  0,
+		"reviewed": 0,
+		"rejected": 0,
 	}
 	for _, c := range cases {
 		stats[c.Status]++
@@ -368,13 +374,15 @@ func (s *EngagementService) AddMessageAttachments(ctx context.Context, messageID
 // ==================== SOCIAL SERVICE ====================
 
 func (s *EngagementService) CreatePost(ctx context.Context, userID, content, restaurantID string, mediaURLs []string) (*repository.SocialPost, error) {
-	mediaJSON, _ := json.Marshal(mediaURLs)
+	if mediaURLs == nil {
+		mediaURLs = []string{}
+	}
 	post := &repository.SocialPost{
 		ID:            uuid.New().String(),
 		UserID:        userID,
 		Content:       content,
 		RestaurantID:  restaurantID,
-		MediaURLs:     mediaJSON,
+		MediaURLs:     mediaURLs,
 		LikesCount:    0,
 		CommentsCount: 0,
 		CreatedAt:     time.Now(),
@@ -384,7 +392,7 @@ func (s *EngagementService) CreatePost(ctx context.Context, userID, content, res
 	if err != nil {
 		return nil, err
 	}
-	
+
 	// Publish PostCreated event to outbox
 	if s.outboxClient != nil {
 		payload := map[string]interface{}{
@@ -399,7 +407,7 @@ func (s *EngagementService) CreatePost(ctx context.Context, userID, content, res
 			fmt.Printf("failed to enqueue PostCreated event: %v\n", err)
 		}
 	}
-	
+
 	return post, nil
 }
 
@@ -410,7 +418,7 @@ func (s *EngagementService) GetPost(ctx context.Context, postID string) (*reposi
 func (s *EngagementService) DeletePost(ctx context.Context, postID, userID string) error {
 	post, err := s.postRepo.GetByID(ctx, postID)
 	if err != nil {
-		return err
+		return fmt.Errorf("%w: post not found", ErrNotFound)
 	}
 	if post.UserID != userID {
 		return ErrUnauthorized
@@ -419,6 +427,9 @@ func (s *EngagementService) DeletePost(ctx context.Context, postID, userID strin
 }
 
 func (s *EngagementService) AddComment(ctx context.Context, postID, userID, content string) (*repository.SocialComment, error) {
+	if _, err := s.postRepo.GetByID(ctx, postID); err != nil {
+		return nil, fmt.Errorf("%w: post not found", ErrNotFound)
+	}
 	comment := &repository.SocialComment{
 		ID:        uuid.New().String(),
 		PostID:    postID,
@@ -435,10 +446,16 @@ func (s *EngagementService) GetComments(ctx context.Context, postID string) ([]*
 }
 
 func (s *EngagementService) LikePost(ctx context.Context, postID, userID string) error {
+	if _, err := s.postRepo.GetByID(ctx, postID); err != nil {
+		return fmt.Errorf("%w: post not found", ErrNotFound)
+	}
 	return s.postRepo.Like(ctx, postID, userID)
 }
 
 func (s *EngagementService) UnlikePost(ctx context.Context, postID, userID string) error {
+	if _, err := s.postRepo.GetByID(ctx, postID); err != nil {
+		return fmt.Errorf("%w: post not found", ErrNotFound)
+	}
 	return s.postRepo.Unlike(ctx, postID, userID)
 }
 
@@ -449,8 +466,8 @@ func (s *EngagementService) GetTrending(ctx context.Context) ([]*repository.Soci
 func (s *EngagementService) OrderFromPost(ctx context.Context, postID, userID string) (string, error) {
 	// Delegate to the full conversion logic with idempotency
 	result, err := s.ConvertPostToOrder(ctx, ConversionInput{
-		PostID:       postID,
-		UserID:       userID,
+		PostID:         postID,
+		UserID:         userID,
 		IdempotencyKey: fmt.Sprintf("order-%s-%s", postID, userID),
 	})
 	if err != nil {
@@ -713,6 +730,7 @@ func (s *EngagementService) ValidateReferral(ctx context.Context, code string) (
 func (s *EngagementService) ValidateReferralCode(ctx context.Context, code string) (bool, error) {
 	return s.ValidateReferral(ctx, code)
 }
+
 // ==================== MISSING SOCIAL SERVICE METHODS ====================
 
 // GetPostsByRestaurant returns social posts for a restaurant.
@@ -884,55 +902,55 @@ func (s *EngagementService) ConvertPostToOrder(ctx context.Context, input Conver
 			}, nil
 		}
 	}
-	
+
 	// Verify post exists and belongs to restaurant
 	post, err := s.postRepo.GetByID(ctx, input.PostID)
 	if err != nil {
-		return ConversionResult{}, fmt.Errorf("post not found: %w", err)
+		return ConversionResult{}, fmt.Errorf("%w: post not found", ErrNotFound)
 	}
-	
+
 	if post.RestaurantID != input.RestaurantID {
 		return ConversionResult{}, fmt.Errorf("post does not belong to restaurant")
 	}
-	
+
 	// Create order in commerce service (would call commerce service API in real implementation)
 	orderID := "ORD-" + uuid.New().String()[:12]
-	
+
 	// Store conversion record
 	conversion := &repository.OrderFromPost{
-		ID:              uuid.New().String(),
-		PostID:          input.PostID,
-		UserID:          input.UserID,
-		OrderID:         orderID,
-		IdempotencyKey:  input.IdempotencyKey,
-		Status:          "COMPLETED",
-		CreatedAt:       time.Now(),
-		UpdatedAt:       time.Now(),
+		ID:             uuid.New().String(),
+		PostID:         input.PostID,
+		UserID:         input.UserID,
+		OrderID:        orderID,
+		IdempotencyKey: input.IdempotencyKey,
+		Status:         "COMPLETED",
+		CreatedAt:      time.Now(),
+		UpdatedAt:      time.Now(),
 	}
-	
+
 	err = s.orderFromPostRepo.Create(ctx, conversion)
 	if err != nil {
 		return ConversionResult{}, fmt.Errorf("failed to store conversion: %w", err)
 	}
-	
+
 	// Publish OrderFromPost event to outbox
 	if s.outboxClient != nil {
 		payload := map[string]interface{}{
-			"conversion_id":  conversion.ID,
-			"post_id":        input.PostID,
-			"user_id":        input.UserID,
-			"order_id":       orderID,
-			"restaurant_id":  input.RestaurantID,
+			"conversion_id":   conversion.ID,
+			"post_id":         input.PostID,
+			"user_id":         input.UserID,
+			"order_id":        orderID,
+			"restaurant_id":   input.RestaurantID,
 			"idempotency_key": input.IdempotencyKey,
-			"status":         "COMPLETED",
-			"created_at":     conversion.CreatedAt,
+			"status":          "COMPLETED",
+			"created_at":      conversion.CreatedAt,
 		}
 		if err := s.outboxClient.Enqueue(ctx, conversion.ID, "order_from_post", "OrderFromPost", payload); err != nil {
 			// Log but don't fail the request
 			fmt.Printf("failed to enqueue OrderFromPost event: %v\n", err)
 		}
 	}
-	
+
 	return ConversionResult{
 		OrderID:        orderID,
 		PostID:         input.PostID,
@@ -947,6 +965,15 @@ func (s *EngagementService) GetConversionsForPost(ctx context.Context, postID st
 
 func (s *EngagementService) GetConversionByIdempotencyKey(ctx context.Context, key string) (*repository.OrderFromPost, error) {
 	return s.orderFromPostRepo.GetByIdempotencyKey(ctx, key)
+}
+
+func (s *EngagementService) GetConversionByID(ctx context.Context, id string) (*repository.OrderFromPost, error) {
+	return s.orderFromPostRepo.GetByID(ctx, id)
+}
+
+// UpdateConversionStatus updates an order-from-post conversion status.
+func (s *EngagementService) UpdateConversionStatus(ctx context.Context, id, status string) error {
+	return s.orderFromPostRepo.UpdateStatus(ctx, id, status)
 }
 
 // ==================== LOYALTY RECONCILIATION SERVICE METHODS ====================
@@ -991,13 +1018,13 @@ func (s *EngagementService) GetReferralHistory(ctx context.Context, userID strin
 	result := make([]map[string]interface{}, len(trackings))
 	for i, t := range trackings {
 		result[i] = map[string]interface{}{
-			"id":                t.ID,
-			"referred_user_id":  t.ReferredUserID,
-			"referral_code":     t.ReferralCode,
-			"status":            t.Status,
-			"bonus_awarded":     t.BonusAwarded,
-			"created_at":        t.CreatedAt,
-			"completed_at":      t.CompletedAt,
+			"id":               t.ID,
+			"referred_user_id": t.ReferredUserID,
+			"referral_code":    t.ReferralCode,
+			"status":           t.Status,
+			"bonus_awarded":    t.BonusAwarded,
+			"created_at":       t.CreatedAt,
+			"completed_at":     t.CompletedAt,
 		}
 	}
 	return result, nil
@@ -1063,8 +1090,8 @@ func (s *EngagementService) GetAcquisitionMetrics(ctx context.Context) (map[stri
 		return nil, err
 	}
 	return map[string]interface{}{
-		"total_referrals":   totalReferrals,
-		"total_bonus":       totalBonus,
+		"total_referrals":     totalReferrals,
+		"total_bonus":         totalBonus,
 		"new_referrals_today": newToday,
 	}, nil
 }
@@ -1077,8 +1104,8 @@ func (s *EngagementService) GetAvailableRewards(ctx context.Context) ([]map[stri
 
 func (s *EngagementService) RedeemReward(ctx context.Context, userID, rewardID string, points int) (map[string]interface{}, error) {
 	return map[string]interface{}{
-		"message":    "reward redeemed",
-		"reward_id":  rewardID,
-		"points":     points,
+		"message":   "reward redeemed",
+		"reward_id": rewardID,
+		"points":    points,
 	}, nil
 }

@@ -21,6 +21,10 @@ func (c *SurveyController) RegisterRoutes(api fiber.Router) {
 	surveys.Post("/submit", c.SubmitSurvey)
 	surveys.Get("/restaurants/:restaurantId/surveys", c.GetRestaurantSurveys)
 	surveys.Get("/user/:userId/responses", c.GetUserResponses)
+
+	// Java-path aliases
+	api.Get("/restaurants/public/:restaurantId/survey-ratings", c.GetSurveyRatings)
+	api.Get("/home/trending", c.GetTrending)
 }
 
 func (c *SurveyController) GetTrending(ctx *fiber.Ctx) error {

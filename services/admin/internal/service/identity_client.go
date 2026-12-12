@@ -14,6 +14,17 @@ import (
 	"github.com/google/uuid"
 )
 
+// StatusError carries a downstream HTTP status so handlers can propagate
+// it (e.g. 429) instead of collapsing everything to 500.
+type StatusError struct {
+	Code int
+	Body string
+}
+
+func (e *StatusError) Error() string {
+	return fmt.Sprintf("identity service status %d: %s", e.Code, e.Body)
+}
+
 // IdentityMeshClient calls the identity service's internal admin endpoints.
 type IdentityMeshClient struct {
 	BaseURL string
@@ -65,7 +76,7 @@ func (c *IdentityMeshClient) do(ctx context.Context, method, path string, body i
 		return nil, err
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("identity service status %d: %s", resp.StatusCode, string(data))
+		return nil, &StatusError{Code: resp.StatusCode, Body: string(data)}
 	}
 	var decoded map[string]interface{}
 	if len(data) == 0 {

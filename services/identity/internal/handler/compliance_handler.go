@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"github.com/bhukkad/platform/auth"
 	"strings"
 
 	"github.com/bhukkad/identity/internal/model"
@@ -23,6 +24,20 @@ func (h *ComplianceHandler) RegisterRoutes(router fiber.Router) {
 	compliance.Delete("/consents/:purpose", h.DeleteConsent)
 	compliance.Get("/consents/:purpose/satisfied", h.CheckConsentSatisfied)
 	compliance.Post("/export", h.ExportCompliance)
+
+	// Java-compatibility paths: /compliance/users/{userId}/consents[...]
+	users := router.Group("/compliance/users")
+	users.Use(auth.AuthMiddleware())
+	withUserID := func(next fiber.Handler) fiber.Handler {
+		return func(c *fiber.Ctx) error {
+			c.Context().URI().QueryArgs().Set("user_id", c.Params("userId"))
+			return next(c)
+		}
+	}
+	users.Get("/:userId/consents", withUserID(h.ListConsents))
+	users.Post("/:userId/consents", withUserID(h.UpdateConsent))
+	users.Delete("/:userId/consents/:purpose", h.DeleteConsent)
+	users.Get("/:userId/consents/:purpose/satisfied", withUserID(h.CheckConsentSatisfied))
 }
 
 func (h *ComplianceHandler) ListConsents(c *fiber.Ctx) error {

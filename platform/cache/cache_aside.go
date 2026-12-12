@@ -8,17 +8,25 @@ import (
 
 	"github.com/bhukkad/platform/observability/metrics"
 	"github.com/redis/go-redis/v9"
+	"golang.org/x/sync/singleflight"
 )
 
 // CacheAside provides a generic cache-aside pattern implementation.
 type CacheAside struct {
-	client     *redis.Client
+	client     redis.UniversalClient
 	defaultTTL time.Duration
 	keyPrefix  string
+	flights    singleflight.Group
 }
 
 // NewCacheAside creates a new CacheAside instance.
 func NewCacheAside(client *redis.Client, keyPrefix string, defaultTTL time.Duration) *CacheAside {
+	return NewCacheAsideUniversal(client, keyPrefix, defaultTTL)
+}
+
+// NewCacheAsideUniversal creates a CacheAside backed by any go-redis
+// UniversalClient (standalone *redis.Client or *redis.ClusterClient).
+func NewCacheAsideUniversal(client redis.UniversalClient, keyPrefix string, defaultTTL time.Duration) *CacheAside {
 	if defaultTTL <= 0 {
 		defaultTTL = 5 * time.Minute
 	}
@@ -87,24 +95,27 @@ func (c *CacheAside) loadAndCache(ctx context.Context, fullKey string, dest inte
 }
 
 // loadAndCacheWithTTL loads data with custom TTL and caches it.
+// Concurrent misses for the same key are coalesced via singleflight so a
+// hot key expiry does not stampede the underlying loader/DB.
 func (c *CacheAside) loadAndCacheWithTTL(ctx context.Context, fullKey string, dest interface{}, ttl time.Duration, loader func() (interface{}, error)) error {
-	data, err := loader()
+	v, err, _ := c.flights.Do(fullKey, func() (interface{}, error) {
+		data, err := loader()
+		if err != nil {
+			return nil, err
+		}
+		val, err := json.Marshal(data)
+		if err != nil {
+			return nil, fmt.Errorf("failed to marshal cache value: %w", err)
+		}
+		// Best-effort cache write: on Redis failure still return the
+		// loaded value to all coalesced callers.
+		_ = c.client.Set(ctx, fullKey, val, ttl).Err()
+		return val, nil
+	})
 	if err != nil {
 		return err
 	}
-
-	// Marshal and cache
-	val, err := json.Marshal(data)
-	if err != nil {
-		return fmt.Errorf("failed to marshal cache value: %w", err)
-	}
-
-	if err := c.client.Set(ctx, fullKey, val, ttl).Err(); err != nil {
-		// Log error but don't fail - return data anyway
-		return nil
-	}
-
-	// Unmarshal into dest
+	val, _ := v.([]byte)
 	return json.Unmarshal(val, dest)
 }
 
@@ -127,15 +138,26 @@ func (c *CacheAside) Delete(ctx context.Context, key string) error {
 	return c.client.Del(ctx, fullKey).Err()
 }
 
-// DeletePattern removes all keys matching a pattern.
+// DeletePattern removes all keys matching a pattern using SCAN iteration
+// (never KEYS, which blocks Redis on large keyspaces).
 func (c *CacheAside) DeletePattern(ctx context.Context, pattern string) error {
 	fullPattern := c.keyPrefix + ":" + pattern
-	keys, err := c.client.Keys(ctx, fullPattern).Result()
-	if err != nil {
+	iter := c.client.Scan(ctx, 0, fullPattern, 500).Iterator()
+	var batch []string
+	for iter.Next(ctx) {
+		batch = append(batch, iter.Val())
+		if len(batch) >= 500 {
+			if err := c.client.Del(ctx, batch...).Err(); err != nil {
+				return err
+			}
+			batch = batch[:0]
+		}
+	}
+	if err := iter.Err(); err != nil {
 		return err
 	}
-	if len(keys) > 0 {
-		return c.client.Del(ctx, keys...).Err()
+	if len(batch) > 0 {
+		return c.client.Del(ctx, batch...).Err()
 	}
 	return nil
 }
@@ -171,6 +193,6 @@ func (c *CacheAside) Ping(ctx context.Context) error {
 }
 
 // Client returns the underlying Redis client for advanced operations.
-func (c *CacheAside) Client() *redis.Client {
+func (c *CacheAside) Client() redis.UniversalClient {
 	return c.client
 }

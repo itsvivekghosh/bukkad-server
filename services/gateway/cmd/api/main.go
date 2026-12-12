@@ -16,13 +16,13 @@ import (
 	"github.com/bhukkad/gateway/internal/service"
 	"github.com/bhukkad/gateway/internal/sse"
 	"github.com/bhukkad/platform/auth"
+	platformdb "github.com/bhukkad/platform/database"
 	platformFeatureFlag "github.com/bhukkad/platform/featureflag"
 	"github.com/bhukkad/platform/observability"
 	platformShutdown "github.com/bhukkad/platform/shutdown"
 	"github.com/gofiber/fiber/v2"
 	"github.com/gofiber/fiber/v2/middleware/cors"
 	"github.com/gofiber/fiber/v2/middleware/recover"
-	"github.com/jackc/pgx/v5/pgxpool"
 	"go.uber.org/zap"
 )
 
@@ -40,7 +40,8 @@ func main() {
 	}
 
 	// Initialize database
-	db, err := pgxpool.New(ctx, dsn)
+	maxConns, minConns := platformdb.PoolBudgetFromEnv("GATEWAY_DB_MAX_CONNS", 32, false)
+	db, err := platformdb.NewPoolFromDSN(ctx, dsn, maxConns, minConns)
 	if err != nil {
 		slog.Error("failed to connect to database", "error", err)
 		os.Exit(1)
@@ -74,8 +75,7 @@ func main() {
 		audience = "bhukkad-api"
 	}
 	if err := auth.InitJWKSManager(jwksURL, issuer, audience); err != nil {
-		slog.Error("failed to initialize JWKS manager", "error", err)
-		os.Exit(1)
+		slog.Warn("failed to initialize JWKS manager at startup; will retry lazily on first authenticated request", "error", err)
 	}
 
 	// Initialize feature flag store
@@ -104,11 +104,11 @@ func main() {
 
 	// Create Fiber app
 	app := fiber.New(fiber.Config{
-		Prefork:                    true,
-		BodyLimit:                  4 * 1024 * 1024,
-		ReadTimeout:                30 * time.Second,
-		WriteTimeout:               30 * time.Second,
-		DisableHeaderNormalizing:   true,
+		Prefork:                  false, // disabled: prefork multiplies pgx pools xN and re-executes main (extra listeners collide)
+		BodyLimit:                4 * 1024 * 1024,
+		ReadTimeout:              30 * time.Second,
+		WriteTimeout:             30 * time.Second,
+		DisableHeaderNormalizing: true,
 	})
 
 	// Recovery middleware
@@ -128,9 +128,6 @@ func main() {
 
 	// Create middleware chain
 	middlewareChain := middleware.NewMiddlewareChain(redisClient, featureStore)
-
-	// Apply all middleware
-	middlewareChain.Apply(app)
 
 	// Health check (before route table)
 	app.Get("/health", func(c *fiber.Ctx) error {
@@ -237,12 +234,12 @@ func main() {
 		var m runtime.MemStats
 		runtime.ReadMemStats(&m)
 		return c.JSON(fiber.Map{
-			"status":        "ok",
-			"alloc_bytes":   m.Alloc,
-			"total_alloc":   m.TotalAlloc,
-			"sys_bytes":     m.Sys,
-			"goroutines":    runtime.NumGoroutine(),
-			"num_gc":        m.NumGC,
+			"status":      "ok",
+			"alloc_bytes": m.Alloc,
+			"total_alloc": m.TotalAlloc,
+			"sys_bytes":   m.Sys,
+			"goroutines":  runtime.NumGoroutine(),
+			"num_gc":      m.NumGC,
 		})
 	})
 	app.Get("/api/v1/health/env", func(c *fiber.Ctx) error {
@@ -298,6 +295,9 @@ func main() {
 		}
 		return c.JSON(fiber.Map{"cleared": len(keys), "pattern": "*restaurant*"})
 	})
+
+	// Apply all middleware
+	middlewareChain.Apply(app)
 
 	// Register API routes via handler (service discovery, etc.)
 	h.RegisterRoutes(app)

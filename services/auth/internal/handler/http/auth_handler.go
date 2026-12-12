@@ -20,7 +20,11 @@ func NewAuthHandler(authSvc service.AuthService, platformAuth auth.AuthService) 
 }
 
 func (h *AuthHandler) RegisterRoutes(router fiber.Router) {
-	auth := router.Group("/auth")
+	// Mount the same handlers on both the legacy /auth prefix and the
+	// canonical /api/v1/auth prefix so frontend/Postman calls work against
+	// this service directly, not only via identity/gateway.
+	for _, prefix := range []string{"/auth", "/api/v1/auth"} {
+	auth := router.Group(prefix)
 
 	// Public endpoints
 	auth.Post("/register", h.Register)
@@ -60,6 +64,7 @@ func (h *AuthHandler) RegisterRoutes(router fiber.Router) {
 
 	// Profile completion
 	auth.Post("/complete-profile", h.CompleteProfile)
+	}
 }
 
 func (h *AuthHandler) Register(c *fiber.Ctx) error {
@@ -82,6 +87,22 @@ func (h *AuthHandler) Register(c *fiber.Ctx) error {
 	}
 
 	return c.Status(201).JSON(resp)
+}
+
+
+// userIDFromLocals extracts the authenticated user ID from Fiber locals,
+// tolerating both string and uuid.UUID representations set by middleware.
+func userIDFromLocals(c *fiber.Ctx) (uuid.UUID, bool) {
+	v := c.Locals("user_id")
+	switch id := v.(type) {
+	case string:
+		parsed, err := uuid.Parse(id)
+		return parsed, err == nil
+	case uuid.UUID:
+		return id, true
+	default:
+		return uuid.Nil, false
+	}
 }
 
 func (h *AuthHandler) Login(c *fiber.Ctx) error {
@@ -188,7 +209,10 @@ func (h *AuthHandler) ResetPassword(c *fiber.Ctx) error {
 }
 
 func (h *AuthHandler) EnableMFA(c *fiber.Ctx) error {
-	userID := c.Locals("user_id").(uuid.UUID)
+	userID, ok := userIDFromLocals(c)
+	if !ok {
+		return c.Status(401).JSON(fiber.Map{"error": "unauthenticated"})
+	}
 
 	setup, err := h.authSvc.EnableMFA(c.Context(), userID)
 	if err != nil {
@@ -203,7 +227,10 @@ func (h *AuthHandler) EnableMFA(c *fiber.Ctx) error {
 }
 
 func (h *AuthHandler) VerifyMFA(c *fiber.Ctx) error {
-	userID := c.Locals("user_id").(uuid.UUID)
+	userID, ok := userIDFromLocals(c)
+	if !ok {
+		return c.Status(401).JSON(fiber.Map{"error": "unauthenticated"})
+	}
 
 	var req MFAVerifyRequest
 	if err := c.BodyParser(&req); err != nil {
@@ -219,7 +246,10 @@ func (h *AuthHandler) VerifyMFA(c *fiber.Ctx) error {
 }
 
 func (h *AuthHandler) DisableMFA(c *fiber.Ctx) error {
-	userID := c.Locals("user_id").(uuid.UUID)
+	userID, ok := userIDFromLocals(c)
+	if !ok {
+		return c.Status(401).JSON(fiber.Map{"error": "unauthenticated"})
+	}
 
 	var req DisableMFARequest
 	if err := c.BodyParser(&req); err != nil {
@@ -235,7 +265,10 @@ func (h *AuthHandler) DisableMFA(c *fiber.Ctx) error {
 }
 
 func (h *AuthHandler) ListSessions(c *fiber.Ctx) error {
-	userID := c.Locals("user_id").(uuid.UUID)
+	userID, ok := userIDFromLocals(c)
+	if !ok {
+		return c.Status(401).JSON(fiber.Map{"error": "unauthenticated"})
+	}
 	limit := c.QueryInt("limit", 20)
 	offset := c.QueryInt("offset", 0)
 
@@ -257,7 +290,10 @@ func (h *AuthHandler) RevokeSession(c *fiber.Ctx) error {
 }
 
 func (h *AuthHandler) RevokeAllSessions(c *fiber.Ctx) error {
-	userID := c.Locals("user_id").(uuid.UUID)
+	userID, ok := userIDFromLocals(c)
+	if !ok {
+		return c.Status(401).JSON(fiber.Map{"error": "unauthenticated"})
+	}
 	err := h.authSvc.RevokeAllSessions(c.Context(), userID.String())
 	if err != nil {
 		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
@@ -274,7 +310,10 @@ func (h *AuthHandler) GetEncryptionKey(c *fiber.Ctx) error {
 }
 
 func (h *AuthHandler) ChangePassword(c *fiber.Ctx) error {
-	userID := c.Locals("user_id").(uuid.UUID)
+	userID, ok := userIDFromLocals(c)
+	if !ok {
+		return c.Status(401).JSON(fiber.Map{"error": "unauthenticated"})
+	}
 
 	var req ChangePasswordRequest
 	if err := c.BodyParser(&req); err != nil {
@@ -371,7 +410,10 @@ func (h *AuthHandler) VerifyPhoneLogin(c *fiber.Ctx) error {
 }
 
 func (h *AuthHandler) CompleteProfile(c *fiber.Ctx) error {
-	userID := c.Locals("user_id").(uuid.UUID)
+	userID, ok := userIDFromLocals(c)
+	if !ok {
+		return c.Status(401).JSON(fiber.Map{"error": "unauthenticated"})
+	}
 
 	var req CompleteProfileRequest
 	if err := c.BodyParser(&req); err != nil {

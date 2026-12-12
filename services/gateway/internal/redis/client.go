@@ -76,15 +76,15 @@ func NewClient(cfg Config) (*Client, error) {
 // newStandaloneClient creates a standalone Redis client
 func newStandaloneClient(cfg Config) (*Client, error) {
 	client := redis.NewClient(&redis.Options{
-		Addr:         fmt.Sprintf("%s:%d", cfg.Host, cfg.Port),
-		Password:     cfg.Password,
-		DB:           cfg.DB,
-		PoolSize:     cfg.PoolSize,
-		MinIdleConns: cfg.MinIdleConns,
-		DialTimeout:  cfg.DialTimeout,
-		ReadTimeout:  cfg.ReadTimeout,
-		WriteTimeout: cfg.WriteTimeout,
-		MaxRetries:   cfg.MaxRetries,
+		Addr:            fmt.Sprintf("%s:%d", cfg.Host, cfg.Port),
+		Password:        cfg.Password,
+		DB:              cfg.DB,
+		PoolSize:        cfg.PoolSize,
+		MinIdleConns:    cfg.MinIdleConns,
+		DialTimeout:     cfg.DialTimeout,
+		ReadTimeout:     cfg.ReadTimeout,
+		WriteTimeout:    cfg.WriteTimeout,
+		MaxRetries:      cfg.MaxRetries,
 		MinRetryBackoff: cfg.MinRetryBackoff,
 		MaxRetryBackoff: cfg.MaxRetryBackoff,
 	})
@@ -102,18 +102,18 @@ func newStandaloneClient(cfg Config) (*Client, error) {
 // newClusterClient creates a Redis Cluster client
 func newClusterClient(cfg Config) (*Client, error) {
 	opts := &redis.ClusterOptions{
-		Addrs:        parseClusterNodes(cfg.ClusterNodes),
-		Password:     cfg.Password,
-		PoolSize:     cfg.PoolSize,
-		MinIdleConns: cfg.MinIdleConns,
-		DialTimeout:  cfg.DialTimeout,
-		ReadTimeout:  cfg.ReadTimeout,
-		WriteTimeout: cfg.WriteTimeout,
-		MaxRetries:   cfg.MaxRetries,
+		Addrs:           parseClusterNodes(cfg.ClusterNodes),
+		Password:        cfg.Password,
+		PoolSize:        cfg.PoolSize,
+		MinIdleConns:    cfg.MinIdleConns,
+		DialTimeout:     cfg.DialTimeout,
+		ReadTimeout:     cfg.ReadTimeout,
+		WriteTimeout:    cfg.WriteTimeout,
+		MaxRetries:      cfg.MaxRetries,
 		MinRetryBackoff: cfg.MinRetryBackoff,
 		MaxRetryBackoff: cfg.MaxRetryBackoff,
-		RouteByLatency: true,
-		RouteRandomly:  false,
+		RouteByLatency:  true,
+		RouteRandomly:   false,
 	}
 
 	if cfg.TLSEnabled {
@@ -191,6 +191,15 @@ func trimSpace(s string) string {
 }
 
 // IsCluster returns true if using Redis Cluster
+// Universal returns the underlying client as a redis.UniversalClient
+// (ClusterClient when cluster mode is enabled, else the standalone client).
+func (c *Client) Universal() redis.UniversalClient {
+	if c.cluster != nil {
+		return c.cluster
+	}
+	return c.Client
+}
+
 func (c *Client) IsCluster() bool {
 	return c.cluster != nil
 }

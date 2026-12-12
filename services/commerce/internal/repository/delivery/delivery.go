@@ -432,6 +432,38 @@ func (r *Repository) CreateZoneSurgeRule(ctx context.Context, rule *delivery.Zon
 	return rule, err
 }
 
+// CreateRiderEarning inserts an earning record.
+func (r *Repository) CreateRiderEarning(ctx context.Context, e *delivery.RiderEarning) (*delivery.RiderEarning, error) {
+	err := r.db.QueryRow(ctx, `INSERT INTO rider_earnings (agent_id, order_id, amount, bonus_amount, bonus_reason, status) VALUES ($1,$2,$3,$4,$5,$6) RETURNING id, created_at`,
+		e.AgentID, e.OrderID, e.Amount, e.BonusAmount, e.BonusReason, e.Status).Scan(&e.ID, &e.CreatedAt)
+	return e, err
+}
+
+// MarkEarningPaid marks an earning as PAID.
+func (r *Repository) MarkEarningPaid(ctx context.Context, id int64) error {
+	_, err := r.db.Exec(ctx, `UPDATE rider_earnings SET status = 'PAID', paid_at = NOW() WHERE id = $1`, id)
+	return err
+}
+
+// ListRiderEarningsCursor returns rider earnings with id < cursorID
+// (cursorID <= 0 starts from newest), newest first.
+func (r *Repository) ListRiderEarningsCursor(ctx context.Context, agentID, cursorID int64, limit int) ([]*delivery.RiderEarning, error) {
+	rows, err := r.db.Query(ctx, `SELECT id, agent_id, order_id, amount, bonus_amount, bonus_reason, status, paid_at, created_at FROM rider_earnings WHERE agent_id = $1 AND ($2 <= 0 OR id < $2) ORDER BY id DESC LIMIT $3`, agentID, cursorID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]*delivery.RiderEarning, 0, limit)
+	for rows.Next() {
+		var e delivery.RiderEarning
+		if err := rows.Scan(&e.ID, &e.AgentID, &e.OrderID, &e.Amount, &e.BonusAmount, &e.BonusReason, &e.Status, &e.PaidAt, &e.CreatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, &e)
+	}
+	return out, rows.Err()
+}
+
 func (r *Repository) GetZoneSurgeRules(ctx context.Context, zoneID int64) ([]*delivery.ZoneSurgeRule, error) {
 	query := `SELECT * FROM zone_surge_rules WHERE zone_id = $1 AND active = true ORDER BY day_of_week, start_time`
 	rows, err := r.db.Query(ctx, query, zoneID)

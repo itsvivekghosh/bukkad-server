@@ -2,7 +2,6 @@ package service
 
 import (
 	"context"
-	"fmt"
 	"time"
 
 	"github.com/bhukkad/admin/internal/model"
@@ -261,12 +260,12 @@ func (s *FraudAnalyticsService) GetFraudTrends(ctx context.Context, days int) (*
 			SUM(CASE WHEN status = 'rejected' THEN 1 ELSE 0 END) as rejected,
 			SUM(amount) as total_amount
 		FROM fraud_events
-		WHERE created_at >= NOW() - INTERVAL '%d days'
+		WHERE created_at >= NOW() - INTERVAL '$1 days'
 		GROUP BY DATE(created_at)
 		ORDER BY date DESC
 	`
 
-	rows, err := s.db.Query(ctx, fmt.Sprintf(query, days))
+	rows, err := s.db.Query(ctx, query, days)
 	if err != nil {
 		return nil, err
 	}
@@ -349,11 +348,11 @@ func (s *FraudAnalyticsService) GetFraudHeatmap(ctx context.Context, days int) (
 			EXTRACT(DOW FROM created_at) as day_of_week,
 			COUNT(*) as count
 		FROM fraud_events
-		WHERE created_at >= NOW() - INTERVAL '%d days'
+		WHERE created_at >= NOW() - INTERVAL '$1 days'
 		GROUP BY EXTRACT(HOUR FROM created_at), EXTRACT(DOW FROM created_at)
 	`
 
-	rows, err := s.db.Query(ctx, fmt.Sprintf(query, days))
+	rows, err := s.db.Query(ctx, query, days)
 	if err != nil {
 		return nil, err
 	}

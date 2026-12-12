@@ -18,6 +18,9 @@ func NewNotificationRepository(db *pgxpool.Pool) *NotificationRepository {
 }
 
 func (r *NotificationRepository) Create(ctx context.Context, n *domain.Notification) error {
+	if n.Data == nil {
+		n.Data = map[string]interface{}{}
+	}
 	query := `
 		INSERT INTO notifications (id, type, channel, subject, body, template, data, recipient, status, created_at, updated_at)
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $10)
@@ -47,7 +50,7 @@ func (r *NotificationRepository) GetByID(ctx context.Context, id uuid.UUID) (*do
 
 func (r *NotificationRepository) UpdateStatus(ctx context.Context, id uuid.UUID, status domain.NotificationStatus, errorMsg string) error {
 	query := `
-		UPDATE notifications SET status = $1, error_message = $2, updated_at = $2
+		UPDATE notifications SET status = $2, error_message = $3, updated_at = NOW()
 		WHERE id = $1
 	`
 	_, err := r.db.Exec(ctx, query, id, status, errorMsg)

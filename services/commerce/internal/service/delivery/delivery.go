@@ -3,6 +3,7 @@ package delivery
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"time"
@@ -12,6 +13,9 @@ import (
 	"github.com/bhukkad/commerce/pkg/kafka"
 	"github.com/bhukkad/commerce/pkg/redis"
 )
+
+// ErrAgentNotFound is returned when a delivery agent does not exist.
+var ErrAgentNotFound = errors.New("agent not found")
 
 type Service struct {
 	repo  *delivery_repo.Repository
@@ -53,7 +57,7 @@ func (s *Service) GetAgent(ctx context.Context, id int64) (*delivery_domain.Deli
 		return nil, err
 	}
 	if agent == nil {
-		return nil, fmt.Errorf("agent not found")
+		return nil, ErrAgentNotFound
 	}
 
 	summary, _ := s.repo.GetAgentEarningsSummary(ctx, id)
@@ -369,6 +373,21 @@ func (s *Service) GetMyDeliveriesCursor(ctx context.Context, riderID int64, stat
 		}
 	}
 	return assignments, nextCursor, nil
+}
+
+func (s *Service) CreateRiderEarning(ctx context.Context, e *delivery_domain.RiderEarning) (*delivery_domain.RiderEarning, error) {
+	if e.Status == "" {
+		e.Status = "PENDING"
+	}
+	return s.repo.CreateRiderEarning(ctx, e)
+}
+
+func (s *Service) MarkEarningPaid(ctx context.Context, id int64) error {
+	return s.repo.MarkEarningPaid(ctx, id)
+}
+
+func (s *Service) ListRiderEarningsCursor(ctx context.Context, agentID, cursorID int64, limit int) ([]*delivery_domain.RiderEarning, error) {
+	return s.repo.ListRiderEarningsCursor(ctx, agentID, cursorID, limit)
 }
 
 func (s *Service) GetZoneSurgeRules(ctx context.Context, zoneID int64) ([]*delivery_domain.ZoneSurgeRule, error) {

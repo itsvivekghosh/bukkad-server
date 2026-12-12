@@ -7,8 +7,8 @@ import (
 	"github.com/bhukkad/admin/internal/model"
 	"github.com/bhukkad/admin/internal/service"
 	"github.com/bhukkad/platform/observability/tracing"
-	"go.opentelemetry.io/otel/trace"
 	"github.com/gofiber/fiber/v2"
+	"go.opentelemetry.io/otel/trace"
 )
 
 type FeatureFlagHandler struct {
@@ -33,6 +33,11 @@ func (h *FeatureFlagHandler) RegisterRoutes(router fiber.Router) {
 	flags.Get("/:name", h.GetFeatureFlag)
 	flags.Post("/", h.CreateFeatureFlag)
 	flags.Put("/:name", h.UpdateFeatureFlag)
+
+	// Java-path alias: /flags/*
+	flagsAlias := router.Group("/flags")
+	flagsAlias.Get("/", h.ListFeatureFlags)
+	flagsAlias.Get("/:name", h.GetFeatureFlag)
 }
 
 func (h *FeatureFlagHandler) ListFeatureFlags(c *fiber.Ctx) error {

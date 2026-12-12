@@ -15,14 +15,14 @@ func NewNotificationController(s *service.EngagementService) *NotificationContro
 
 func (c *NotificationController) RegisterRoutes(api fiber.Router) {
 	notifications := api.Group("/notifications")
-	
+
 	// Test notification
 	notifications.Post("/test", c.TestNotification)
-	
+
 	// User notifications
 	notifications.Get("/user/:userId", c.GetUserNotifications)
 	notifications.Get("/user/:userId/unread-count", c.GetUnreadCount)
-	
+
 	// Admin
 	notifications.Post("/admin/send", c.SendToUser)
 	notifications.Post("/admin/broadcast", c.Broadcast)
@@ -31,14 +31,20 @@ func (c *NotificationController) RegisterRoutes(api fiber.Router) {
 // TestNotification handles POST /api/v1/notifications/test
 func (c *NotificationController) TestNotification(ctx *fiber.Ctx) error {
 	var req struct {
-		UserID    string `json:"user_id" validate:"required"`
-		Channel   string `json:"channel" validate:"required"` // email, push, sms
-		Template  string `json:"template" validate:"required"`
+		UserID   string `json:"user_id" validate:"required"`
+		Channel  string `json:"channel" validate:"required"` // email, push, sms
+		Template string `json:"template" validate:"required"`
 	}
 	if err := ctx.BodyParser(&req); err != nil {
 		return ctx.Status(400).JSON(fiber.Map{"error": err.Error()})
 	}
-	
+	if req.Channel == "" {
+		req.Channel = "email"
+	}
+	if req.UserID == "" || req.Template == "" {
+		return ctx.Status(400).JSON(fiber.Map{"error": "user_id and template are required"})
+	}
+
 	if err := c.service.TestNotification(ctx.Context(), req.UserID, req.Channel, req.Template); err != nil {
 		return ctx.Status(500).JSON(fiber.Map{"error": err.Error()})
 	}
@@ -66,16 +72,16 @@ func (c *NotificationController) GetUnreadCount(ctx *fiber.Ctx) error {
 // SendToUser handles POST /api/v1/notifications/admin/send
 func (c *NotificationController) SendToUser(ctx *fiber.Ctx) error {
 	var req struct {
-		UserID   string                 `json:"user_id" validate:"required"`
-		Channel  string                 `json:"channel" validate:"required"`
-		Subject  string                 `json:"subject"`
-		Body     string                 `json:"body" validate:"required"`
-		Data     map[string]interface{} `json:"data"`
+		UserID  string                 `json:"user_id" validate:"required"`
+		Channel string                 `json:"channel" validate:"required"`
+		Subject string                 `json:"subject"`
+		Body    string                 `json:"body" validate:"required"`
+		Data    map[string]interface{} `json:"data"`
 	}
 	if err := ctx.BodyParser(&req); err != nil {
 		return ctx.Status(400).JSON(fiber.Map{"error": err.Error()})
 	}
-	
+
 	notification, err := c.service.SendNotification(ctx.Context(), req.UserID, req.Channel, req.Subject, req.Body, "", req.Data)
 	if err != nil {
 		return ctx.Status(500).JSON(fiber.Map{"error": err.Error()})
@@ -86,16 +92,16 @@ func (c *NotificationController) SendToUser(ctx *fiber.Ctx) error {
 // Broadcast handles POST /api/v1/notifications/admin/broadcast
 func (c *NotificationController) Broadcast(ctx *fiber.Ctx) error {
 	var req struct {
-		UserIDs  []string               `json:"user_ids"`
-		Channel  string                 `json:"channel" validate:"required"`
-		Subject  string                 `json:"subject"`
-		Body     string                 `json:"body" validate:"required"`
-		Data     map[string]interface{} `json:"data"`
+		UserIDs []string               `json:"user_ids"`
+		Channel string                 `json:"channel" validate:"required"`
+		Subject string                 `json:"subject"`
+		Body    string                 `json:"body" validate:"required"`
+		Data    map[string]interface{} `json:"data"`
 	}
 	if err := ctx.BodyParser(&req); err != nil {
 		return ctx.Status(400).JSON(fiber.Map{"error": err.Error()})
 	}
-	
+
 	sent, err := c.service.BroadcastNotifications(ctx.Context(), req.UserIDs, req.Channel, req.Subject, req.Body, req.Data)
 	if err != nil && sent == 0 {
 		return ctx.Status(500).JSON(fiber.Map{"error": err.Error()})

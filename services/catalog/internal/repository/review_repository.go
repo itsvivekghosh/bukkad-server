@@ -20,6 +20,9 @@ func NewReviewRepository(db *database.Pool) *ReviewRepository {
 }
 
 func (r *ReviewRepository) CreateReview(ctx context.Context, review *model.Review) error {
+	if review.Images == nil {
+		review.Images = []string{}
+	}
 	query := `
 		INSERT INTO reviews (id, restaurant_id, customer_id, rating, comment, food_rating, delivery_rating, images, status, owner_response, created_at, updated_at)
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)

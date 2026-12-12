@@ -1,6 +1,8 @@
 package order
 
 import (
+	"errors"
+	"fmt"
 	"strconv"
 	"strings"
 
@@ -48,7 +50,8 @@ func (h *Handler) RegisterRoutes(router fiber.Router) {
 
 type CreateOrderRequest struct {
 	CustomerID          int64              `json:"customer_id" validate:"required"`
-	RestaurantID        int64              `json:"restaurant_id" validate:"required"`
+	RestaurantID        int64              `json:"restaurant_id"`
+	RestaurantUUID      string             `json:"restaurant_uuid"`
 	Items               []OrderItemRequest `json:"items" validate:"required,min=1"`
 	DeliveryAddressID   *int64             `json:"delivery_address_id"`
 	SpecialInstructions string             `json:"special_instructions"`
@@ -66,7 +69,8 @@ type CreateOrderRequest struct {
 }
 
 type OrderItemRequest struct {
-	MenuItemID          int64                  `json:"menu_item_id" validate:"required"`
+	MenuItemID          int64                  `json:"menu_item_id"`
+	MenuItemUUID        string                 `json:"menu_item_uuid"`
 	ItemName            string                 `json:"item_name" validate:"required"`
 	UnitPrice           float64                `json:"unit_price" validate:"required"`
 	Quantity            int                    `json:"quantity" validate:"required,min=1"`
@@ -77,6 +81,27 @@ type OrderItemRequest struct {
 type CustomizationRequest struct {
 	CustomizationChoiceID int64   `json:"customization_choice_id" validate:"required"`
 	AdditionalPrice       float64 `json:"additional_price"`
+}
+
+// resolveCustomerID returns current when > 0, otherwise derives the legacy
+// numeric customer id from the authenticated JWT subject (UUID or numeric)
+// via the identity mapping. Returns 0 when no identity is available.
+func resolveCustomerID(c *fiber.Ctx, svc *order_service.Service, current int64) int64 {
+	if current > 0 {
+		return current
+	}
+	sub := ""
+	if v := c.Locals("user_id"); v != nil {
+		sub = fmt.Sprint(v)
+	}
+	if sub == "" {
+		return 0
+	}
+	id, err := svc.ResolveCustomerID(c.Context(), sub)
+	if err != nil {
+		return 0
+	}
+	return id
 }
 
 func (h *Handler) CreateOrder(c *fiber.Ctx) error {
@@ -103,6 +128,7 @@ func (h *Handler) CreateOrder(c *fiber.Ctx) error {
 		unitPrice := item.UnitPrice
 		items[i] = order_domain.OrderItemRequest{
 			MenuItemID:          item.MenuItemID,
+			MenuItemUUID:        item.MenuItemUUID,
 			ItemName:            item.ItemName,
 			UnitPrice:           unitPrice,
 			Quantity:            item.Quantity,
@@ -111,8 +137,9 @@ func (h *Handler) CreateOrder(c *fiber.Ctx) error {
 	}
 
 	orderReq := &order_domain.OrderCreateRequest{
-		CustomerID:          req.CustomerID,
+		CustomerID:          resolveCustomerID(c, h.svc, req.CustomerID),
 		RestaurantID:        req.RestaurantID,
+		RestaurantUUID:      req.RestaurantUUID,
 		Items:               items,
 		DeliveryAddressID:   req.DeliveryAddressID,
 		SpecialInstructions: req.SpecialInstructions,
@@ -131,6 +158,9 @@ func (h *Handler) CreateOrder(c *fiber.Ctx) error {
 
 	resp, err := h.svc.CreateOrder(c.Context(), orderReq)
 	if err != nil {
+		if errors.Is(err, order_service.ErrInvalidOrderRequest) {
+			return c.Status(400).JSON(fiber.Map{"error": err.Error()})
+		}
 		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
 	}
 
@@ -275,14 +305,17 @@ func (h *Handler) CreateCart(c *fiber.Ctx) error {
 }
 
 func (h *Handler) GetCart(c *fiber.Ctx) error {
-	customerID := c.QueryInt("customer_id")
+	customerID := resolveCustomerID(c, h.svc, int64(c.QueryInt("customer_id")))
 	if customerID == 0 {
 		return c.Status(400).JSON(fiber.Map{"error": "customer_id required"})
 	}
 
-	cart, err := h.svc.GetCart(c.Context(), int64(customerID))
+	cart, err := h.svc.GetCart(c.Context(), customerID)
 	if err != nil {
 		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+	}
+	if cart == nil {
+		return c.JSON(fiber.Map{"customer_id": customerID, "status": "ACTIVE", "items": []interface{}{}})
 	}
 
 	return c.JSON(cart)
@@ -348,6 +381,12 @@ func (h *Handler) CreateCoupon(c *fiber.Ctx) error {
 	var req order_domain.Coupon
 	if err := c.BodyParser(&req); err != nil {
 		return c.Status(400).JSON(fiber.Map{"error": err.Error()})
+	}
+	if req.Code == "" {
+		return c.Status(400).JSON(fiber.Map{"error": "code is required"})
+	}
+	if req.DiscountType == "" {
+		return c.Status(400).JSON(fiber.Map{"error": "discount_type is required"})
 	}
 
 	coupon, err := h.svc.CreateCoupon(c.Context(), &req)

@@ -12,14 +12,14 @@ import (
 
 // RedisSlidingWindowRateLimiter implements a Redis-backed sliding window rate limiter
 type RedisSlidingWindowRateLimiter struct {
-	client            *redis.Client
+	client            redis.UniversalClient
 	requestsPerWindow int
 	windowSize        time.Duration
 	keyPrefix         string
 }
 
 // NewRedisSlidingWindowRateLimiter creates a new rate limiter
-func NewRedisSlidingWindowRateLimiter(client *redis.Client, requestsPerWindow int, windowSize time.Duration, keyPrefix string) *RedisSlidingWindowRateLimiter {
+func NewRedisSlidingWindowRateLimiter(client redis.UniversalClient, requestsPerWindow int, windowSize time.Duration, keyPrefix string) *RedisSlidingWindowRateLimiter {
 	return &RedisSlidingWindowRateLimiter{
 		client:            client,
 		requestsPerWindow: requestsPerWindow,

@@ -11,11 +11,13 @@ import (
 	"time"
 
 	"github.com/bhukkad/notification/internal/channel"
+	"github.com/bhukkad/notification/internal/domain"
 	"github.com/bhukkad/notification/internal/handler/http"
 	"github.com/bhukkad/notification/internal/repository"
 	"github.com/bhukkad/notification/internal/service"
 	"github.com/bhukkad/platform/auth"
 	"github.com/bhukkad/platform/config"
+	platformdb "github.com/bhukkad/platform/database"
 	"github.com/bhukkad/platform/observability"
 	"github.com/bhukkad/platform/observability/tracing"
 	"github.com/gofiber/fiber/v2"
@@ -36,11 +38,11 @@ func main() {
 
 	// Initialize OpenTelemetry tracer
 	tracerProvider, err := tracing.InitTracer(tracing.TracerConfig{
-		ServiceName:         getServiceName(cfg, "notification-service"),
-		ServiceVersion:      getServiceVersion(cfg),
-		Environment:         getEnvironment(cfg),
-		OTLPEndpoint:        cfg.Tracing.OTLPEndpoint,
-		SampleRate:          cfg.Tracing.SampleRate,
+		ServiceName:          getServiceName(cfg, "notification-service"),
+		ServiceVersion:       getServiceVersion(cfg),
+		Environment:          getEnvironment(cfg),
+		OTLPEndpoint:         cfg.Tracing.OTLPEndpoint,
+		SampleRate:           cfg.Tracing.SampleRate,
 		EnableStdoutExporter: cfg.Tracing.EnableStdoutExporter,
 	})
 	if err != nil {
@@ -58,7 +60,8 @@ func main() {
 		cfg.Database.Database,
 		cfg.Database.SSLMode,
 	)
-	db, err := pgxpool.New(ctx, dsn)
+	maxConns, minConns := platformdb.PoolBudgetFromEnv("NOTIFICATION_DB_MAX_CONNS", 32, false)
+	db, err := platformdb.NewPoolFromDSN(ctx, dsn, maxConns, minConns)
 	if err != nil {
 		slog.Error("failed to connect to database", "error", err)
 		os.Exit(1)
@@ -85,8 +88,7 @@ func main() {
 		audience = "bhukkad-api"
 	}
 	if err := auth.InitJWKSManager(jwksURL, issuer, audience); err != nil {
-		slog.Error("failed to initialize JWKS manager", "error", err)
-		os.Exit(1)
+		slog.Warn("failed to initialize JWKS manager at startup; will retry lazily on first authenticated request", "error", err)
 	}
 
 	// Initialize repositories
@@ -98,6 +100,7 @@ func main() {
 
 	// Register notification channels (configured via environment variables).
 	// Channels are wrapped in ResilientChannel (circuit breaker + retry).
+	registeredChannels := 0
 	// Email channel
 	if emailAPIKey := os.Getenv("SENDGRID_API_KEY"); emailAPIKey != "" {
 		emailChannel := channel.NewResilientEmailChannel(
@@ -106,6 +109,7 @@ func main() {
 			os.Getenv("EMAIL_FROM_NAME"),
 		)
 		notificationSvc.RegisterChannel(emailChannel)
+		registeredChannels++
 	}
 
 	// Push channel
@@ -118,6 +122,7 @@ func main() {
 			os.Getenv("APNS_TOPIC"),
 		)
 		notificationSvc.RegisterChannel(pushChannel)
+		registeredChannels++
 	}
 
 	// SMS channel
@@ -128,6 +133,7 @@ func main() {
 			os.Getenv("SMS_FROM_NUMBER"),
 		)
 		notificationSvc.RegisterChannel(smsChannel)
+		registeredChannels++
 	}
 
 	// Webhook channel
@@ -139,13 +145,25 @@ func main() {
 			5*time.Second,
 		)
 		notificationSvc.RegisterChannel(webhookChannel)
+		registeredChannels++
+	}
+
+	// Fallback: if no provider is configured for a channel, register a log
+	// channel so sends are persisted/logged instead of failing with
+	// "channel not registered" (500). Configure real providers in prod.
+	if registeredChannels == 0 {
+		slog.Warn("no notification providers configured; registering log fallback channels")
+		for _, ct := range []domain.ChannelType{domain.ChannelEmail, domain.ChannelSMS, domain.ChannelPush, domain.ChannelWebhook} {
+			notificationSvc.RegisterChannel(channel.NewLogChannel(ct))
+			registeredChannels++
+		}
 	}
 
 	// Initialize HTTP handler
 	notificationHandler := http.NewNotificationHandler(notificationSvc)
 
 	app := fiber.New(fiber.Config{
-		BodyLimit: 4 * 1024 * 1024,
+		BodyLimit:    4 * 1024 * 1024,
 		ReadTimeout:  25 * time.Second,
 		WriteTimeout: 25 * time.Second,
 		IdleTimeout:  60 * time.Second,
@@ -176,15 +194,16 @@ func main() {
 	app.Use(recover.New())
 	app.Use(compress.New(compress.Config{Level: 6}))
 
-	// Apply auth middleware to all routes
-	app.Use(auth.AuthMiddleware())
-
+	// Health endpoints must be registered BEFORE auth middleware (probes are unauthenticated)
 	app.Get("/health/live", func(c *fiber.Ctx) error {
 		return c.JSON(fiber.Map{"status": "ok"})
 	})
 	app.Get("/health/ready", func(c *fiber.Ctx) error {
 		return c.JSON(fiber.Map{"status": "ready"})
 	})
+
+	// Apply auth middleware to all routes
+	app.Use(auth.AuthMiddleware())
 
 	// Register notification routes
 	notificationHandler.RegisterRoutes(app)

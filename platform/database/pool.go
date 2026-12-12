@@ -3,7 +3,9 @@ package database
 import (
 	"context"
 	"fmt"
+	"os"
 	"runtime"
+	"strconv"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -13,20 +15,20 @@ import (
 )
 
 type PoolConfig struct {
-	Host            string
-	Port            int
-	User            string
-	Password        string
-	Database        string
-	SSLMode         string
-	MaxConns        int32
-	MinConns        int32
-	MaxConnLifetime time.Duration
-	MaxConnIdleTime time.Duration
+	Host              string
+	Port              int
+	User              string
+	Password          string
+	Database          string
+	SSLMode           string
+	MaxConns          int32
+	MinConns          int32
+	MaxConnLifetime   time.Duration
+	MaxConnIdleTime   time.Duration
 	HealthCheckPeriod time.Duration
-	PrepareThreshold uint32
-	BeforeAcquire   func(context.Context, *pgx.Conn) bool
-	AfterRelease    func(*pgx.Conn) bool
+	PrepareThreshold  uint32
+	BeforeAcquire     func(context.Context, *pgx.Conn) bool
+	AfterRelease      func(*pgx.Conn) bool
 }
 
 func NewOptimizedPool(ctx context.Context, cfg *PoolConfig) (*pgxpool.Pool, error) {
@@ -146,28 +148,28 @@ func collectPoolMetrics(pool *pgxpool.Pool) {
 // CalculateOptimalPool calculates optimal pool size based on CPU cores and storage type
 func CalculateOptimalPool(cfg *PoolConfig) (maxConns, minConns int32) {
 	cpu := runtime.NumCPU()
-	
+
 	// SSD/NVMe: 8 connections per core
 	// HDD: 4 connections per core
 	// Cloud managed DB: check provider limits (RDS: max_connections parameter)
-	
+
 	storageType := getStorageType() // "ssd" | "hdd" | "cloud"
 	multiplier := map[string]int{"ssd": 8, "hdd": 4, "cloud": 6}[storageType]
-	
+
 	optimalMax := int32(cpu * multiplier)
-	
+
 	// Apply constraints
 	if cfg.MaxConns > 0 && cfg.MaxConns < optimalMax {
 		optimalMax = cfg.MaxConns
 	}
-	
+
 	// Reserve 20% for superuser/admin connections
 	if optimalMax > 900 { // PostgreSQL default max_connections = 100
 		optimalMax = 900
 	}
-	
+
 	minConns = optimalMax / 5 // 20% warm
-	
+
 	return optimalMax, minConns
 }
 
@@ -187,9 +189,9 @@ func StartPoolAutoScaler(pool *pgxpool.Pool, targetUtilization float64) {
 				continue
 			}
 			utilization := float64(stats.AcquiredConns()) / float64(stats.MaxConns())
-			
+
 			if utilization > targetUtilization+0.1 {
-				zap.L().Warn("pool_utilization_high", 
+				zap.L().Warn("pool_utilization_high",
 					zap.Float64("utilization", utilization),
 					zap.Int32("acquired", stats.AcquiredConns()),
 					zap.Int32("max", stats.MaxConns()),
@@ -244,5 +246,81 @@ func init() {
 		PoolAcquireDuration,
 	)
 }
+
 // Pool is an alias for pgxpool.Pool.
 type Pool = pgxpool.Pool
+
+// PoolBudgetFromEnv resolves per-process pool sizes from an env var holding
+// the TOTAL connection budget for the service across all processes
+// (prefork children × replicas share it). When prefork is enabled the
+// budget is divided by the number of child processes (runtime.NumCPU(),
+// matching Fiber prefork) with a floor of 2 connections.
+//
+// Example: DB_MAX_CONNS=96 with prefork on an 8-CPU host yields 12 max
+// conns per child process. Services should put PgBouncer (transaction
+// pooling) between app pools and Postgres so budgets stay well under
+// Postgres max_connections.
+func PoolBudgetFromEnv(envName string, defaultTotal int32, prefork bool) (maxConns, minConns int32) {
+	total := defaultTotal
+	if v := os.Getenv(envName); v != "" {
+		if n, err := strconv.ParseInt(v, 10, 32); err == nil && n > 0 {
+			total = int32(n)
+		}
+	}
+	perProcess := total
+	if prefork {
+		children := int32(runtime.NumCPU())
+		if children < 1 {
+			children = 1
+		}
+		perProcess = total / children
+		if perProcess < 2 {
+			perProcess = 2
+		}
+	}
+	minConns = perProcess / 4
+	if minConns < 1 {
+		minConns = 1
+	}
+	if minConns >= perProcess {
+		minConns = perProcess - 1
+		if minConns < 1 {
+			minConns = 1
+		}
+	}
+	return perProcess, minConns
+}
+
+// NewPoolFromDSN creates a pgxpool from a DSN with explicit pool sizing and
+// safety timeouts (statement/lock timeouts so one slow query cannot pin a
+// connection forever). When PGBOUNCER_TRANSACTION_MODE=true the simple
+// query protocol is forced, which is required for safe prepared-statement
+// use behind transaction-mode PgBouncer.
+func NewPoolFromDSN(ctx context.Context, dsn string, maxConns, minConns int32) (*pgxpool.Pool, error) {
+	poolConfig, err := pgxpool.ParseConfig(dsn)
+	if err != nil {
+		return nil, fmt.Errorf("parse config: %w", err)
+	}
+	if maxConns > 0 {
+		poolConfig.MaxConns = maxConns
+	}
+	if minConns > 0 {
+		poolConfig.MinConns = minConns
+	}
+	poolConfig.MaxConnLifetime = 30 * time.Minute
+	poolConfig.MaxConnIdleTime = 5 * time.Minute
+	poolConfig.HealthCheckPeriod = 30 * time.Second
+	if poolConfig.ConnConfig.RuntimeParams == nil {
+		poolConfig.ConnConfig.RuntimeParams = map[string]string{}
+	}
+	if _, ok := poolConfig.ConnConfig.RuntimeParams["statement_timeout"]; !ok {
+		poolConfig.ConnConfig.RuntimeParams["statement_timeout"] = "5000"
+	}
+	if _, ok := poolConfig.ConnConfig.RuntimeParams["lock_timeout"]; !ok {
+		poolConfig.ConnConfig.RuntimeParams["lock_timeout"] = "2000"
+	}
+	if os.Getenv("PGBOUNCER_TRANSACTION_MODE") == "true" {
+		poolConfig.ConnConfig.DefaultQueryExecMode = pgx.QueryExecModeSimpleProtocol
+	}
+	return pgxpool.NewWithConfig(ctx, poolConfig)
+}

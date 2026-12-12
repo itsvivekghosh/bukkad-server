@@ -1,6 +1,8 @@
 package delivery
 
 import (
+	"encoding/json"
+	"errors"
 	"strconv"
 	"time"
 
@@ -49,10 +51,29 @@ func (h *Handler) RegisterRoutes(router fiber.Router) {
 	self.Put("/toggle-availability", h.ToggleAvailability)
 	self.Put("/update-location", h.UpdateRiderLocation)
 	self.Post("/orders/:orderId/location", h.UpdateOrderLocation)
+	self.Get("/profile", h.GetRiderProfile)
+	self.Get("/earnings/cursor", h.GetRiderEarningsCursor)
 	self.Get("/batches/active", h.GetActiveBatches)
 	self.Put("/batches/:id/complete", h.CompleteBatch)
 	self.Post("/:orderId/accept", h.AcceptDelivery)
 	self.Get("/analytics", h.GetAnalytics)
+	router.Get("/serviceability/zones", h.ListZones)
+	router.Get("/zones/:zoneId/surge", h.ListZoneSurge)
+	surgeZones := router.Group("/delivery/zones")
+	surgeZones.Get("/:id/surge", h.ListZoneSurge)
+	surgeZones.Post("/:id/surge", h.CreateZoneSurge)
+	router.Get("/deliveries/riders/:id/cod-wallet", h.GetCODWallet)
+	router.Get("/deliveries/riders/:id/earnings", h.GetRiderEarningsByPath)
+	router.Get("/internal/delivery/cod-wallet/:id", h.GetCODWallet)
+	router.Get("/internal/delivery/earnings/:id", h.GetRiderEarningsByPath)
+	router.Post("/deliveries/earnings", h.CreateRiderEarning)
+	router.Post("/deliveries/earnings/:id/mark-paid", h.MarkEarningPaid)
+	router.Post("/internal/delivery/earnings/:id/mark-paid", h.MarkEarningPaid)
+	router.Post("/deliveries/orders/:orderId/assign", h.AssignOrderAlias)
+	router.Post("/deliveries/orders/:orderId/delivered", h.DeliverOrderAlias)
+	router.Post("/deliveries/riders/:id/cod-wallet/credit", h.CreditCODWalletByPath)
+	router.Post("/deliveries/riders/:id/cod-wallet/debit", h.DebitCODWallet)
+	router.Post("/internal/delivery/cod-wallet/:id/debit", h.DebitCODWallet)
 	self.Get("/proof/:orderId", h.GetDeliveryProof)
 
 	// My-deliveries under /orders/delivery
@@ -557,6 +578,9 @@ func (h *Handler) GetRiderProfile(c *fiber.Ctx) error {
 	}
 
 	agent, err := h.svc.GetAgent(c.Context(), riderID)
+	if errors.Is(err, delivery_service.ErrAgentNotFound) {
+		return c.Status(404).JSON(fiber.Map{"error": "Rider not found"})
+	}
 	if err != nil {
 		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
 	}
@@ -1019,6 +1043,249 @@ func (h *Handler) CreditCODWallet(c *fiber.Ctx) error {
 		}
 	}
 	wallet.TotalCashCollected += req.Amount
+	if err := h.svc.UpdateCODWallet(c.Context(), wallet); err != nil {
+		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+	}
+	return c.JSON(wallet)
+}
+
+// ListZoneSurge handles GET /delivery/zones/:id/surge and /zones/:zoneId/surge.
+func (h *Handler) ListZoneSurge(c *fiber.Ctx) error {
+	zoneID, err := c.ParamsInt("id")
+	if err != nil || zoneID == 0 {
+		zoneID, err = c.ParamsInt("zoneId")
+		if err != nil {
+			return c.Status(400).JSON(fiber.Map{"error": "Invalid zone ID"})
+		}
+	}
+	rules, err := h.svc.GetZoneSurgeRules(c.Context(), int64(zoneID))
+	if err != nil {
+		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+	}
+	if rules == nil {
+		rules = []*delivery_domain.ZoneSurgeRule{}
+	}
+	return c.JSON(rules)
+}
+
+// CreateZoneSurge handles POST /delivery/zones/:id/surge (admin only).
+func (h *Handler) CreateZoneSurge(c *fiber.Ctx) error {
+	roles, _ := c.Locals("roles").([]string)
+	allowed := false
+	for _, r := range roles {
+		if r == "admin" || r == "super_admin" {
+			allowed = true
+			break
+		}
+	}
+	if !allowed {
+		return c.Status(403).JSON(fiber.Map{"error": "admin role required"})
+	}
+	zoneID, err := c.ParamsInt("id")
+	if err != nil {
+		return c.Status(400).JSON(fiber.Map{"error": "Invalid zone ID"})
+	}
+	var req struct {
+		StartTime  string  `json:"start_time"`
+		EndTime    string  `json:"end_time"`
+		Multiplier float64 `json:"multiplier"`
+		DayOfWeek  *int    `json:"day_of_week"`
+	}
+	if err := c.BodyParser(&req); err != nil {
+		return c.Status(400).JSON(fiber.Map{"error": "Invalid request body"})
+	}
+	if req.Multiplier <= 0 {
+		return c.Status(400).JSON(fiber.Map{"error": "Surge multiplier must be positive"})
+	}
+	rule, err := h.svc.CreateZoneSurgeRule(c.Context(), &delivery_domain.ZoneSurgeRule{
+		ZoneID: int64(zoneID), DayOfWeek: req.DayOfWeek, StartTime: req.StartTime,
+		EndTime: req.EndTime, Multiplier: req.Multiplier, Active: true,
+	})
+	if err != nil {
+		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+	}
+	return c.Status(201).JSON(rule)
+}
+
+// GetRiderEarningsByPath adapts /deliveries/riders/:id/earnings to the
+// query-param based earnings handler.
+func (h *Handler) GetRiderEarningsByPath(c *fiber.Ctx) error {
+	c.Context().URI().QueryArgs().Set("rider_id", c.Params("id"))
+	return h.GetRiderEarnings(c)
+}
+
+// GetRiderEarningsCursor handles GET /delivery/earnings/cursor.
+func (h *Handler) GetRiderEarningsCursor(c *fiber.Ctx) error {
+	riderID, err := riderIDFromQueryOrHeader(c)
+	if err != nil {
+		return c.Status(400).JSON(fiber.Map{"error": "rider_id query parameter required"})
+	}
+	limit := c.QueryInt("limit", 20)
+	if limit < 1 {
+		limit = 20
+	}
+	if limit > 100 {
+		limit = 100
+	}
+	cursor := int64(c.QueryInt("cursor", 0))
+	items, err := h.svc.ListRiderEarningsCursor(c.Context(), riderID, cursor, limit)
+	if err != nil {
+		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+	}
+	if items == nil {
+		items = []*delivery_domain.RiderEarning{}
+	}
+	var nextCursor int64
+	if len(items) == limit && limit > 0 {
+		nextCursor = items[len(items)-1].ID
+	}
+	return c.JSON(fiber.Map{"items": items, "next_cursor": nextCursor, "has_next": nextCursor != 0})
+}
+
+// CreateRiderEarning handles POST /deliveries/earnings.
+func (h *Handler) CreateRiderEarning(c *fiber.Ctx) error {
+	var req struct {
+		AgentID     int64   `json:"agent_id"`
+		OrderID     int64   `json:"order_id"`
+		Amount      float64 `json:"amount"`
+		BonusAmount float64 `json:"bonus_amount"`
+		BonusReason *string `json:"bonus_reason"`
+	}
+	if err := c.BodyParser(&req); err != nil || req.AgentID == 0 {
+		return c.Status(400).JSON(fiber.Map{"error": "agent_id is required"})
+	}
+	e, err := h.svc.CreateRiderEarning(c.Context(), &delivery_domain.RiderEarning{
+		AgentID: req.AgentID, OrderID: req.OrderID, Amount: req.Amount,
+		BonusAmount: req.BonusAmount, BonusReason: req.BonusReason, Status: "PENDING",
+	})
+	if err != nil {
+		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+	}
+	return c.Status(201).JSON(e)
+}
+
+// MarkEarningPaid handles POST /deliveries/earnings/:id/mark-paid.
+func (h *Handler) MarkEarningPaid(c *fiber.Ctx) error {
+	id, err := c.ParamsInt("id")
+	if err != nil {
+		return c.Status(400).JSON(fiber.Map{"error": "Invalid earning ID"})
+	}
+	if err := h.svc.MarkEarningPaid(c.Context(), int64(id)); err != nil {
+		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+	}
+	return c.JSON(fiber.Map{"message": "earning marked paid"})
+}
+
+// AssignOrderAlias handles POST /deliveries/orders/:orderId/assign by
+// injecting the path order id into the assignment creation body.
+func (h *Handler) AssignOrderAlias(c *fiber.Ctx) error {
+	orderID := c.Params("orderId")
+	if orderID == "" {
+		return c.Status(400).JSON(fiber.Map{"error": "Invalid order ID"})
+	}
+	var body map[string]interface{}
+	if err := c.BodyParser(&body); err != nil {
+		return c.Status(400).JSON(fiber.Map{"error": "Invalid request body"})
+	}
+	if body == nil {
+		body = map[string]interface{}{}
+	}
+	body["order_id"] = orderID
+	raw, _ := json.Marshal(body)
+	c.Context().Request.SetBodyRaw(raw)
+	return h.CreateAssignment(c)
+}
+
+// DeliverOrderAlias handles POST /deliveries/orders/:orderId/delivered.
+func (h *Handler) DeliverOrderAlias(c *fiber.Ctx) error {
+	orderID, err := c.ParamsInt("orderId")
+	if err != nil {
+		return c.Status(400).JSON(fiber.Map{"error": "Invalid order ID"})
+	}
+	assignments, err := h.svc.GetAssignmentsByOrder(c.Context(), int64(orderID))
+	if err != nil {
+		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+	}
+	if len(assignments) == 0 {
+		return c.Status(404).JSON(fiber.Map{"error": "No assignment for order"})
+	}
+	// Complete the first non-terminal assignment for the order.
+	target := assignments[0]
+	for _, a := range assignments {
+		if a.Status == delivery_domain.AssignmentStatusAssigned || a.Status == delivery_domain.AssignmentStatusPickedUp {
+			target = a
+			break
+		}
+	}
+	if err := h.svc.UpdateAssignmentStatus(c.Context(), target.ID, delivery_domain.AssignmentStatusDelivered); err != nil {
+		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+	}
+	return c.JSON(fiber.Map{"message": "order delivered", "assignment_id": target.ID})
+}
+
+// CreditCODWalletByPath adapts /deliveries/riders/:id/cod-wallet/credit
+// (param :id) to CreditCODWallet (param :agentId) via the query string.
+func (h *Handler) CreditCODWalletByPath(c *fiber.Ctx) error {
+	c.Context().URI().QueryArgs().Set("agent_id", c.Params("id"))
+	// CreditCODWallet reads ParamsInt("agentId"); route param is named
+	// :id here, so rewrite by delegating with the param renamed via
+	// a synthetic context value is not possible — instead duplicate the
+	// small logic through the query param fallback:
+	return h.creditCODWalletByQuery(c, c.Params("id"))
+}
+
+func (h *Handler) creditCODWalletByQuery(c *fiber.Ctx, agentIDStr string) error {
+	agentID, err := strconv.ParseInt(agentIDStr, 10, 64)
+	if err != nil {
+		return c.Status(400).JSON(fiber.Map{"error": "Invalid agent ID"})
+	}
+	var req struct {
+		Amount float64 `json:"amount" validate:"required"`
+	}
+	if err := c.BodyParser(&req); err != nil || req.Amount <= 0 {
+		return c.Status(400).JSON(fiber.Map{"error": "amount must be positive"})
+	}
+	wallet, err := h.svc.GetCODWallet(c.Context(), agentID)
+	if err != nil {
+		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+	}
+	if wallet == nil {
+		wallet = &delivery_domain.AgentCODWallet{AgentID: agentID}
+		if err := h.svc.CreateCODWallet(c.Context(), wallet); err != nil {
+			return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+		}
+	}
+	wallet.TotalCashCollected += req.Amount
+	if err := h.svc.UpdateCODWallet(c.Context(), wallet); err != nil {
+		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+	}
+	return c.JSON(wallet)
+}
+
+// DebitCODWallet handles cod-wallet debit aliases.
+func (h *Handler) DebitCODWallet(c *fiber.Ctx) error {
+	agentIDStr := c.Params("id")
+	if agentIDStr == "" {
+		agentIDStr = c.Params("agentId")
+	}
+	agentID, err := strconv.ParseInt(agentIDStr, 10, 64)
+	if err != nil {
+		return c.Status(400).JSON(fiber.Map{"error": "Invalid agent ID"})
+	}
+	var req struct {
+		Amount float64 `json:"amount" validate:"required"`
+	}
+	if err := c.BodyParser(&req); err != nil || req.Amount <= 0 {
+		return c.Status(400).JSON(fiber.Map{"error": "amount must be positive"})
+	}
+	wallet, err := h.svc.GetCODWallet(c.Context(), agentID)
+	if err != nil {
+		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+	}
+	if wallet == nil || wallet.TotalCashCollected < req.Amount {
+		return c.Status(400).JSON(fiber.Map{"error": "insufficient cod wallet balance"})
+	}
+	wallet.TotalCashCollected -= req.Amount
 	if err := h.svc.UpdateCODWallet(c.Context(), wallet); err != nil {
 		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
 	}

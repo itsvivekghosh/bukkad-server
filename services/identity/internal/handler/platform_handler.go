@@ -2,6 +2,7 @@ package handler
 
 import (
 	"github.com/bhukkad/identity/internal/service"
+	piauth "github.com/bhukkad/platform/auth"
 	"github.com/gofiber/fiber/v2"
 )
 
@@ -18,6 +19,8 @@ func (h *PlatformHandler) RegisterRoutes(router fiber.Router) {
 	platform.Get("/status", h.GetPlatformStatus)
 	platform.Get("/cities", h.GetPlatformCities)
 	platform.Get("/tenants/:domain", h.GetTenantByDomain)
+	platform.Post("/cities", piauth.AuthMiddleware(), h.CreateCity)
+	platform.Delete("/cities/:id", piauth.AuthMiddleware(), h.DeleteCity)
 }
 
 func (h *PlatformHandler) GetPlatformStatus(c *fiber.Ctx) error {
@@ -43,4 +46,46 @@ func (h *PlatformHandler) GetTenantByDomain(c *fiber.Ctx) error {
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
 	}
 	return c.JSON(tenant)
+}
+
+func isAdminLocals(c *fiber.Ctx) bool {
+	roles, _ := c.Locals("roles").([]string)
+	for _, r := range roles {
+		if r == "admin" || r == "super_admin" {
+			return true
+		}
+	}
+	return false
+}
+
+// CreateCity handles POST /platform/cities (admin only).
+func (h *PlatformHandler) CreateCity(c *fiber.Ctx) error {
+	if !isAdminLocals(c) {
+		return c.Status(fiber.StatusForbidden).JSON(fiber.Map{"error": "admin role required"})
+	}
+	var req struct {
+		Name string `json:"name"`
+	}
+	if err := c.BodyParser(&req); err != nil || req.Name == "" {
+		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "name is required"})
+	}
+	id, err := h.platformService.CreateCity(c.Context(), req.Name)
+	if err != nil {
+		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+	}
+	if id == "" {
+		return c.Status(fiber.StatusConflict).JSON(fiber.Map{"error": "city already exists"})
+	}
+	return c.Status(fiber.StatusCreated).JSON(fiber.Map{"id": id, "name": req.Name})
+}
+
+// DeleteCity handles DELETE /platform/cities/:id (admin only).
+func (h *PlatformHandler) DeleteCity(c *fiber.Ctx) error {
+	if !isAdminLocals(c) {
+		return c.Status(fiber.StatusForbidden).JSON(fiber.Map{"error": "admin role required"})
+	}
+	if err := h.platformService.DeleteCity(c.Context(), c.Params("id")); err != nil {
+		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+	}
+	return c.JSON(fiber.Map{"message": "city deleted"})
 }

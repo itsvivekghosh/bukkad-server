@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"github.com/bhukkad/engagement/internal/repository"
 	"github.com/bhukkad/engagement/internal/service"
 	"github.com/gofiber/fiber/v2"
 )
@@ -33,6 +34,16 @@ func (c *GrowthController) RegisterRoutes(api fiber.Router) {
 	growth.Get("/campaigns/active", c.GetActiveCampaigns)
 	growth.Get("/campaigns/:campaignId", c.GetCampaign)
 	growth.Get("/campaigns/best-discount", c.GetBestDiscount)
+	growth.Get("/campaigns/:id", c.GetCampaign)
+
+	// Java-path aliases (top-level /campaigns, /customers/...)
+	campaigns := api.Group("/campaigns")
+	campaigns.Get("/active", c.GetActiveCampaigns)
+	campaigns.Get("/best-discount", c.GetBestDiscount)
+	campaigns.Get("/:id", c.GetCampaign)
+	api.Get("/customers/:customerId/loyalty/calculate", c.CalculateLoyalty)
+	api.Get("/customers/:customerId/referral/stats", c.GetReferralStats)
+	api.Get("/customers/:customerId/referral/history", c.GetReferralHistory)
 
 	// Growth metrics
 	growth.Get("/metrics/overview", c.GetGrowthOverview)
@@ -138,6 +149,9 @@ func (c *GrowthController) GetActiveCampaigns(ctx *fiber.Ctx) error {
 	campaigns, err := c.service.GetActiveCampaigns(ctx.Context())
 	if err != nil {
 		return ctx.Status(500).JSON(fiber.Map{"error": err.Error()})
+	}
+	if campaigns == nil {
+		campaigns = []*repository.Campaign{}
 	}
 	return ctx.JSON(fiber.Map{"campaigns": campaigns})
 }

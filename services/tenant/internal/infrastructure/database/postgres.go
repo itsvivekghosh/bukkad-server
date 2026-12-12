@@ -2,6 +2,7 @@ package database
 
 import (
 	"fmt"
+	"os"
 
 	"github.com/bhukkad/tenant/internal/config"
 	"gorm.io/driver/postgres"
@@ -14,8 +15,11 @@ func NewPostgresDB(cfg config.DatabaseConfig) (*gorm.DB, error) {
 		cfg.Host, cfg.Port, cfg.User, cfg.Password, cfg.Database, cfg.SSLMode,
 	)
 
+	// Prepared statements are incompatible with PgBouncer transaction
+	// pooling (server connections are reassigned per transaction).
+	prepareStmt := os.Getenv("PGBOUNCER_TRANSACTION_MODE") != "true"
 	db, err := gorm.Open(postgres.Open(dsn), &gorm.Config{
-		PrepareStmt:            true,
+		PrepareStmt:            prepareStmt,
 		SkipDefaultTransaction: true,
 	})
 	if err != nil {
@@ -38,6 +42,6 @@ func NewPostgresDB(cfg config.DatabaseConfig) (*gorm.DB, error) {
 func RunMigrations(db *gorm.DB) error {
 	// Auto-migrate schema
 	return db.AutoMigrate(
-		// Entities will be migrated here
+	// Entities will be migrated here
 	)
 }

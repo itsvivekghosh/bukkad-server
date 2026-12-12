@@ -2,11 +2,26 @@ package jwt
 
 import (
 	"context"
+	"crypto/rsa"
+	"crypto/x509"
+	"encoding/pem"
 	"errors"
+	"os"
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
 )
+
+type Claims struct {
+	UserID      string            `json:"user_id,omitempty"`
+	TenantID    string            `json:"tenant_id,omitempty"`
+	Email       string            `json:"email,omitempty"`
+	Role        string            `json:"role,omitempty"`
+	Roles       []string          `json:"roles,omitempty"`
+	Permissions []string          `json:"permissions,omitempty"`
+	Metadata    map[string]string `json:"metadata,omitempty"`
+	jwt.RegisteredClaims
+}
 
 var (
 	ErrInvalidSigningMethod = errors.New("unexpected signing method")
@@ -27,87 +42,110 @@ type TokenService interface {
 var defaultTokenService TokenService
 
 func init() {
-	defaultTokenService = NewTokenService("default-secret", "bhukkad-auth", "bhukkad-api", 15*time.Minute, 7*24*time.Hour)
+	key := os.Getenv("JWT_PRIVATE_KEY")
+	if key == "" {
+		key = os.Getenv("JWT_SIGNING_KEY")
+	}
+	if key == "" {
+		key = "default-secret"
+	}
+	issuer := os.Getenv("JWT_ISSUER")
+	if issuer == "" {
+		issuer = "bhukkad-auth"
+	}
+	audience := os.Getenv("JWT_AUDIENCE")
+	if audience == "" {
+		audience = "bhukkad-api"
+	}
+	defaultTokenService = NewTokenService(key, issuer, audience, 15*time.Minute, 7*24*time.Hour)
 }
 
-func GenerateTokenPair(ctx context.Context, claims *Claims) (string, string, error) {
-	return defaultTokenService.GenerateTokenPair(ctx, claims)
-}
-
-func ValidateAccessToken(ctx context.Context, tokenString string) (*Claims, error) {
-	return defaultTokenService.ValidateAccessToken(ctx, tokenString)
-}
-
-func ValidateRefreshToken(ctx context.Context, tokenString string) (*Claims, error) {
-	return defaultTokenService.ValidateRefreshToken(ctx, tokenString)
-}
-
-func GenerateAccessToken(ctx context.Context, claims *Claims) (string, error) {
-	return defaultTokenService.GenerateAccessToken(ctx, claims)
-}
-
-func GenerateRefreshToken(ctx context.Context, claims *Claims) (string, error) {
-	return defaultTokenService.GenerateRefreshToken(ctx, claims)
+func GetTokenService() TokenService {
+	return defaultTokenService
 }
 
 type tokenService struct {
-	signingKey []byte
-	issuer     string
-	audience   string
-	accessTTL  time.Duration
-	refreshTTL time.Duration
+	signingKey    *rsa.PrivateKey
+	verifyingKey  *rsa.PublicKey
+	signingMethod jwt.SigningMethod
+	issuer        string
+	audience      string
+	accessExpiry  time.Duration
+	refreshExpiry time.Duration
 }
 
-func NewTokenService(signingKey, issuer, audience string, accessTTL, refreshTTL time.Duration) TokenService {
-	return &tokenService{
-		signingKey: []byte(signingKey),
-		issuer:     issuer,
-		audience:   audience,
-		accessTTL:  accessTTL,
-		refreshTTL: refreshTTL,
+func NewTokenService(signingKeyPEM, issuer, audience string, accessExpiry, refreshExpiry time.Duration) TokenService {
+	var signingKey *rsa.PrivateKey
+	block, _ := pem.Decode([]byte(signingKeyPEM))
+	if block != nil {
+		signingKey, _ = x509.ParsePKCS1PrivateKey(block.Bytes)
 	}
+	if signingKey == nil {
+		// Fallback to HS256 if no RSA key
+		return &tokenService{
+			signingMethod: jwt.SigningMethodHS256,
+			issuer:        "bhukkad-auth",
+			audience:      "bhukkad-api",
+			accessExpiry:  15 * time.Minute,
+			refreshExpiry: 7 * 24 * time.Hour,
+		}
+	}
+	return &tokenService{
+		signingKey:    signingKey,
+		verifyingKey:  &signingKey.PublicKey,
+		signingMethod: jwt.SigningMethodRS256,
+		issuer:        issuer,
+		audience:      audience,
+		accessExpiry:  accessExpiry,
+		refreshExpiry: refreshExpiry,
+	}
+}
+
+func (s *tokenService) sign(claims Claims) (string, error) {
+	tok := jwt.NewWithClaims(s.signingMethod, claims)
+	return tok.SignedString(s.signingKey)
 }
 
 func (s *tokenService) GenerateTokenPair(ctx context.Context, claims *Claims) (string, string, error) {
-	// Generate access token
+	now := time.Now()
 	accessClaims := Claims{
-		UserID:       claims.UserID,
-		TenantID:     claims.TenantID,
-		Email:        claims.Email,
-		Roles:        claims.Roles,
-		Permissions:  claims.Permissions,
+		UserID:      claims.UserID,
+		Email:       claims.Email,
+		Role:        claims.Role,
+		Roles:       claims.Roles,
+		Permissions: claims.Permissions,
+		Metadata:    claims.Metadata,
 		RegisteredClaims: jwt.RegisteredClaims{
-			ExpiresAt: jwt.NewNumericDate(time.Now().Add(s.accessTTL)),
-			IssuedAt:  jwt.NewNumericDate(time.Now()),
-			NotBefore: jwt.NewNumericDate(time.Now()),
-			Issuer:    s.issuer,
 			Subject:   claims.UserID,
+			Issuer:    s.issuer,
 			Audience:  jwt.ClaimStrings{s.audience},
+			ExpiresAt: jwt.NewNumericDate(now.Add(s.accessExpiry)),
+			IssuedAt:  jwt.NewNumericDate(now),
+			NotBefore: jwt.NewNumericDate(now),
 		},
 	}
-
-	accessToken := jwt.NewWithClaims(jwt.SigningMethodRS256, accessClaims)
-	accessTokenString, err := accessToken.SignedString(s.signingKey)
+	accessTokenString, err := s.sign(accessClaims)
 	if err != nil {
 		return "", "", err
 	}
 
-	// Generate refresh token
 	refreshClaims := Claims{
-		UserID:       claims.UserID,
-		TenantID:     claims.TenantID,
+		UserID:      claims.UserID,
+		Email:       claims.Email,
+		Role:        claims.Role,
+		Roles:       claims.Roles,
+		Permissions: claims.Permissions,
+		Metadata:    claims.Metadata,
 		RegisteredClaims: jwt.RegisteredClaims{
-			ExpiresAt: jwt.NewNumericDate(time.Now().Add(s.refreshTTL)),
-			IssuedAt:  jwt.NewNumericDate(time.Now()),
-			NotBefore: jwt.NewNumericDate(time.Now()),
-			Issuer:    s.issuer,
 			Subject:   claims.UserID,
+			Issuer:    s.issuer,
 			Audience:  jwt.ClaimStrings{s.audience},
+			ExpiresAt: jwt.NewNumericDate(now.Add(s.refreshExpiry)),
+			IssuedAt:  jwt.NewNumericDate(now),
+			NotBefore: jwt.NewNumericDate(now),
 		},
 	}
-
-	refreshToken := jwt.NewWithClaims(jwt.SigningMethodRS256, refreshClaims)
-	refreshTokenString, err := refreshToken.SignedString(s.signingKey)
+	refreshTokenString, err := s.sign(refreshClaims)
 	if err != nil {
 		return "", "", err
 	}
@@ -116,95 +154,73 @@ func (s *tokenService) GenerateTokenPair(ctx context.Context, claims *Claims) (s
 }
 
 func (s *tokenService) ValidateAccessToken(ctx context.Context, tokenString string) (*Claims, error) {
-	token, err := jwt.ParseWithClaims(tokenString, &Claims{}, func(token *jwt.Token) (interface{}, error) {
-		if _, ok := token.Method.(*jwt.SigningMethodRSA); !ok {
-			return nil, ErrInvalidSigningMethod
-		}
-		return s.signingKey, nil
-	}, jwt.WithValidMethods([]string{"RS256", "RS384", "RS512"}))
-
-	if err != nil {
-		return nil, err
-	}
-
-	claims, ok := token.Claims.(*Claims)
-	if !ok || !token.Valid {
-		return nil, ErrInvalidToken
-	}
-
-	// Validate standard claims
-	if claims.Issuer != s.issuer {
-		return nil, ErrInvalidIssuer
-	}
-	found := false
-	for _, aud := range claims.Audience {
-		if aud == s.audience {
-			found = true
-			break
-		}
-	}
-	if !found {
-		return nil, ErrInvalidAudience
-	}
-
-	return claims, nil
+	return s.validateToken(ctx, tokenString, s.accessExpiry)
 }
 
 func (s *tokenService) ValidateRefreshToken(ctx context.Context, tokenString string) (*Claims, error) {
-	token, err := jwt.ParseWithClaims(tokenString, &Claims{}, func(token *jwt.Token) (interface{}, error) {
-		if _, ok := token.Method.(*jwt.SigningMethodRSA); !ok {
-			return nil, ErrInvalidSigningMethod
-		}
-		return s.signingKey, nil
-	}, jwt.WithValidMethods([]string{"RS256", "RS384", "RS512"}))
-
-	if err != nil {
-		return nil, err
-	}
-
-	claims, ok := token.Claims.(*Claims)
-	if !ok || !token.Valid {
-		return nil, ErrInvalidToken
-	}
-
-	return claims, nil
+	return s.validateToken(ctx, tokenString, s.refreshExpiry)
 }
 
 func (s *tokenService) GenerateAccessToken(ctx context.Context, claims *Claims) (string, error) {
+	now := time.Now()
 	accessClaims := Claims{
-		UserID:       claims.UserID,
-		TenantID:     claims.TenantID,
-		Email:        claims.Email,
-		Roles:        claims.Roles,
-		Permissions:  claims.Permissions,
+		UserID:      claims.UserID,
+		Email:       claims.Email,
+		Role:        claims.Role,
+		Roles:       claims.Roles,
+		Permissions: claims.Permissions,
+		Metadata:    claims.Metadata,
 		RegisteredClaims: jwt.RegisteredClaims{
-			ExpiresAt: jwt.NewNumericDate(time.Now().Add(s.accessTTL)),
-			IssuedAt:  jwt.NewNumericDate(time.Now()),
-			NotBefore: jwt.NewNumericDate(time.Now()),
-			Issuer:    s.issuer,
 			Subject:   claims.UserID,
+			Issuer:    s.issuer,
 			Audience:  jwt.ClaimStrings{s.audience},
+			ExpiresAt: jwt.NewNumericDate(now.Add(s.accessExpiry)),
+			IssuedAt:  jwt.NewNumericDate(now),
+			NotBefore: jwt.NewNumericDate(now),
 		},
 	}
-
-	accessToken := jwt.NewWithClaims(jwt.SigningMethodRS256, accessClaims)
-	return accessToken.SignedString(s.signingKey)
+	return s.sign(accessClaims)
 }
 
 func (s *tokenService) GenerateRefreshToken(ctx context.Context, claims *Claims) (string, error) {
+	now := time.Now()
 	refreshClaims := Claims{
-		UserID:       claims.UserID,
-		TenantID:     claims.TenantID,
+		UserID:      claims.UserID,
+		Email:       claims.Email,
+		Role:        claims.Role,
+		Roles:       claims.Roles,
+		Permissions: claims.Permissions,
+		Metadata:    claims.Metadata,
 		RegisteredClaims: jwt.RegisteredClaims{
-			ExpiresAt: jwt.NewNumericDate(time.Now().Add(s.refreshTTL)),
-			IssuedAt:  jwt.NewNumericDate(time.Now()),
-			NotBefore: jwt.NewNumericDate(time.Now()),
-			Issuer:    s.issuer,
 			Subject:   claims.UserID,
+			Issuer:    s.issuer,
 			Audience:  jwt.ClaimStrings{s.audience},
+			ExpiresAt: jwt.NewNumericDate(now.Add(s.refreshExpiry)),
+			IssuedAt:  jwt.NewNumericDate(now),
+			NotBefore: jwt.NewNumericDate(now),
 		},
 	}
+	return s.sign(refreshClaims)
+}
 
-	refreshToken := jwt.NewWithClaims(jwt.SigningMethodRS256, refreshClaims)
-	return refreshToken.SignedString(s.signingKey)
+func (s *tokenService) validateToken(ctx context.Context, tokenString string, expectedExpiry time.Duration) (*Claims, error) {
+	token, err := jwt.ParseWithClaims(tokenString, &Claims{}, func(token *jwt.Token) (interface{}, error) {
+		if token.Method != s.signingMethod {
+			return nil, ErrInvalidSigningMethod
+		}
+		if s.signingMethod == jwt.SigningMethodRS256 {
+			return s.verifyingKey, nil
+		}
+		return []byte(os.Getenv("JWT_SIGNING_KEY")), nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	if claims, ok := token.Claims.(*Claims); ok && token.Valid {
+		if claims.UserID == "" {
+			claims.UserID = claims.Subject
+		}
+		return claims, nil
+	}
+	return nil, ErrInvalidToken
 }

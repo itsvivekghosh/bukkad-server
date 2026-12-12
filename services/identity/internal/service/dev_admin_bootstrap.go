@@ -3,12 +3,12 @@ package service
 import (
 	"context"
 	"fmt"
+	"os"
 
-	"github.com/bhukkad/identity/internal/model"
 	"github.com/bhukkad/identity/internal/repository"
+	"golang.org/x/crypto/bcrypt"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
-	"golang.org/x/crypto/bcrypt"
 )
 
 type DevAdminBootstrap struct {
@@ -56,6 +56,10 @@ func (b *DevAdminBootstrap) Initialize(ctx context.Context) error {
 	return nil
 }
 
+func isDevelopmentMode() bool {
+	return os.Getenv("DEV_MODE") == "true"
+}
+
 func (b *DevAdminBootstrap) createDefaultAdmin(ctx context.Context) error {
 	adminEmail := "admin@bhukkad.local"
 	adminPassword := "admin123"
@@ -75,7 +79,7 @@ func (b *DevAdminBootstrap) createDefaultAdmin(ctx context.Context) error {
 
 	// Insert admin user
 	_, err = b.db.Exec(ctx,
-		`INSERT INTO users (id, email, password_hash, first_name, last_name, is_verified, is_active, mfa_enabled, roles, permissions, created_at, updated_at)
+		`INSERT INTO users (id_uuid, email, password_hash, first_name, last_name, is_verified, is_active, mfa_enabled, roles, permissions, created_at, updated_at)
 		 VALUES ($1, $2, $3, $4, $5, true, true, false, $6, $7, NOW(), NOW())
 		 ON CONFLICT (email) DO NOTHING`,
 		uuid.New(), adminEmail, string(hash), "Admin", "User", []string{"admin"}, []string{"*"})
@@ -116,38 +120,22 @@ func (b *DevAdminBootstrap) createDefaultTenant(ctx context.Context) error {
 }
 
 func (b *DevAdminBootstrap) createDefaultAffiliateCode(ctx context.Context) error {
-	// Get admin user ID
+	// Get admin user
 	admin, err := b.userRepo.GetUserByEmail(ctx, "admin@bhukkad.local")
 	if err != nil {
 		return fmt.Errorf("failed to get admin user: %w", err)
 	}
 
-	// Check if affiliate code already exists
-	var exists bool
-	err = b.db.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM affiliate_codes WHERE user_id = $1 AND code = 'ADMIN')", admin.ID).Scan(&exists)
+	// Create affiliate code
+	code := "ADMIN2024"
+	_, err = b.db.Exec(ctx,
+		`INSERT INTO affiliate_codes (id, user_id, code, commission_rate, max_uses, current_uses, status, created_at, updated_at)
+		 VALUES ($1, $2, $3, 0.10, 1000, 0, 'active', NOW(), NOW())
+		 ON CONFLICT (code) DO NOTHING`,
+		uuid.New(), admin.ID, code)
 	if err != nil {
-		return fmt.Errorf("failed to check affiliate code: %w", err)
-	}
-	if exists {
-		return nil
-	}
-
-	// Create default affiliate code for admin
-	_, err = b.affiliateRepo.CreateAffiliateCode(ctx, &model.AffiliateCode{
-		UserID:         admin.ID,
-		Code:           "ADMIN",
-		Name:           "Admin Referral",
-		CommissionRate: 0.10,
-		IsActive:       true,
-	})
-	if err != nil {
-		return fmt.Errorf("failed to create admin affiliate code: %w", err)
+		return fmt.Errorf("failed to create affiliate code: %w", err)
 	}
 
 	return nil
-}
-
-func isDevelopmentMode() bool {
-	// Check environment variable
-	return true // For now, always run in development
 }

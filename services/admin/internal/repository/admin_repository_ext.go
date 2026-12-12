@@ -14,17 +14,40 @@ const adminUserColumns = `id, email, username, password_hash, first_name, last_n
 
 func scanAdminUser(row interface{ Scan(...interface{}) error }) (*model.AdminUser, error) {
 	var u model.AdminUser
-	var permissions []byte
+	// permissions may be TEXT[] (shared/legacy DB) or JSONB (fresh admin DB);
+	// scan generically and normalize instead of assuming []byte JSON.
+	var permissionsRaw interface{}
 	if err := row.Scan(
 		&u.ID, &u.Email, &u.Username, &u.PasswordHash, &u.FirstName, &u.LastName,
-		&u.Role, &permissions, &u.IsActive, &u.LastLoginAt, &u.CreatedAt, &u.UpdatedAt,
+		&u.Role, &permissionsRaw, &u.IsActive, &u.LastLoginAt, &u.CreatedAt, &u.UpdatedAt,
 	); err != nil {
 		return nil, err
 	}
-	if len(permissions) > 0 {
-		if err := json.Unmarshal(permissions, &u.Permissions); err != nil {
-			return nil, err
+	switch v := permissionsRaw.(type) {
+	case nil:
+		// leave empty
+	case []interface{}:
+		for _, e := range v {
+			if s, ok := e.(string); ok {
+				u.Permissions = append(u.Permissions, s)
+			}
 		}
+	case []string:
+		u.Permissions = v
+	case []byte:
+		if len(v) > 0 {
+			if err := json.Unmarshal(v, &u.Permissions); err != nil {
+				return nil, err
+			}
+		}
+	case string:
+		if v != "" {
+			if err := json.Unmarshal([]byte(v), &u.Permissions); err != nil {
+				return nil, err
+			}
+		}
+	default:
+		return nil, fmt.Errorf("unsupported permissions column type %T", v)
 	}
 	return &u, nil
 }

@@ -15,15 +15,15 @@ import (
 )
 
 type Service struct {
-	repo            *payment_repo.Repository
-	kafka           *kafka.Producer
-	redis           *redis.Client
-	disputeService  *DisputeService
-	dunningService  *DunningService
+	repo              *payment_repo.Repository
+	kafka             *kafka.Producer
+	redis             *redis.Client
+	disputeService    *DisputeService
+	dunningService    *DunningService
 	settlementService *SettlementService
 	commissionService *CommissionTierService
-	webhookService  *WebhookService
-	walletService   *WalletService
+	webhookService    *WebhookService
+	walletService     *WalletService
 }
 
 func NewService(repo *payment_repo.Repository, kafkaProducer *kafka.Producer, redisClient *redis.Client) *Service {
@@ -62,16 +62,16 @@ func (s *Service) CreatePayment(ctx context.Context, req *payment_domain.Payment
 	}
 
 	p := &payment_domain.Payment{
-		OrderID:         req.OrderID,
-		CustomerID:      req.CustomerID,
-		Amount:          req.Amount,
-		Currency:        req.Currency,
-		Status:          payment_domain.PaymentStatusPending,
-		Purpose:         req.Purpose,
-		PaymentMethod:   req.PaymentMethod,
-		WalletAmount:    req.WalletAmount,
-		GatewayAmount:   req.GatewayAmount,
-		IdempotencyKey:  req.IdempotencyKey,
+		OrderID:        req.OrderID,
+		CustomerID:     req.CustomerID,
+		Amount:         req.Amount,
+		Currency:       req.Currency,
+		Status:         payment_domain.PaymentStatusPending,
+		Purpose:        req.Purpose,
+		PaymentMethod:  req.PaymentMethod,
+		WalletAmount:   req.WalletAmount,
+		GatewayAmount:  req.GatewayAmount,
+		IdempotencyKey: req.IdempotencyKey,
 	}
 
 	created, err := s.repo.CreatePayment(ctx, p)
@@ -125,11 +125,11 @@ func (s *Service) CompletePayment(ctx context.Context, paymentID int64, provider
 	if p.WalletAmount.GreaterThan(decimal.Zero) {
 		s.repo.UpdateWalletBalance(ctx, p.CustomerID, p.WalletAmount.Neg())
 		s.repo.CreateWalletTransaction(ctx, &payment_domain.WalletTransaction{
-			CustomerID:  p.CustomerID,
-			Type:        "DEBIT",
-			Amount:      p.WalletAmount,
+			CustomerID:   p.CustomerID,
+			Type:         "DEBIT",
+			Amount:       p.WalletAmount,
 			BalanceAfter: decimal.Zero,
-			Reference:   fmt.Sprintf("PAYMENT:%d", p.ID),
+			Reference:    fmt.Sprintf("PAYMENT:%d", p.ID),
 		})
 	}
 
@@ -249,11 +249,11 @@ func (s *Service) RefundPayment(ctx context.Context, paymentID int64, amount dec
 	if p.WalletAmount.GreaterThan(decimal.Zero) {
 		s.repo.UpdateWalletBalance(ctx, p.CustomerID, amount)
 		s.repo.CreateWalletTransaction(ctx, &payment_domain.WalletTransaction{
-			CustomerID:  p.CustomerID,
-			Type:        "CREDIT",
-			Amount:      amount,
+			CustomerID:   p.CustomerID,
+			Type:         "CREDIT",
+			Amount:       amount,
 			BalanceAfter: decimal.Zero,
-			Reference:   fmt.Sprintf("REFUND:%d", p.ID),
+			Reference:    fmt.Sprintf("REFUND:%d", p.ID),
 		})
 	}
 
@@ -277,16 +277,37 @@ func (s *Service) GetWalletBalance(ctx context.Context, customerID int64) (*deci
 
 func (s *Service) TopUpWallet(ctx context.Context, customerID int64, amount decimal.Decimal, paymentMethod string) error {
 	tx := &payment_domain.WalletTransaction{
-		CustomerID:  customerID,
-		Type:        "CREDIT",
-		Amount:      amount,
+		CustomerID:   customerID,
+		Type:         "CREDIT",
+		Amount:       amount,
 		BalanceAfter: decimal.Zero,
-		Reference:   fmt.Sprintf("TOPUP:%s", paymentMethod),
+		Reference:    fmt.Sprintf("TOPUP:%s", paymentMethod),
 	}
 	if err := s.repo.CreateWalletTransaction(ctx, tx); err != nil {
 		return err
 	}
 	return s.repo.UpdateWalletBalance(ctx, customerID, amount)
+}
+
+// DebitWallet deducts amount from a customer's wallet with an audit row.
+func (s *Service) DebitWallet(ctx context.Context, customerID int64, amount decimal.Decimal, reference string) error {
+	balance, err := s.repo.GetWalletBalance(ctx, customerID)
+	if err != nil {
+		return err
+	}
+	if balance.LessThan(amount) {
+		return fmt.Errorf("insufficient wallet balance")
+	}
+	if err := s.repo.UpdateWalletBalance(ctx, customerID, amount.Neg()); err != nil {
+		return err
+	}
+	return s.repo.CreateWalletTransaction(ctx, &payment_domain.WalletTransaction{
+		CustomerID:   customerID,
+		Type:         "DEBIT",
+		Amount:       amount,
+		BalanceAfter: balance.Sub(amount),
+		Reference:    reference,
+	})
 }
 
 func (s *Service) GetWalletTransactions(ctx context.Context, customerID int64, limit, offset int) ([]*payment_domain.WalletTransaction, error) {
@@ -307,11 +328,11 @@ func (s *Service) processWalletPayment(ctx context.Context, customerID int64, am
 	}
 
 	return s.repo.CreateWalletTransaction(ctx, &payment_domain.WalletTransaction{
-		CustomerID:  customerID,
-		Type:        "DEBIT",
-		Amount:      amount,
+		CustomerID:   customerID,
+		Type:         "DEBIT",
+		Amount:       amount,
 		BalanceAfter: balance.Sub(amount),
-		Reference:   "WALLET_PAYMENT",
+		Reference:    "WALLET_PAYMENT",
 	})
 }
 
@@ -395,6 +416,23 @@ func (s *Service) GetRestaurantSettlements(ctx context.Context, runID int64) ([]
 }
 
 // Commission methods
+func (s *Service) GetWalletTransactionsCursor(ctx context.Context, customerID, cursorID int64, limit int) ([]*payment_domain.WalletTransaction, error) {
+	return s.repo.ListWalletTransactionsCursor(ctx, customerID, cursorID, limit)
+}
+
+func (s *Service) ListPendingDunningRuns(ctx context.Context, limit int) ([]*payment_domain.DunningRun, error) {
+	return s.repo.ListPendingDunningRuns(ctx, limit)
+}
+
+func (s *Service) GetRestaurantCommission(ctx context.Context, restaurantUUID string) (float64, bool, error) {
+	return s.repo.GetRestaurantCommission(ctx, restaurantUUID)
+}
+
+// ProcessDueDunningRuns delegates to the dunning service.
+func (s *Service) ProcessDueDunningRuns(ctx context.Context) error {
+	return s.dunningService.ProcessDueRuns(ctx)
+}
+
 func (s *Service) CreateCommissionTier(ctx context.Context, c *payment_domain.CommissionTier) (*payment_domain.CommissionTier, error) {
 	return s.commissionService.CreateTier(ctx, c)
 }

@@ -9,34 +9,35 @@ import (
 
 // Restaurant represents a restaurant
 type Restaurant struct {
-	ID             uuid.UUID        `json:"id" db:"id"`
-	Name           string           `json:"name" db:"name"`
-	Description    *string          `json:"description,omitempty" db:"description"`
-	Address        string           `json:"address" db:"address"`
-	City           string           `json:"city" db:"city"`
-	State          string           `json:"state" db:"state"`
-	Pincode        *string          `json:"pincode,omitempty" db:"pincode"`
-	Latitude       *decimal.Decimal `json:"latitude,omitempty" db:"latitude"`
-	Longitude      *decimal.Decimal `json:"longitude,omitempty" db:"longitude"`
-	Phone          *string          `json:"phone,omitempty" db:"phone"`
-	Email          *string          `json:"email,omitempty" db:"email"`
-	ImageURL       *string          `json:"image_url,omitempty" db:"image_url"`
-	IsActive       bool             `json:"is_active" db:"is_active"`
-	IsOpen         bool             `json:"is_open" db:"is_open"`
-	Rating         *decimal.Decimal `json:"rating,omitempty" db:"rating"`
-	ReviewCount    *int             `json:"review_count,omitempty" db:"review_count"`
-	MinOrder       *decimal.Decimal `json:"min_order,omitempty" db:"min_order"`
-	DeliveryFee    *decimal.Decimal `json:"delivery_fee,omitempty" db:"delivery_fee"`
-	DeliveryTime   *int             `json:"delivery_time,omitempty" db:"delivery_time"`
-	Cuisines       []string         `json:"cuisines,omitempty" db:"cuisines"`
-	Tags           []string         `json:"tags,omitempty" db:"tags"`
-	OpeningHours   *string          `json:"opening_hours,omitempty" db:"opening_hours"`
-	OwnerID        *int64           `json:"owner_id,omitempty" db:"owner_id"`
-	BusyMode       bool             `json:"busy_mode" db:"busy_mode"`
-	BusyUntil      *time.Time       `json:"busy_until,omitempty" db:"busy_until"`
-	CommissionRate *decimal.Decimal `json:"commission_rate,omitempty" db:"commission_rate"`
-	CreatedAt      time.Time        `json:"created_at" db:"created_at"`
-	UpdatedAt      time.Time        `json:"updated_at" db:"updated_at"`
+	ID               uuid.UUID        `json:"id" db:"id"`
+	Name             string           `json:"name" db:"name"`
+	Description      *string          `json:"description,omitempty" db:"description"`
+	Address          string           `json:"address" db:"address"`
+	City             string           `json:"city" db:"city"`
+	State            string           `json:"state" db:"state"`
+	Pincode          *string          `json:"pincode,omitempty" db:"pincode"`
+	Latitude         *decimal.Decimal `json:"latitude,omitempty" db:"latitude"`
+	Longitude        *decimal.Decimal `json:"longitude,omitempty" db:"longitude"`
+	Phone            *string          `json:"phone,omitempty" db:"phone"`
+	Email            *string          `json:"email,omitempty" db:"email"`
+	ImageURL         *string          `json:"image_url,omitempty" db:"image_url"`
+	IsActive         bool             `json:"is_active" db:"is_active"`
+	IsOpen           bool             `json:"is_open" db:"is_open"`
+	Rating           *decimal.Decimal `json:"rating,omitempty" db:"rating"`
+	ReviewCount      *int             `json:"review_count,omitempty" db:"review_count"`
+	MinOrder         *decimal.Decimal `json:"min_order,omitempty" db:"min_order"`
+	DeliveryFee      *decimal.Decimal `json:"delivery_fee,omitempty" db:"delivery_fee"`
+	DeliveryTime     *int             `json:"delivery_time,omitempty" db:"delivery_time"`
+	Cuisines         []string         `json:"cuisines,omitempty" db:"cuisines"`
+	Tags             []string         `json:"tags,omitempty" db:"tags"`
+	OpeningHours     *string          `json:"opening_hours,omitempty" db:"opening_hours"`
+	OwnerID          *int64           `json:"owner_id,omitempty" db:"owner_id"`
+	BusyMode         bool             `json:"busy_mode" db:"busy_mode"`
+	BusyUntil        *time.Time       `json:"busy_until,omitempty" db:"busy_until"`
+	CommissionRate   *decimal.Decimal `json:"commission_rate,omitempty" db:"commission_rate"`
+	OnboardingStatus *string          `json:"onboarding_status,omitempty" db:"onboarding_status"`
+	CreatedAt        time.Time        `json:"created_at" db:"created_at"`
+	UpdatedAt        time.Time        `json:"updated_at" db:"updated_at"`
 }
 
 // Customer represents a restaurant customer/owner

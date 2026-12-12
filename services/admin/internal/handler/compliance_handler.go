@@ -30,6 +30,10 @@ func (h *ComplianceHandler) RegisterRoutes(router fiber.Router) {
 	compliance := router.Group("/compliance")
 	compliance.Get("/audit-logs", h.SearchAuditLogs)
 	compliance.Get("/audit-logs/export", h.ExportAuditLogs)
+
+	// Java-path alias: GET /admin/audit
+	adminAlias := router.Group("/admin")
+	adminAlias.Get("/audit", h.SearchAuditLogs)
 }
 
 func (h *ComplianceHandler) auditFilter(c *fiber.Ctx) model.ComplianceAuditFilter {

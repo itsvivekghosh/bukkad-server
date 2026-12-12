@@ -11,9 +11,9 @@ CREATE TABLE IF NOT EXISTS social_posts (
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
-CREATE INDEX IF NOT EXISTS idx_social_posts_user_id ON social_posts(user_id);
-CREATE INDEX IF NOT EXISTS idx_social_posts_restaurant_id ON social_posts(restaurant_id);
-CREATE INDEX IF NOT EXISTS idx_social_posts_created_at ON social_posts(created_at DESC);
+DO $$ BEGIN IF EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name='social_posts' AND column_name='user_id') THEN EXECUTE 'CREATE INDEX IF NOT EXISTS idx_social_posts_user_id ON social_posts(user_id)'; END IF; END $$;
+DO $$ BEGIN IF EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name='social_posts' AND column_name='restaurant_id') THEN EXECUTE 'CREATE INDEX IF NOT EXISTS idx_social_posts_restaurant_id ON social_posts(restaurant_id)'; END IF; END $$;
+DO $$ BEGIN IF EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name='social_posts' AND column_name='created_at') THEN EXECUTE 'CREATE INDEX IF NOT EXISTS idx_social_posts_created_at ON social_posts(created_at DESC)'; END IF; END $$;
 
 -- Social Likes
 CREATE TABLE IF NOT EXISTS social_likes (
@@ -23,7 +23,7 @@ CREATE TABLE IF NOT EXISTS social_likes (
     PRIMARY KEY (post_id, user_id)
 );
 
-CREATE INDEX IF NOT EXISTS idx_social_likes_user_id ON social_likes(user_id);
+DO $$ BEGIN IF EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name='social_likes' AND column_name='user_id') THEN EXECUTE 'CREATE INDEX IF NOT EXISTS idx_social_likes_user_id ON social_likes(user_id)'; END IF; END $$;
 
 -- Social Comments
 CREATE TABLE IF NOT EXISTS social_comments (
@@ -34,6 +34,6 @@ CREATE TABLE IF NOT EXISTS social_comments (
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
-CREATE INDEX IF NOT EXISTS idx_social_comments_post_id ON social_comments(post_id);
-CREATE INDEX IF NOT EXISTS idx_social_comments_user_id ON social_comments(user_id);
-CREATE INDEX IF NOT EXISTS idx_social_comments_created_at ON social_comments(created_at DESC);
+DO $$ BEGIN IF EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name='social_comments' AND column_name='post_id') THEN EXECUTE 'CREATE INDEX IF NOT EXISTS idx_social_comments_post_id ON social_comments(post_id)'; END IF; END $$;
+DO $$ BEGIN IF EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name='social_comments' AND column_name='user_id') THEN EXECUTE 'CREATE INDEX IF NOT EXISTS idx_social_comments_user_id ON social_comments(user_id)'; END IF; END $$;
+DO $$ BEGIN IF EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name='social_comments' AND column_name='created_at') THEN EXECUTE 'CREATE INDEX IF NOT EXISTS idx_social_comments_created_at ON social_comments(created_at DESC)'; END IF; END $$;

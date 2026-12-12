@@ -5,9 +5,9 @@ import (
 	"fmt"
 	"net/http"
 
+	"github.com/bhukkad/platform/database/gormx/plugin"
 	"github.com/gofiber/fiber/v2"
 	"github.com/google/uuid"
-	"github.com/bhukkad/platform/database/gormx/plugin"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
@@ -23,11 +23,11 @@ import (
 )
 
 type TracerConfig struct {
-	ServiceName        string
-	ServiceVersion     string
-	Environment        string
-	OTLPEndpoint       string
-	SampleRate         float64
+	ServiceName          string
+	ServiceVersion       string
+	Environment          string
+	OTLPEndpoint         string
+	SampleRate           float64
 	EnableStdoutExporter bool
 }
 
@@ -36,6 +36,14 @@ type TracerProvider struct {
 }
 
 func InitTracer(cfg TracerConfig) (*TracerProvider, error) {
+	// Default to 5% sampling when unset (0 would disable root sampling
+	// entirely); override explicitly for full-fidelity debugging.
+	if cfg.SampleRate <= 0 {
+		cfg.SampleRate = 0.05
+	}
+	if cfg.SampleRate > 1 {
+		cfg.SampleRate = 1
+	}
 	var exporters []sdktrace.SpanExporter
 
 	// OTLP HTTP exporter
@@ -317,6 +325,7 @@ func StartRedisSpan(ctx context.Context, operation string) (context.Context, tra
 		),
 	)
 }
+
 // metadataCarrier wraps metadata.MD to implement propagation.TextMapCarrier
 type metadataCarrier struct {
 	metadata.MD

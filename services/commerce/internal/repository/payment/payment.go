@@ -2,6 +2,7 @@ package payment
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -39,7 +40,7 @@ func (r *Repository) CreatePayment(ctx context.Context, p *payment.Payment) (*pa
 }
 
 func (r *Repository) GetPaymentByID(ctx context.Context, id int64) (*payment.Payment, error) {
-	query := `SELECT * FROM payments WHERE id = $1`
+	query := `SELECT id, order_id, customer_id, amount, COALESCE(currency,''), COALESCE(status,''), COALESCE(provider,''), COALESCE(provider_ref,''), created_at, updated_at, COALESCE(purpose,''), COALESCE(payment_method,''), wallet_amount, gateway_amount, COALESCE(transaction_id,''), COALESCE(gateway_order_id,''), COALESCE(gateway_payment_id,''), COALESCE(idempotency_key,''), COALESCE(payment_gateway_response,''), completed_at FROM payments WHERE id = $1`
 	var p payment.Payment
 	err := r.db.QueryRow(ctx, query, id).Scan(
 		&p.ID, &p.OrderID, &p.CustomerID, &p.Amount, &p.Currency, &p.Status,
@@ -58,7 +59,7 @@ func (r *Repository) GetPaymentByID(ctx context.Context, id int64) (*payment.Pay
 }
 
 func (r *Repository) GetPaymentByIdempotencyKey(ctx context.Context, key string) (*payment.Payment, error) {
-	query := `SELECT * FROM payments WHERE idempotency_key = $1`
+	query := `SELECT id, order_id, customer_id, amount, COALESCE(currency,''), COALESCE(status,''), COALESCE(provider,''), COALESCE(provider_ref,''), created_at, updated_at, COALESCE(purpose,''), COALESCE(payment_method,''), wallet_amount, gateway_amount, COALESCE(transaction_id,''), COALESCE(gateway_order_id,''), COALESCE(gateway_payment_id,''), COALESCE(idempotency_key,''), COALESCE(payment_gateway_response,''), completed_at FROM payments WHERE idempotency_key = $1`
 	var p payment.Payment
 	err := r.db.QueryRow(ctx, query, key).Scan(
 		&p.ID, &p.OrderID, &p.CustomerID, &p.Amount, &p.Currency, &p.Status,
@@ -78,7 +79,7 @@ func (r *Repository) GetPaymentByIdempotencyKey(ctx context.Context, key string)
 
 func (r *Repository) GetPaymentByGatewayPaymentID(ctx context.Context, gatewayPaymentID string) (*payment.Payment, error) {
 	var p payment.Payment
-	err := r.db.QueryRow(ctx, `SELECT * FROM payments WHERE gateway_payment_id = $1 ORDER BY created_at DESC LIMIT 1`, gatewayPaymentID).Scan(
+	err := r.db.QueryRow(ctx, `SELECT id, order_id, customer_id, amount, COALESCE(currency,''), COALESCE(status,''), COALESCE(provider,''), COALESCE(provider_ref,''), created_at, updated_at, COALESCE(purpose,''), COALESCE(payment_method,''), wallet_amount, gateway_amount, COALESCE(transaction_id,''), COALESCE(gateway_order_id,''), COALESCE(gateway_payment_id,''), COALESCE(idempotency_key,''), COALESCE(payment_gateway_response,''), completed_at FROM payments WHERE gateway_payment_id = $1 ORDER BY created_at DESC LIMIT 1`, gatewayPaymentID).Scan(
 		&p.ID, &p.OrderID, &p.CustomerID, &p.Amount, &p.Currency, &p.Status,
 		&p.Provider, &p.ProviderRef, &p.CreatedAt, &p.UpdatedAt, &p.Purpose,
 		&p.PaymentMethod, &p.WalletAmount, &p.GatewayAmount, &p.TransactionID,
@@ -93,7 +94,7 @@ func (r *Repository) GetPaymentByGatewayPaymentID(ctx context.Context, gatewayPa
 
 func (r *Repository) GetPaymentByGatewayOrderID(ctx context.Context, gatewayOrderID string) (*payment.Payment, error) {
 	var p payment.Payment
-	err := r.db.QueryRow(ctx, `SELECT * FROM payments WHERE gateway_order_id = $1 ORDER BY created_at DESC LIMIT 1`, gatewayOrderID).Scan(
+	err := r.db.QueryRow(ctx, `SELECT id, order_id, customer_id, amount, COALESCE(currency,''), COALESCE(status,''), COALESCE(provider,''), COALESCE(provider_ref,''), created_at, updated_at, COALESCE(purpose,''), COALESCE(payment_method,''), wallet_amount, gateway_amount, COALESCE(transaction_id,''), COALESCE(gateway_order_id,''), COALESCE(gateway_payment_id,''), COALESCE(idempotency_key,''), COALESCE(payment_gateway_response,''), completed_at FROM payments WHERE gateway_order_id = $1 ORDER BY created_at DESC LIMIT 1`, gatewayOrderID).Scan(
 		&p.ID, &p.OrderID, &p.CustomerID, &p.Amount, &p.Currency, &p.Status,
 		&p.Provider, &p.ProviderRef, &p.CreatedAt, &p.UpdatedAt, &p.Purpose,
 		&p.PaymentMethod, &p.WalletAmount, &p.GatewayAmount, &p.TransactionID,
@@ -462,6 +463,67 @@ func (r *Repository) CreateCommissionTier(ctx context.Context, c *payment.Commis
 	return c, err
 }
 
+// ListWalletTransactionsCursor returns wallet transactions with id < cursor
+// (cursor <= 0 means start from newest), newest first.
+func (r *Repository) ListWalletTransactionsCursor(ctx context.Context, customerID, cursorID int64, limit int) ([]*payment.WalletTransaction, error) {
+	query := `SELECT * FROM wallet_transactions WHERE customer_id = $1 AND ($2 <= 0 OR id < $2) ORDER BY id DESC LIMIT $3`
+	rows, err := r.db.Query(ctx, query, customerID, cursorID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	txs := make([]*payment.WalletTransaction, 0, limit)
+	for rows.Next() {
+		var tx payment.WalletTransaction
+		if err := rows.Scan(&tx.ID, &tx.CustomerID, &tx.Type, &tx.Amount, &tx.BalanceAfter, &tx.Reference, &tx.CreatedAt); err != nil {
+			return nil, err
+		}
+		txs = append(txs, &tx)
+	}
+	return txs, rows.Err()
+}
+
+// ListPendingDunningRuns returns dunning runs awaiting retry (PENDING and due).
+func (r *Repository) ListPendingDunningRuns(ctx context.Context, limit int) ([]*payment.DunningRun, error) {
+	query := `SELECT * FROM dunning_runs WHERE status = 'PENDING' AND (scheduled_at IS NULL OR scheduled_at <= NOW()) ORDER BY scheduled_at ASC NULLS FIRST LIMIT $1`
+	rows, err := r.db.Query(ctx, query, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	runs := make([]*payment.DunningRun, 0, limit)
+	for rows.Next() {
+		var d payment.DunningRun
+		if err := rows.Scan(&d.ID, &d.PaymentID, &d.Attempt, &d.Status, &d.ScheduledAt, &d.CreatedAt); err != nil {
+			return nil, err
+		}
+		runs = append(runs, &d)
+	}
+	return runs, rows.Err()
+}
+
+// ListDueDunningRuns is an alias used by the dunning processor.
+func (r *Repository) ListDueDunningRuns(ctx context.Context, limit int) ([]*payment.DunningRun, error) {
+	return r.ListPendingDunningRuns(ctx, limit)
+}
+
+// GetRestaurantCommission returns the catalog commission_rate for a
+// restaurant UUID (shared restaurants table), if set.
+func (r *Repository) GetRestaurantCommission(ctx context.Context, restaurantUUID string) (float64, bool, error) {
+	var rate *float64
+	err := r.db.QueryRow(ctx, `SELECT commission_rate FROM restaurants WHERE id::text = $1`, restaurantUUID).Scan(&rate)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return 0, false, nil
+		}
+		return 0, false, err
+	}
+	if rate == nil {
+		return 0, false, nil
+	}
+	return *rate, true, nil
+}
+
 func (r *Repository) GetCommissionTiers(ctx context.Context) ([]*payment.CommissionTier, error) {
 	query := `SELECT * FROM commission_tiers WHERE active = true ORDER BY min_order_count`
 	rows, err := r.db.Query(ctx, query)
@@ -583,7 +645,7 @@ type PaymentFilter struct {
 }
 
 func (r *Repository) ListPayments(ctx context.Context, filter PaymentFilter) ([]*payment.Payment, error) {
-	query := `SELECT * FROM payments WHERE 1=1`
+	query := `SELECT id, order_id, customer_id, amount, COALESCE(currency,''), COALESCE(status,''), COALESCE(provider,''), COALESCE(provider_ref,''), created_at, updated_at, COALESCE(purpose,''), COALESCE(payment_method,''), wallet_amount, gateway_amount, COALESCE(transaction_id,''), COALESCE(gateway_order_id,''), COALESCE(gateway_payment_id,''), COALESCE(idempotency_key,''), COALESCE(payment_gateway_response,''), completed_at FROM payments WHERE 1=1`
 	args := []interface{}{}
 	argCount := 0
 

@@ -11,5 +11,5 @@ CREATE TABLE IF NOT EXISTS attachments (
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
-CREATE INDEX IF NOT EXISTS idx_attachments_entity ON attachments(entity_type, entity_id);
-CREATE INDEX IF NOT EXISTS idx_attachments_uploaded_by ON attachments(uploaded_by);
+DO $$ BEGIN IF EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name='attachments' AND column_name='entity_type') AND EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name='attachments' AND column_name='entity_id') THEN EXECUTE 'CREATE INDEX IF NOT EXISTS idx_attachments_entity ON attachments(entity_type, entity_id)'; END IF; END $$;
+DO $$ BEGIN IF EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name='attachments' AND column_name='uploaded_by') THEN EXECUTE 'CREATE INDEX IF NOT EXISTS idx_attachments_uploaded_by ON attachments(uploaded_by)'; END IF; END $$;

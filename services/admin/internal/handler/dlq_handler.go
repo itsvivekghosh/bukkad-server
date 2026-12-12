@@ -2,6 +2,7 @@ package handler
 
 import (
 	"context"
+	"github.com/google/uuid"
 	"net/http"
 
 	"github.com/bhukkad/admin/internal/model"
@@ -31,6 +32,14 @@ func (h *DLQHandler) RegisterRoutes(router fiber.Router) {
 	dlq.Post("/reprocess", h.ReprocessDLQEntry)
 	dlq.Post("/reprocess/batch", h.BatchReprocessDLQ)
 	dlq.Delete("/skip", h.SkipDLQEntry)
+
+	// Java-path aliases under /admin/outbox/dlq (router is /admin group)
+	outboxDlq := router.Group("/outbox/dlq")
+	outboxDlq.Get("", h.ListDLQEntries)
+	outboxDlq.Get("/pending/count", h.GetDLQCount)
+	outboxDlq.Post("/reprocess", h.ReprocessDLQEntry)
+	outboxDlq.Post("/reprocess/batch", h.BatchReprocessDLQ)
+	outboxDlq.Delete("/skip", h.SkipDLQEntry)
 }
 
 func (h *DLQHandler) ListDLQEntries(c *fiber.Ctx) error {
@@ -74,6 +83,9 @@ func (h *DLQHandler) ReprocessDLQEntry(c *fiber.Ctx) error {
 	if err := c.BodyParser(&req); err != nil {
 		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "Invalid request body"})
 	}
+	if req.EntryID == uuid.Nil {
+		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "entry_id is required"})
+	}
 	if err := h.service.ReprocessDLQ(ctx, &req); err != nil {
 		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
 	}
@@ -101,6 +113,9 @@ func (h *DLQHandler) SkipDLQEntry(c *fiber.Ctx) error {
 	var req model.DLQSkipRequest
 	if err := c.BodyParser(&req); err != nil {
 		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "Invalid request body"})
+	}
+	if req.EntryID == uuid.Nil {
+		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "entry_id is required"})
 	}
 	if err := h.service.SkipDLQ(ctx, &req); err != nil {
 		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})

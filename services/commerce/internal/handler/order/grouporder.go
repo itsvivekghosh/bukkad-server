@@ -23,13 +23,18 @@ func (h *GroupOrderHandler) RegisterRoutes(router fiber.Router) {
 	groupOrders.Post("/:id/members", h.AddMember)
 	groupOrders.Get("/:id/members", h.GetMembers)
 	groupOrders.Post("/:id/place", h.PlaceGroupOrder)
+
+	// Java-path aliases: /customers/{customerId}/group-orders/{id}/...
+	customers := router.Group("/customers/:customerId/group-orders")
+	customers.Get("/:id/members", h.GetMembers)
+	customers.Post("/:id/join", h.AddMember)
 }
 
 type CreateGroupOrderRequest struct {
-	HostUserID   int64  `json:"host_user_id" validate:"required"`
-	RestaurantID int64  `json:"restaurant_id" validate:"required"`
-	Title        string `json:"title" validate:"required"`
-	ExpiresAt    string `json:"expires_at" validate:"required"`
+	HostUserID     int64  `json:"host_user_id" validate:"required"`
+	RestaurantID   int64  `json:"restaurant_id" validate:"required"`
+	Title          string `json:"title" validate:"required"`
+	ExpiresAt      string `json:"expires_at" validate:"required"`
 	IdempotencyKey string `json:"idempotency_key" validate:"required"`
 }
 
@@ -45,12 +50,12 @@ func (h *GroupOrderHandler) CreateGroupOrder(c *fiber.Ctx) error {
 	}
 
 	groupOrder := &order_domain.GroupOrder{
-		HostUserID:  req.HostUserID,
+		HostUserID:   req.HostUserID,
 		RestaurantID: req.RestaurantID,
-		Title:       req.Title,
-		Status:      "OPEN",
-		CreatedAt:   time.Now(),
-		UpdatedAt:   time.Now(),
+		Title:        req.Title,
+		Status:       "OPEN",
+		CreatedAt:    time.Now(),
+		UpdatedAt:    time.Now(),
 	}
 
 	groupOrder, err = h.svc.CreateGroupOrder(c.Context(), groupOrder)
@@ -79,7 +84,7 @@ func (h *GroupOrderHandler) GetGroupOrder(c *fiber.Ctx) error {
 }
 
 type AddMemberRequest struct {
-	CustomerID   int64  `json:"customer_id" validate:"required"`
+	CustomerID     int64  `json:"customer_id" validate:"required"`
 	IdempotencyKey string `json:"idempotency_key" validate:"required"`
 }
 

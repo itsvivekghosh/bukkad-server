@@ -95,8 +95,9 @@ func (r *RestaurantRepository) SearchRestaurants(ctx context.Context, filter mod
 
 	if filter.Query != "" {
 		argCount++
-		query += fmt.Sprintf(" AND (name ILIKE $%d OR description ILIKE $%d)", argCount, argCount)
-		args = append(args, "%"+filter.Query+"%")
+		query += fmt.Sprintf(" AND (search_vector @@ plainto_tsquery('english'::regconfig, $%d::text) OR name ILIKE $%d)", argCount, argCount+1)
+		args = append(args, filter.Query, "%"+filter.Query+"%")
+		argCount++
 	}
 
 	if len(filter.Cuisines) > 0 {
@@ -283,4 +284,10 @@ func (r *RestaurantRepository) ListOwnerSettlementsCursor(ctx context.Context, r
 		settlements = append(settlements, &s)
 	}
 	return settlements, rows.Err()
+}
+
+// SetOnboardingStatus updates restaurants.onboarding_status.
+func (r *RestaurantRepository) SetOnboardingStatus(ctx context.Context, id uuid.UUID, status string) error {
+	_, err := r.db.GetPool().Exec(ctx, `UPDATE restaurants SET onboarding_status = $2, updated_at = NOW() WHERE id = $1`, id, status)
+	return err
 }

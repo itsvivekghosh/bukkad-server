@@ -146,6 +146,18 @@ type ZoneSurgeRule struct {
 	CreatedAt time.Time `json:"created_at" db:"created_at"`
 }
 
+type RiderEarning struct {
+	ID          int64      `json:"id" db:"id"`
+	AgentID     int64      `json:"agent_id" db:"agent_id"`
+	OrderID     int64      `json:"order_id" db:"order_id"`
+	Amount      float64    `json:"amount" db:"amount"`
+	BonusAmount float64    `json:"bonus_amount" db:"bonus_amount"`
+	BonusReason *string    `json:"bonus_reason,omitempty" db:"bonus_reason"`
+	Status      string     `json:"status" db:"status"`
+	PaidAt      *time.Time `json:"paid_at,omitempty" db:"paid_at"`
+	CreatedAt   time.Time  `json:"created_at" db:"created_at"`
+}
+
 type AgentCODWallet struct {
 	ID                  int64     `json:"id" db:"id"`
 	AgentID             int64     `json:"agent_id" db:"agent_id"`

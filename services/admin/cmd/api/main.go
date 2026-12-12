@@ -6,23 +6,25 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
 	"github.com/bhukkad/admin/internal/handler"
 	"github.com/bhukkad/admin/internal/handler/auth"
-	"github.com/bhukkad/admin/internal/handler/user"
+	"github.com/bhukkad/admin/internal/handler/dashboard"
+	"github.com/bhukkad/admin/internal/handler/dispute"
 	"github.com/bhukkad/admin/internal/handler/fraud"
 	"github.com/bhukkad/admin/internal/handler/growth"
 	"github.com/bhukkad/admin/internal/handler/operations"
-	"github.com/bhukkad/admin/internal/handler/dashboard"
 	"github.com/bhukkad/admin/internal/handler/promotion"
 	"github.com/bhukkad/admin/internal/handler/review"
-	"github.com/bhukkad/admin/internal/handler/dispute"
+	"github.com/bhukkad/admin/internal/handler/user"
 	"github.com/bhukkad/admin/internal/repository"
 	"github.com/bhukkad/admin/internal/service"
 	pfauth "github.com/bhukkad/platform/auth"
 	"github.com/bhukkad/platform/cache"
+	platformdb "github.com/bhukkad/platform/database"
 	"github.com/bhukkad/platform/kafka"
 	"github.com/bhukkad/platform/observability/tracing"
 	"github.com/bhukkad/platform/outbox"
@@ -67,6 +69,15 @@ func (w *handlerTracer) StartSpan(ctx context.Context, name string) (interface{}
 var db *pgxpool.Pool
 var sqlDB *sql.DB
 
+// kafkaBrokers returns configured Kafka brokers (KAFKA_BROKERS, comma
+// separated) falling back to localhost for local dev.
+func kafkaBrokers() []string {
+	if v := os.Getenv("KAFKA_BROKERS"); v != "" {
+		return strings.Split(v, ",")
+	}
+	return []string{"localhost:9092"}
+}
+
 func main() {
 	ctx := context.Background()
 	dsn := os.Getenv("DATABASE_URL")
@@ -75,7 +86,8 @@ func main() {
 		os.Exit(1)
 	}
 	var err error
-	db, err = pgxpool.New(ctx, dsn)
+	maxConns, minConns := platformdb.PoolBudgetFromEnv("ADMIN_DB_MAX_CONNS", 32, false)
+	db, err = platformdb.NewPoolFromDSN(ctx, dsn, maxConns, minConns)
 	if err != nil {
 		slog.Error("db connect failed", "error", err)
 		os.Exit(1)
@@ -115,7 +127,13 @@ func main() {
 	outboxClient := outbox.NewClient(outboxRepo)
 
 	// Initialize Kafka producer
-	kafkaProducer := kafka.NewProducer([]string{"localhost:9092"}, "admin-events")
+	kafkaProducer := kafka.NewProducer(kafkaBrokers(), "admin-events")
+
+	// Relay platform outbox events to Kafka (claimed batches, no duplicates).
+	outboxRelay := outbox.NewRelay(outboxClient, func(ctx context.Context, e *outbox.Event) error {
+		return kafkaProducer.Publish(ctx, []byte(e.EventType), e.Payload)
+	}, 500*time.Millisecond, 100, 10)
+	go outboxRelay.Run(context.Background())
 
 	// Initialize Redis client for cache and rate limiting
 	redisClient := redis.NewClient(&redis.Options{
@@ -159,16 +177,6 @@ func main() {
 	)
 	adminService.SetAnalyticsExportService(analyticsExportSvc)
 
-
-
-
-
-
-
-
-
-
-
 	// Support service (dispute + ticket workflows backing AdminService)
 	supportService := service.NewSupportService(
 		repository.NewDisputeRepository(db),
@@ -199,8 +207,7 @@ func main() {
 		audience = "bhukkad-api"
 	}
 	if err := pfauth.InitJWKSManager(jwksURL, issuer, audience); err != nil {
-		slog.Error("failed to initialize JWKS manager", "error", err)
-		os.Exit(1)
+		slog.Warn("failed to initialize JWKS manager at startup; will retry lazily on first authenticated request", "error", err)
 	}
 
 	// Initialize tracer
@@ -309,6 +316,10 @@ func main() {
 
 	// Analytics export routes
 	analyticsExportHandler.RegisterRoutes(protected.Group("/admin"))
+	protected.Get("/analytics/export/orders", analyticsExportHandler.ExportOrders)
+	protected.Get("/analytics/export/payments", analyticsExportHandler.ExportPayments)
+	protected.Get("/analytics/export/restaurants", analyticsExportHandler.ExportRestaurants)
+	protected.Get("/analytics/export/riders", analyticsExportHandler.ExportRiders)
 
 	// Experiment routes
 	experimentHandler.RegisterRoutes(protected.Group("/admin"))
