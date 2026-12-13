@@ -3,7 +3,10 @@ package repository
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/bhukkad/identity/internal/model"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -22,6 +25,9 @@ func (r *PlatformRepository) CreateCity(ctx context.Context, name string) (strin
 	var id string
 	err := r.db.QueryRow(ctx, `INSERT INTO cities (name) VALUES ($1) ON CONFLICT (name) DO NOTHING RETURNING id::text`, name).Scan(&id)
 	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return "", nil
+		}
 		return "", err
 	}
 	if id == "" {

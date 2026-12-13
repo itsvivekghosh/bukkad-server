@@ -274,7 +274,7 @@ func (s *Service) CreateOrder(ctx context.Context, req *order_domain.OrderCreate
 		if req.RestaurantUUID != "" {
 			for _, it := range req.Items {
 				if it.MenuItemUUID == "" {
-					return nil, fmt.Errorf("menu_item_uuid is required for all items when restaurant_uuid is specified")
+					return nil, fmt.Errorf("%w: menu_item_uuid is required for all items when restaurant_uuid is specified", ErrInvalidOrderRequest)
 				}
 			}
 		}
@@ -296,10 +296,10 @@ func (s *Service) CreateOrder(ctx context.Context, req *order_domain.OrderCreate
 				}
 				mp, ok := prices[u]
 				if !ok {
-					return nil, fmt.Errorf("menu item not found: %s", u)
+					return nil, fmt.Errorf("%w: menu item not found: %s", ErrInvalidOrderRequest, u)
 				}
 				if req.RestaurantUUID != "" && mp.RestaurantID != req.RestaurantUUID {
-					return nil, fmt.Errorf("menu item %s does not belong to restaurant %s", u, req.RestaurantUUID)
+					return nil, fmt.Errorf("%w: menu item %s does not belong to restaurant %s", ErrInvalidOrderRequest, u, req.RestaurantUUID)
 				}
 				req.Items[i].UnitPrice = mp.Price
 				req.Items[i].ItemName = mp.Name
