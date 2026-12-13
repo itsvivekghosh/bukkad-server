@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -17,6 +18,7 @@ import (
 	"github.com/bhukkad/platform/observability/tracing"
 	"github.com/gofiber/fiber/v2"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/shopspring/decimal"
 	"go.opentelemetry.io/otel/trace"
 )
@@ -80,6 +82,10 @@ func (h *CatalogHandler) RegisterRoutes(router fiber.Router) {
 	router.Get("/promo-banners", h.ListPromoBanners)
 	router.Get("/feed", h.GetFeed)
 	router.Get("/search/autocomplete", h.Autocomplete)
+	// Java-path public aliases (registered before protected.Use so Fiber's
+	// same-prefix group middleware does not force auth on them)
+	router.Get("/search/restaurants", h.SearchRestaurants)
+	router.Get("/inventory/stock-reservation/enabled", h.StockReservationEnabled)
 
 	// Protected routes
 	protected := router.Group("")
@@ -248,6 +254,9 @@ func (h *CatalogHandler) GetRestaurant(c *fiber.Ctx) error {
 
 	restaurant, err := h.service.GetRestaurant(ctx, id)
 	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return c.Status(http.StatusNotFound).JSON(fiber.Map{"error": "Restaurant not found"})
+		}
 		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
 	}
 	if restaurant == nil {
@@ -1380,6 +1389,9 @@ func (h *CatalogHandler) ModerateReview(c *fiber.Ctx) error {
 	ctx := c.Context()
 	review, err := h.service.ModerateReview(ctx, reviewID, reviewStatus)
 	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return c.Status(http.StatusNotFound).JSON(fiber.Map{"error": "Review not found"})
+		}
 		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
 	}
 
@@ -2168,8 +2180,6 @@ func (h *CatalogHandler) registerExtraRoutes(router fiber.Router) {
 	router.Get("/menu/categories/restaurant/:restaurantId", h.GetMenuCategoriesForRestaurant)
 	router.Get("/cuisines/:id", h.GetCuisineByID)
 	// Java-path aliases
-	router.Get("/search/restaurants", h.SearchRestaurants)
-	router.Get("/inventory/stock-reservation/enabled", h.StockReservationEnabled)
 	router.Get("/restaurants/onboarding/status", h.authSvc.AuthMiddleware(), h.GetOnboardingStatus)
 	router.Post("/restaurants/onboarding/signup", h.authSvc.AuthMiddleware(), h.OnboardingSignup)
 	router.Get("/reviews/menu-items/:menuItemId", h.GetMenuItemReviews)

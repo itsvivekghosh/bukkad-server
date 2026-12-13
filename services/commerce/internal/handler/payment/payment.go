@@ -1,8 +1,8 @@
 package payment
 
 import (
-	"net/http"
 	"encoding/json"
+	"net/http"
 	"strconv"
 	"strings"
 	"time"
@@ -460,7 +460,11 @@ func (h *Handler) CreateSettlementRun(c *fiber.Ctx) error {
 
 	runDate, err := time.Parse(time.RFC3339, req.RunDate)
 	if err != nil {
-		return c.Status(400).JSON(fiber.Map{"error": "Invalid date format, use RFC3339"})
+		// Accept plain YYYY-MM-DD dates as well.
+		runDate, err = time.Parse("2006-01-02", req.RunDate)
+	}
+	if err != nil {
+		return c.Status(400).JSON(fiber.Map{"error": "Invalid date format, use RFC3339 or YYYY-MM-DD"})
 	}
 
 	run, err := h.svc.CreateSettlementRun(c.Context(), runDate)

@@ -562,7 +562,7 @@ func (r *Repository) GetPaymentsByOrderID(ctx context.Context, orderID int64) ([
 	defer cancel()
 
 	query := `
-		SELECT id, order_id, customer_id, amount, COALESCE(currency,''), COALESCE(method,''), COALESCE(status,''),
+		SELECT id, order_id, customer_id, amount, COALESCE(currency,''), COALESCE(payment_method,''), COALESCE(status,''),
 			COALESCE(transaction_id,''), COALESCE(provider,''), created_at, updated_at, paid_at
 		FROM payments WHERE order_id = $1 ORDER BY created_at DESC
 	`
