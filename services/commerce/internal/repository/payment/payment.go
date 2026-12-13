@@ -134,13 +134,13 @@ func (r *Repository) CreateWalletBalance(ctx context.Context, customerID int64) 
 }
 
 func (r *Repository) UpdateWalletBalance(ctx context.Context, customerID int64, amount decimal.Decimal) error {
-	query := `UPDATE wallet_balances SET balance = balance + $2, updated_at = NOW() WHERE customer_id = $1`
+	query := `INSERT INTO wallet_balances (customer_id, balance, updated_at) VALUES ($1, $2, NOW()) ON CONFLICT (customer_id) DO UPDATE SET balance = wallet_balances.balance + EXCLUDED.balance, updated_at = NOW()`
 	_, err := r.db.Exec(ctx, query, customerID, amount)
 	return err
 }
 
 func (r *Repository) TopUpWallet(ctx context.Context, customerID int64, amount decimal.Decimal, paymentMethod string) error {
-	query := `UPDATE wallet_balances SET balance = balance + $2, updated_at = NOW() WHERE customer_id = $1`
+	query := `INSERT INTO wallet_balances (customer_id, balance, updated_at) VALUES ($1, $2, NOW()) ON CONFLICT (customer_id) DO UPDATE SET balance = wallet_balances.balance + EXCLUDED.balance, updated_at = NOW()`
 	_, err := r.db.Exec(ctx, query, customerID, amount)
 	if err != nil {
 		return err

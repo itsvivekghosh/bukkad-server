@@ -1,11 +1,11 @@
 package service
 
 import (
-	"github.com/jackc/pgx/v5"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/jackc/pgx/v5"
 	"strings"
 	"time"
 
@@ -482,8 +482,8 @@ func (s *EngagementService) GetSurveyRatings(ctx context.Context, restaurantID s
 	// Query actual survey responses from database
 	rows, err := s.db.Query(ctx, `
 		SELECT answers FROM survey_responses sr
-		JOIN surveys s ON sr.survey_id = s.id
-		WHERE s.restaurant_id = $1`, restaurantID)
+		JOIN surveys s ON sr.survey_id::text = s.id::text
+		WHERE s.restaurant_id::text = $1`, restaurantID)
 	if err != nil {
 		return nil, err
 	}

@@ -260,6 +260,7 @@ func main() {
 	referralController.RegisterRoutes(api)
 	fraudAlertController.RegisterRoutes(api)
 	surveyController.RegisterRoutes(api)
+	controller.NewSupportChatController(engagementService).RegisterRoutes(api)
 	chatWebSocketController.RegisterRoutes(api)
 
 	// Support tickets

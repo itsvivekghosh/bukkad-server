@@ -946,7 +946,11 @@ func (s *CatalogService) publishEvent(ctx context.Context, eventType, entityID s
 		return
 	}
 
-	if err := s.kafkaProducer.Publish(ctx, []byte(entityID), eventBytes); err != nil {
+	// Bound publish latency: a slow/absent broker must not stall the
+	// request (outbox relay provides durable at-least-once delivery).
+	pubCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	if err := s.kafkaProducer.Publish(pubCtx, []byte(entityID), eventBytes); err != nil {
 		s.logger.Error("failed to publish event", zap.Error(err))
 	}
 }
@@ -2060,6 +2064,9 @@ func (s *CatalogService) GetMenuSnapshot(ctx context.Context, restaurantID strin
 	items, _, err := s.menuItemRepo.GetMenuItemsByRestaurant(ctx, rid, model.MenuItemSearchFilter{Page: 1, PageSize: 100})
 	if err != nil {
 		return nil, err
+	}
+	if items == nil {
+		items = []*model.MenuItem{}
 	}
 	return map[string]interface{}{"restaurant_id": restaurantID, "items": items, "count": len(items)}, nil
 }
