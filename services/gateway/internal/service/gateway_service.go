@@ -13,6 +13,7 @@ import (
 
 	"github.com/bhukkad/gateway/internal/models"
 	"github.com/bhukkad/gateway/internal/repository"
+	platformhttp "github.com/bhukkad/platform/http"
 	"github.com/gofiber/fiber/v2"
 	"github.com/google/uuid"
 )
@@ -31,9 +32,7 @@ func NewGatewayService(repo *repository.GatewayRepository) *GatewayService {
 		repo:            repo,
 		proxies:         make(map[string]*httputil.ReverseProxy),
 		healthCheckDone: make(map[string]chan struct{}),
-		httpClient: &http.Client{
-			Timeout: 10 * time.Second,
-		},
+		httpClient: platformhttp.GetHTTPClient(),
 	}
 }
 
@@ -430,4 +429,13 @@ func toRouteInfo(r *models.Route) *models.RouteInfo {
 		CreatedAt: r.CreatedAt.Format(time.RFC3339),
 		UpdatedAt: r.UpdatedAt.Format(time.RFC3339),
 	}
+}
+
+// Close releases the HTTP client back to the platform pool.
+func (s *GatewayService) Close() error {
+	if s.httpClient != nil {
+		platformhttp.PutHTTPClient(s.httpClient)
+		s.httpClient = nil
+	}
+	return nil
 }

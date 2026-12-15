@@ -3,6 +3,10 @@ package main
 import (
 	"context"
 	"database/sql"
+	platformmetrics "github.com/bhukkad/platform/metrics"
+	pmiddleware "github.com/bhukkad/platform/middleware"
+	platformRuntime "github.com/bhukkad/platform/runtime"
+	"github.com/bhukkad/platform/security"
 	"log/slog"
 	"os"
 	"os/signal"
@@ -20,7 +24,9 @@ import (
 	platformdb "github.com/bhukkad/platform/database"
 	"github.com/bhukkad/platform/kafka"
 	"github.com/bhukkad/platform/observability"
+	obstracing "github.com/bhukkad/platform/observability/tracing"
 	"github.com/bhukkad/platform/outbox"
+	platformratelimit "github.com/bhukkad/platform/ratelimit"
 	"github.com/gofiber/fiber/v2"
 	"github.com/gofiber/fiber/v2/middleware/cors"
 	"github.com/gofiber/fiber/v2/middleware/limiter"
@@ -35,6 +41,9 @@ var redisClient *redis.Client
 var sqlDB *sql.DB
 
 func main() {
+	// Initialize GC tuning for 100K TPS
+	platformRuntime.InitGC()
+
 	ctx := context.Background()
 
 	dsn := os.Getenv("DATABASE_URL")
@@ -43,8 +52,17 @@ func main() {
 		os.Exit(1)
 	}
 	var err error
-	maxConns, minConns := platformdb.PoolBudgetFromEnv("ENGAGEMENT_DB_MAX_CONNS", 64, false)
-	db, err = platformdb.NewPoolFromDSN(ctx, dsn, maxConns, minConns)
+	maxConns, minConns := platformdb.PoolBudgetFromEnv("ENGAGEMENT_DB_MAX_CONNS", 500, false)
+	db, err = platformdb.NewPoolFromDSNWithConfig(ctx, dsn, platformdb.PoolConfig{
+		MaxConns:          maxConns,
+		MinConns:          minConns,
+		MaxConnLifetime:   30 * time.Minute,
+		MaxConnIdleTime:   5 * time.Minute,
+		PrepareThreshold:  5,
+		StmtCacheSize:     1000,
+		ReadReplicaDSNs:   getReadReplicaDSNs(),
+		ReadReplicaWeight: []int{1, 1, 1},
+	})
 	if err != nil {
 		slog.Error("failed to connect to database", "error", err)
 		os.Exit(1)
@@ -217,11 +235,36 @@ func main() {
 		WriteTimeout: 30 * time.Second,
 	})
 
+	app.Use(pmiddleware.CorrelationMiddleware())
+	app.Use(security.SecurityHeadersMiddleware())
 	app.Use(recover.New())
 	app.Use(limiter.New(limiter.Config{
 		Max:        1000,
 		Expiration: 1 * time.Minute,
 	}))
+
+	// Distributed Redis-backed rate limiting (Phase 1E)
+	if redisClient != nil && os.Getenv("DISTRIBUTED_RATELIMIT_ENABLED") == "true" {
+		app.Use(platformratelimit.MiddlewareWithFailClosed(
+			platformratelimit.NewAdaptiveLimiter(platformratelimit.NewRedisSlidingWindowLimiter(redisClient)),
+			1000, time.Minute, 100*time.Millisecond, false,
+		))
+	}
+
+	// OpenTelemetry Fiber tracing middleware (Phase 2E)
+	app.Use(obstracing.FiberTracingMiddleware("engagement-service"))
+	engagementSLO := platformmetrics.NewSLOTracker(platformmetrics.SLOConfig{Service: "engagement-service", Endpoint: "*", Target: 0.999, Window: time.Hour})
+	app.Use(platformmetrics.MetricsMiddleware("engagement-service", 10000))
+	app.Use(platformmetrics.SLOMiddleware(engagementSLO, "engagement-service"))
+
+	// Bluemonday input sanitization (Phase 3B)
+	app.Use(pmiddleware.SanitizeRequestBody(
+		pmiddleware.WithPolicy(pmiddleware.UGCPolicy),
+		pmiddleware.SkipPath("/metrics"),
+		pmiddleware.SkipPath("/health/live"),
+		pmiddleware.SkipPath("/health/ready"),
+	))
+
 	app.Use(cors.New())
 
 	// Observability: tracing and metrics
@@ -352,4 +395,16 @@ func main() {
 
 	slog.Info("shutting down engagement service...")
 	app.ShutdownWithTimeout(60 * time.Second)
+}
+
+// getReadReplicaDSNs reads read replica DSNs from environment variables
+func getReadReplicaDSNs() []string {
+	var replicas []string
+	for i := 1; i <= 3; i++ {
+		envVar := "REPLICA_DSN" + string(rune('0'+i))
+		if dsn := os.Getenv(envVar); dsn != "" {
+			replicas = append(replicas, dsn)
+		}
+	}
+	return replicas
 }

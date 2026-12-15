@@ -4,7 +4,10 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"fmt"
+	"regexp"
+	"strings"
 	"time"
 
 	"github.com/bhukkad/identity/internal/model"
@@ -18,13 +21,13 @@ import (
 )
 
 type IdentityService struct {
-	userRepo          *repository.UserRepository
-	refreshTokenRepo  *repository.RefreshTokenRepository
-	affiliateRepo     *repository.AffiliateRepository
-	outboxClient      *outbox.Client
-	db                *pgxpool.Pool
-	jwtService        *JWTService
-	totpService       *TotpService
+	userRepo         *repository.UserRepository
+	refreshTokenRepo *repository.RefreshTokenRepository
+	affiliateRepo    *repository.AffiliateRepository
+	outboxClient     *outbox.Client
+	db               *pgxpool.Pool
+	jwtService       *JWTService
+	totpService      *TotpService
 }
 
 func NewIdentityService(
@@ -57,11 +60,11 @@ func (s *IdentityService) requireTotp() (*TotpService, error) {
 }
 
 type RegisterRequest struct {
-	Email      string
-	Password   string
-	FirstName  string
-	LastName   string
-	Phone      string
+	Email        string
+	Password     string
+	FirstName    string
+	LastName     string
+	Phone        string
 	ReferralCode string
 }
 
@@ -71,7 +74,43 @@ type RegisterResponse struct {
 	RefreshToken string
 }
 
+var (
+	emailRe = regexp.MustCompile(`^[^\s@]+@[^\s@]+\.[^\s@]+$`)
+	phoneRe = regexp.MustCompile(`^\+?[0-9\s\-()]{7,20}$`)
+)
+
+// validateRegistration enforces email format and a minimum password policy
+// (>=8 chars, at least one letter and one digit, <=72 bytes for bcrypt).
+// Previously any non-empty password (e.g. "123") was accepted.
+func validateRegistration(email, password, phone string) error {
+	if !emailRe.MatchString(strings.TrimSpace(email)) {
+		return errors.New("invalid email format")
+	}
+	if len(password) < 8 || len(password) > 72 {
+		return errors.New("password must be between 8 and 72 characters")
+	}
+	hasLetter, hasDigit := false, false
+	for _, r := range password {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') {
+			hasLetter = true
+		}
+		if r >= '0' && r <= '9' {
+			hasDigit = true
+		}
+	}
+	if !hasLetter || !hasDigit {
+		return errors.New("password must contain at least one letter and one digit")
+	}
+	if phone != "" && !phoneRe.MatchString(phone) {
+		return errors.New("invalid phone number format")
+	}
+	return nil
+}
+
 func (s *IdentityService) Register(ctx context.Context, req *RegisterRequest) (*RegisterResponse, error) {
+	if err := validateRegistration(req.Email, req.Password, req.Phone); err != nil {
+		return nil, err
+	}
 	// Check if user exists
 	var exists bool
 	err := s.db.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM users WHERE email = $1)", req.Email).Scan(&exists)
@@ -155,15 +194,15 @@ func (s *IdentityService) Register(ctx context.Context, req *RegisterRequest) (*
 	}
 
 	user := &model.User{
-		ID:        userID,
-		Email:     req.Email,
-		FirstName: req.FirstName,
-		LastName:  req.LastName,
-		Phone:     req.Phone,
-		IsActive:  true,
+		ID:         userID,
+		Email:      req.Email,
+		FirstName:  req.FirstName,
+		LastName:   req.LastName,
+		Phone:      req.Phone,
+		IsActive:   true,
 		IsVerified: false,
-		CreatedAt: time.Now(),
-		UpdatedAt: time.Now(),
+		CreatedAt:  time.Now(),
+		UpdatedAt:  time.Now(),
 	}
 
 	return &RegisterResponse{
@@ -200,7 +239,30 @@ func (s *IdentityService) processReferral(ctx context.Context, tx pgx.Tx, referr
 	return nil
 }
 
+type bindingCtxKey struct{}
+
+// WithBindingHash carries a token-binding hash in ctx so Login/Register
+// (which mint tokens internally) issue bound tokens. Set by handlers from
+// the X-Device-Fingerprint header; empty hash = no binding claim.
+func WithBindingHash(ctx context.Context, h string) context.Context {
+	if h == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, bindingCtxKey{}, h)
+}
+
+func bindingHashFromCtx(ctx context.Context) string {
+	if v, ok := ctx.Value(bindingCtxKey{}).(string); ok {
+		return v
+	}
+	return ""
+}
+
 func (s *IdentityService) generateAccessToken(ctx context.Context, userID, email string, roles []string) (string, error) {
+	return s.generateAccessTokenWithBinding(ctx, userID, email, roles, bindingHashFromCtx(ctx))
+}
+
+func (s *IdentityService) generateAccessTokenWithBinding(ctx context.Context, userID, email string, roles []string, bindingHash string) (string, error) {
 	if s.jwtService == nil {
 		return "", fmt.Errorf("JWT service not configured")
 	}
@@ -219,6 +281,9 @@ func (s *IdentityService) generateAccessToken(ctx context.Context, userID, email
 		"iat":   now.Unix(),
 		"jti":   uuid.NewString(),
 	}
+	if bindingHash != "" {
+		claims["metadata"] = map[string]string{"binding": bindingHash}
+	}
 	return s.jwtService.GenerateToken(ctx, claims)
 }
 
@@ -233,6 +298,12 @@ func (s *IdentityService) generateRefreshToken() (string, error) {
 // GenerateAccessToken generates a new access token (public method)
 func (s *IdentityService) GenerateAccessToken(ctx context.Context, userID, email string, roles []string) (string, error) {
 	return s.generateAccessToken(ctx, userID, email, roles)
+}
+
+// GenerateAccessTokenWithBinding generates an access token carrying a device
+// binding hash (empty = no binding claim).
+func (s *IdentityService) GenerateAccessTokenWithBinding(ctx context.Context, userID, email string, roles []string, bindingHash string) (string, error) {
+	return s.generateAccessTokenWithBinding(ctx, userID, email, roles, bindingHash)
 }
 
 // GenerateRefreshToken generates a new refresh token (public method)
@@ -293,8 +364,8 @@ func (s *IdentityService) Login(ctx context.Context, email, password string) (*R
 
 	// Publish CustomerLoggedIn event
 	eventPayload := map[string]interface{}{
-		"user_id":    user.ID.String(),
-		"email":      user.Email,
+		"user_id":      user.ID.String(),
+		"email":        user.Email,
 		"logged_in_at": time.Now().UTC().Format(time.RFC3339),
 	}
 	if err := s.outboxClient.Enqueue(ctx, user.ID.String(), "customer", "CustomerLoggedIn", eventPayload); err != nil {
@@ -349,8 +420,8 @@ func (s *IdentityService) ForgotPassword(ctx context.Context, email string) erro
 
 	// Publish PasswordResetRequested event
 	eventPayload := map[string]interface{}{
-		"user_id":    user.ID.String(),
-		"email":      email,
+		"user_id":      user.ID.String(),
+		"email":        email,
 		"requested_at": time.Now().UTC().Format(time.RFC3339),
 	}
 	if err := s.outboxClient.Enqueue(ctx, user.ID.String(), "customer", "PasswordResetRequested", eventPayload); err != nil {
@@ -408,8 +479,8 @@ func (s *IdentityService) ResetPassword(ctx context.Context, token, newPassword 
 
 	// Publish PasswordReset event
 	eventPayload := map[string]interface{}{
-		"user_id":    userID.String(),
-		"reset_at":   time.Now().UTC().Format(time.RFC3339),
+		"user_id":  userID.String(),
+		"reset_at": time.Now().UTC().Format(time.RFC3339),
 	}
 	if err := s.outboxClient.Enqueue(ctx, userID.String(), "customer", "PasswordReset", eventPayload); err != nil {
 		fmt.Printf("failed to enqueue PasswordReset event: %v\n", err)
@@ -555,9 +626,9 @@ func (s *IdentityService) ConfirmTOTP(ctx context.Context, userID, code string) 
 
 // TotpEnrollmentResponse represents TOTP enrollment response
 type TotpEnrollmentResponse struct {
-	Secret       string   `json:"secret"`
-	QRCodeURL    string   `json:"qr_code_url"`
-	BackupCodes  []string `json:"backup_codes"`
+	Secret      string   `json:"secret"`
+	QRCodeURL   string   `json:"qr_code_url"`
+	BackupCodes []string `json:"backup_codes"`
 }
 
 var (

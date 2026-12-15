@@ -11,7 +11,12 @@ import (
 
 	"github.com/bhukkad/platform/auth"
 	"github.com/bhukkad/platform/metering"
+	platformmetrics "github.com/bhukkad/platform/metrics"
+	pmiddleware "github.com/bhukkad/platform/middleware"
+	"github.com/bhukkad/platform/observability"
 	"github.com/bhukkad/platform/observability/tracing"
+	platformratelimit "github.com/bhukkad/platform/ratelimit"
+	"github.com/bhukkad/platform/security"
 	"github.com/bhukkad/tenant/internal/config"
 	"github.com/bhukkad/tenant/internal/domain/repository"
 	"github.com/bhukkad/tenant/internal/domain/service"
@@ -22,6 +27,7 @@ import (
 	"github.com/bhukkad/tenant/internal/infrastructure/messaging"
 	"github.com/gofiber/fiber/v2"
 	"github.com/gofiber/fiber/v2/middleware/cors"
+	"github.com/gofiber/fiber/v2/middleware/limiter"
 	"github.com/gofiber/fiber/v2/middleware/recover"
 	"github.com/redis/go-redis/v9"
 	"go.uber.org/zap"
@@ -160,7 +166,29 @@ func main() {
 		ReadTimeout:  30 * time.Second,
 		WriteTimeout: 30 * time.Second,
 	})
+	httpApp.Use(pmiddleware.CorrelationMiddleware())
+	httpApp.Use(pmiddleware.ErrorMiddleware())
+	httpApp.Use(security.SecurityHeadersMiddleware())
+	httpApp.Use(tracing.FiberTracingMiddleware("tenant-service"))
+	tenantSLO := platformmetrics.NewSLOTracker(platformmetrics.SLOConfig{Service: "tenant-service", Endpoint: "*", Target: 0.999, Window: time.Hour})
+	httpApp.Use(platformmetrics.MetricsMiddleware("tenant-service", 10000))
+	httpApp.Use(platformmetrics.SLOMiddleware(tenantSLO, "tenant-service"))
 	httpApp.Use(recover.New())
+	httpApp.Use(limiter.New(limiter.Config{Max: 1000, Expiration: time.Minute}))
+	if redisClientForMetering != nil && os.Getenv("DISTRIBUTED_RATELIMIT_ENABLED") == "true" {
+		httpApp.Use(platformratelimit.MiddlewareWithFailClosed(
+			platformratelimit.NewAdaptiveLimiter(platformratelimit.NewRedisSlidingWindowLimiter(redisClientForMetering)),
+			1000, time.Minute, 100*time.Millisecond, false,
+		))
+	}
+	httpApp.Use(pmiddleware.SanitizeRequestBody(
+		pmiddleware.WithPolicy(pmiddleware.UGCPolicy),
+		pmiddleware.SkipPath("/metrics"),
+		pmiddleware.SkipPath("/health/live"),
+		pmiddleware.SkipPath("/health/ready"),
+	))
+	httpApp.Use(pmiddleware.CSRFMiddleware())
+	httpApp.Get("/metrics", observability.FiberMetricsHandler())
 	httpApp.Use(cors.New())
 
 	// Register health endpoints BEFORE auth middleware (probes must be public)

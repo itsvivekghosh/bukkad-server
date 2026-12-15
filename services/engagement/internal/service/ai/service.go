@@ -8,7 +8,7 @@ import (
 
 // AIService is the main facade for AI services.
 type AIService struct {
-	mu               sync.RWMutex
+	mu                sync.RWMutex
 	embeddingProvider EmbeddingProvider
 	vectorStore       VectorStore
 	intentClassifier  IntentClassifier
@@ -37,36 +37,36 @@ func NewAIService(
 func (s *AIService) Initialize(ctx context.Context) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	
+
 	if s.initialized {
 		return nil
 	}
-	
+
 	// Initialize embedding provider if not set
 	if s.embeddingProvider == nil {
 		s.embeddingProvider = NewMockEmbeddingProvider(384)
 	}
-	
+
 	// Initialize vector store if not set
 	if s.vectorStore == nil {
 		s.vectorStore = NewInMemoryVectorStore(384)
 	}
-	
+
 	// Initialize intent classifier if not set
 	if s.intentClassifier == nil {
 		s.intentClassifier = NewRuleBasedIntentClassifier()
 	}
-	
+
 	// Initialize support bot if not set
 	if s.supportBot == nil {
 		s.supportBot = NewMockSupportBotService(s.intentClassifier)
 	}
-	
+
 	// Initialize tool registry if not set
 	if s.toolRegistry == nil {
 		s.toolRegistry = NewInMemoryToolRegistry()
 	}
-	
+
 	s.initialized = true
 	return nil
 }
@@ -111,19 +111,19 @@ func (s *AIService) ProcessUserMessage(ctx context.Context, sessionID, userID, m
 	if err := s.Initialize(ctx); err != nil {
 		return "", err
 	}
-	
+
 	// Classify intent
 	_, err := s.intentClassifier.Classify(ctx, message)
 	if err != nil {
 		return "", err
 	}
-	
+
 	// Process with support bot
 	response, err := s.supportBot.ProcessMessage(ctx, sessionID, "", message)
 	if err != nil {
 		return "", err
 	}
-	
+
 	return response, nil
 }
 
@@ -132,7 +132,7 @@ func (s *AIService) ExecuteTool(ctx context.Context, toolName string, params map
 	if err := s.Initialize(ctx); err != nil {
 		return nil, err
 	}
-	
+
 	return s.toolRegistry.Execute(ctx, s.GetToolNameFromIntent(ctx, params), params)
 }
 
@@ -172,37 +172,37 @@ func (s *AIService) IngestKnowledge(ctx context.Context, documents []Document) e
 	if err := s.Initialize(ctx); err != nil {
 		return err
 	}
-	
+
 	records := make([]VectorRecord, 0, len(documents))
 	for i, doc := range documents {
 		if doc.Content == "" {
 			continue
 		}
-		
+
 		id := doc.ID
 		if id == "" {
 			id = fmt.Sprintf("doc_%d", i)
 		}
-		
+
 		embedding, err := s.embeddingProvider.Embed(ctx, doc.Content)
 		if err != nil {
 			return err
 		}
-		
+
 		metadata := map[string]interface{}{
 			"content": doc.Content,
 		}
 		for k, v := range doc.Metadata {
 			metadata[k] = v
 		}
-		
+
 		records = append(records, VectorRecord{
 			ID:       id,
 			Vector:   embedding,
 			Metadata: metadata,
 		})
 	}
-	
+
 	return s.vectorStore.Upsert(ctx, records)
 }
 
@@ -211,12 +211,12 @@ func (s *AIService) SearchKnowledge(ctx context.Context, query string, topK int,
 	if err := s.Initialize(ctx); err != nil {
 		return nil, err
 	}
-	
+
 	embedding, err := s.embeddingProvider.Embed(ctx, query)
 	if err != nil {
 		return nil, err
 	}
-	
+
 	return s.vectorStore.Query(ctx, embedding, topK, filter)
 }
 

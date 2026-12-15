@@ -3,6 +3,10 @@ package main
 import (
 	"context"
 	"fmt"
+	platformmetrics "github.com/bhukkad/platform/metrics"
+	pmiddleware "github.com/bhukkad/platform/middleware"
+	platformRuntime "github.com/bhukkad/platform/runtime"
+	"github.com/bhukkad/platform/security"
 	"log/slog"
 	"os"
 	"os/signal"
@@ -22,11 +26,15 @@ import (
 	"github.com/bhukkad/platform/observability/tracing"
 	"github.com/gofiber/fiber/v2"
 	"github.com/gofiber/fiber/v2/middleware/compress"
+	"github.com/gofiber/fiber/v2/middleware/limiter"
 	"github.com/gofiber/fiber/v2/middleware/recover"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 func main() {
+	// Initialize GC tuning for 100K TPS
+	platformRuntime.InitGC()
+
 	ctx := context.Background()
 
 	// Load platform configuration
@@ -60,8 +68,17 @@ func main() {
 		cfg.Database.Database,
 		cfg.Database.SSLMode,
 	)
-	maxConns, minConns := platformdb.PoolBudgetFromEnv("NOTIFICATION_DB_MAX_CONNS", 32, false)
-	db, err := platformdb.NewPoolFromDSN(ctx, dsn, maxConns, minConns)
+	maxConns, minConns := platformdb.PoolBudgetFromEnv("NOTIFICATION_DB_MAX_CONNS", 500, false)
+	db, err := platformdb.NewPoolFromDSNWithConfig(ctx, dsn, platformdb.PoolConfig{
+		MaxConns:          maxConns,
+		MinConns:          minConns,
+		MaxConnLifetime:   30 * time.Minute,
+		MaxConnIdleTime:   5 * time.Minute,
+		PrepareThreshold:  5,
+		StmtCacheSize:     1000,
+		ReadReplicaDSNs:   getReadReplicaDSNs(),
+		ReadReplicaWeight: []int{1, 1, 1},
+	})
 	if err != nil {
 		slog.Error("failed to connect to database", "error", err)
 		os.Exit(1)
@@ -186,12 +203,26 @@ func main() {
 	defer obsShutdown()
 
 	app.Get("/metrics", observability.FiberMetricsHandler())
+	app.Use(pmiddleware.CorrelationMiddleware())
 
 	// OpenTelemetry tracing middleware
+	app.Use(security.SecurityHeadersMiddleware())
 	app.Use(tracing.FiberTracingMiddleware("notification-service"))
 	app.Use(tracing.FiberTracePropagationMiddleware())
 
+	app.Use(pmiddleware.ErrorMiddleware())
+	notificationSLO := platformmetrics.NewSLOTracker(platformmetrics.SLOConfig{Service: "notification-service", Endpoint: "*", Target: 0.999, Window: time.Hour})
+	app.Use(platformmetrics.MetricsMiddleware("notification-service", 10000))
+	app.Use(platformmetrics.SLOMiddleware(notificationSLO, "notification-service"))
 	app.Use(recover.New())
+	app.Use(limiter.New(limiter.Config{Max: 1000, Expiration: time.Minute}))
+	app.Use(pmiddleware.SanitizeRequestBody(
+		pmiddleware.WithPolicy(pmiddleware.UGCPolicy),
+		pmiddleware.SkipPath("/metrics"),
+		pmiddleware.SkipPath("/health/live"),
+		pmiddleware.SkipPath("/health/ready"),
+	))
+	app.Use(pmiddleware.CSRFMiddleware())
 	app.Use(compress.New(compress.Config{Level: 6}))
 
 	// Health endpoints must be registered BEFORE auth middleware (probes are unauthenticated)
@@ -269,4 +300,16 @@ func getEnvironment(cfg *config.Config) string {
 		return cfg.Tracing.Environment
 	}
 	return "development"
+}
+
+// getReadReplicaDSNs reads read replica DSNs from environment variables
+func getReadReplicaDSNs() []string {
+	var replicas []string
+	for i := 1; i <= 3; i++ {
+		envVar := "REPLICA_DSN" + string(rune('0'+i))
+		if dsn := os.Getenv(envVar); dsn != "" {
+			replicas = append(replicas, dsn)
+		}
+	}
+	return replicas
 }

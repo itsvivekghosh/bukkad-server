@@ -3,7 +3,9 @@ package handler
 import (
 	"github.com/bhukkad/identity/internal/service"
 	piauth "github.com/bhukkad/platform/auth"
+	pmiddleware "github.com/bhukkad/platform/middleware"
 	"github.com/gofiber/fiber/v2"
+	"github.com/google/uuid"
 )
 
 type PlatformHandler struct {
@@ -30,7 +32,7 @@ func (h *PlatformHandler) GetPlatformStatus(c *fiber.Ctx) error {
 func (h *PlatformHandler) GetPlatformCities(c *fiber.Ctx) error {
 	cities, err := h.platformService.GetPlatformCities(c.Context())
 	if err != nil {
-		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, fiber.StatusInternalServerError, err)
 	}
 	return c.JSON(fiber.Map{"cities": cities})
 }
@@ -43,7 +45,7 @@ func (h *PlatformHandler) GetTenantByDomain(c *fiber.Ctx) error {
 
 	tenant, err := h.platformService.GetTenantByDomain(c.Context(), domain)
 	if err != nil {
-		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, fiber.StatusInternalServerError, err)
 	}
 	return c.JSON(tenant)
 }
@@ -71,7 +73,7 @@ func (h *PlatformHandler) CreateCity(c *fiber.Ctx) error {
 	}
 	id, err := h.platformService.CreateCity(c.Context(), req.Name)
 	if err != nil {
-		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, fiber.StatusInternalServerError, err)
 	}
 	if id == "" {
 		return c.Status(fiber.StatusConflict).JSON(fiber.Map{"error": "city already exists"})
@@ -84,8 +86,11 @@ func (h *PlatformHandler) DeleteCity(c *fiber.Ctx) error {
 	if !isAdminLocals(c) {
 		return c.Status(fiber.StatusForbidden).JSON(fiber.Map{"error": "admin role required"})
 	}
+	if _, err := uuid.Parse(c.Params("id")); err != nil {
+		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "invalid city ID"})
+	}
 	if err := h.platformService.DeleteCity(c.Context(), c.Params("id")); err != nil {
-		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, fiber.StatusInternalServerError, err)
 	}
 	return c.JSON(fiber.Map{"message": "city deleted"})
 }

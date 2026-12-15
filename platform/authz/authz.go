@@ -95,8 +95,8 @@ func (a *Authorizer) Authorize(ctx context.Context, req *AuthorizationRequest) (
 			"tenant_id":   req.Principal.TenantID,
 			"metadata":    req.Principal.Metadata,
 		},
-		"resource":   string(req.Resource),
-		"action":     string(req.Action),
+		"resource":    string(req.Resource),
+		"action":      string(req.Action),
 		"resource_id": req.ResourceID,
 		"context":     req.Context,
 	}

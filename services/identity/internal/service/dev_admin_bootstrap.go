@@ -2,7 +2,10 @@ package service
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/base64"
 	"fmt"
+	"log/slog"
 	"os"
 
 	"github.com/bhukkad/identity/internal/repository"
@@ -60,14 +63,38 @@ func isDevelopmentMode() bool {
 	return os.Getenv("DEV_MODE") == "true"
 }
 
+func generateSecurePassword(length int) (string, error) {
+	bytes := make([]byte, length)
+	if _, err := rand.Read(bytes); err != nil {
+		return "", err
+	}
+	return base64.URLEncoding.EncodeToString(bytes)[:length], nil
+}
+
 func (b *DevAdminBootstrap) createDefaultAdmin(ctx context.Context) error {
 	adminEmail := "admin@bhukkad.local"
-	adminPassword := "admin123"
+
+	adminPassword := os.Getenv("ADMIN_BOOTSTRAP_PASSWORD")
+	if adminPassword == "" {
+		if isDevelopmentMode() {
+			generated, err := generateSecurePassword(32)
+			if err != nil {
+				return fmt.Errorf("failed to generate admin password: %w", err)
+			}
+			adminPassword = generated
+			slog.Warn("Generated random admin password for dev mode",
+				slog.String("email", adminEmail),
+				slog.String("password_set", "true"),
+			)
+		} else {
+			return fmt.Errorf("ADMIN_BOOTSTRAP_PASSWORD environment variable is required in production")
+		}
+	}
 
 	// Check if admin already exists
 	_, err := b.userRepo.GetUserByEmail(ctx, adminEmail)
 	if err == nil {
-		// Admin already exists
+		slog.Info("admin user already exists", slog.String("email", adminEmail))
 		return nil
 	}
 
@@ -87,6 +114,7 @@ func (b *DevAdminBootstrap) createDefaultAdmin(ctx context.Context) error {
 		return fmt.Errorf("failed to create admin user: %w", err)
 	}
 
+	slog.Info("dev admin bootstrap completed", slog.String("email", adminEmail))
 	return nil
 }
 

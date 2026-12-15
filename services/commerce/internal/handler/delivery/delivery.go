@@ -3,6 +3,7 @@ package delivery
 import (
 	"encoding/json"
 	"errors"
+	pmiddleware "github.com/bhukkad/platform/middleware"
 	"strconv"
 	"time"
 
@@ -137,7 +138,7 @@ func (h *Handler) CreateAgent(c *fiber.Ctx) error {
 		Phone: req.Phone,
 	})
 	if err != nil {
-		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 500, err)
 	}
 
 	return c.Status(201).JSON(agent)
@@ -161,7 +162,7 @@ func (h *Handler) ListAgents(c *fiber.Ctx) error {
 	activeOnly := c.QueryBool("active_only", true)
 	agents, err := h.svc.ListAgents(c.Context(), activeOnly)
 	if err != nil {
-		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 500, err)
 	}
 
 	return c.JSON(agents)
@@ -182,7 +183,7 @@ func (h *Handler) UpdateAgent(c *fiber.Ctx) error {
 		Name:  req.Name,
 		Phone: req.Phone,
 	}); err != nil {
-		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 500, err)
 	}
 
 	return c.JSON(fiber.Map{"message": "Agent updated"})
@@ -203,7 +204,7 @@ func (h *Handler) CreateAssignment(c *fiber.Ctx) error {
 		AgentID: req.AgentID,
 	})
 	if err != nil {
-		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 500, err)
 	}
 
 	return c.Status(201).JSON(assignment)
@@ -238,7 +239,7 @@ func (h *Handler) UpdateAssignmentStatus(c *fiber.Ctx) error {
 	}
 
 	if err := h.svc.UpdateAssignmentStatus(c.Context(), int64(id), delivery_domain.AssignmentStatus(req.Status)); err != nil {
-		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 500, err)
 	}
 
 	return c.JSON(fiber.Map{"message": "Status updated"})
@@ -252,7 +253,7 @@ func (h *Handler) GetAssignmentsByOrder(c *fiber.Ctx) error {
 
 	assignments, err := h.svc.GetAssignmentsByOrder(c.Context(), int64(orderID))
 	if err != nil {
-		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 500, err)
 	}
 
 	return c.JSON(assignments)
@@ -267,7 +268,7 @@ func (h *Handler) GetAgentAssignments(c *fiber.Ctx) error {
 	status := c.Query("status", "")
 	assignments, err := h.svc.GetAgentAssignments(c.Context(), int64(id), status)
 	if err != nil {
-		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 500, err)
 	}
 
 	return c.JSON(assignments)
@@ -284,7 +285,7 @@ func (h *Handler) CreateZone(c *fiber.Ctx) error {
 
 	zone, err := h.svc.CreateZone(c.Context(), req.Name)
 	if err != nil {
-		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 500, err)
 	}
 
 	return c.Status(201).JSON(zone)
@@ -308,7 +309,10 @@ func (h *Handler) ListZones(c *fiber.Ctx) error {
 	activeOnly := c.QueryBool("active_only", true)
 	zones, err := h.svc.ListZones(c.Context(), activeOnly)
 	if err != nil {
-		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 500, err)
+	}
+	if zones == nil {
+		return c.JSON([]interface{}{})
 	}
 
 	return c.JSON(zones)
@@ -325,7 +329,7 @@ func (h *Handler) CreateBatch(c *fiber.Ctx) error {
 
 	batch, err := h.svc.CreateBatch(c.Context(), int64(req.AgentID))
 	if err != nil {
-		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 500, err)
 	}
 
 	return c.Status(201).JSON(batch)
@@ -346,7 +350,7 @@ func (h *Handler) AddOrderToBatch(c *fiber.Ctx) error {
 	}
 
 	if err := h.svc.AddOrderToBatch(c.Context(), int64(batchID), req.OrderID); err != nil {
-		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 500, err)
 	}
 
 	return c.JSON(fiber.Map{"message": "Order added to batch"})
@@ -367,7 +371,7 @@ func (h *Handler) UpdateBatchStatus(c *fiber.Ctx) error {
 	}
 
 	if err := h.svc.UpdateBatchStatus(c.Context(), int64(id), delivery_domain.BatchStatus(req.Status)); err != nil {
-		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 500, err)
 	}
 
 	return c.JSON(fiber.Map{"message": "Batch status updated"})
@@ -389,7 +393,7 @@ func (h *Handler) UpdateLocation(c *fiber.Ctx) error {
 	}
 
 	if err := h.svc.UpdateLocation(c.Context(), int64(id), req.Latitude, req.Longitude); err != nil {
-		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 500, err)
 	}
 
 	return c.JSON(fiber.Map{"message": "Location updated"})
@@ -404,7 +408,7 @@ func (h *Handler) GetAgentLocationHistory(c *fiber.Ctx) error {
 	limit := c.QueryInt("limit", 100)
 	history, err := h.svc.GetAgentLocationHistory(c.Context(), int64(id), limit)
 	if err != nil {
-		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 500, err)
 	}
 
 	return c.JSON(history)
@@ -421,7 +425,7 @@ func (h *Handler) GetAgentEarnings(c *fiber.Ctx) error {
 
 	earnings, err := h.svc.GetAgentEarnings(c.Context(), int64(id), limit, offset)
 	if err != nil {
-		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 500, err)
 	}
 
 	return c.JSON(earnings)
@@ -435,7 +439,7 @@ func (h *Handler) GetAgentEarningsSummary(c *fiber.Ctx) error {
 
 	summary, err := h.svc.GetAgentEarningsSummary(c.Context(), int64(id))
 	if err != nil {
-		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 500, err)
 	}
 
 	return c.JSON(summary)
@@ -449,7 +453,7 @@ func (h *Handler) GetCODWallet(c *fiber.Ctx) error {
 
 	wallet, err := h.svc.GetCODWallet(c.Context(), int64(id))
 	if err != nil {
-		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 500, err)
 	}
 
 	return c.JSON(wallet)
@@ -473,7 +477,7 @@ func (h *Handler) UpdateCODWallet(c *fiber.Ctx) error {
 
 	wallet, err := h.svc.GetCODWallet(c.Context(), int64(id))
 	if err != nil {
-		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 500, err)
 	}
 
 	wallet.TotalCashCollected = req.TotalCashCollected
@@ -484,7 +488,7 @@ func (h *Handler) UpdateCODWallet(c *fiber.Ctx) error {
 	}
 
 	if err := h.svc.UpdateCODWallet(c.Context(), wallet); err != nil {
-		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 500, err)
 	}
 
 	return c.JSON(wallet)
@@ -503,7 +507,7 @@ func (h *Handler) CreateCityConfig(c *fiber.Ctx) error {
 
 	city, err := h.svc.CreateCityConfig(c.Context(), req.CityName, req.Currency, req.Timezone)
 	if err != nil {
-		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 500, err)
 	}
 
 	return c.Status(201).JSON(city)
@@ -512,7 +516,7 @@ func (h *Handler) CreateCityConfig(c *fiber.Ctx) error {
 func (h *Handler) ListCityConfigs(c *fiber.Ctx) error {
 	cities, err := h.svc.ListCityConfigs(c.Context())
 	if err != nil {
-		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 500, err)
 	}
 
 	return c.JSON(cities)
@@ -526,7 +530,7 @@ func (h *Handler) GetCityConfig(c *fiber.Ctx) error {
 
 	city, err := h.svc.GetCityConfig(c.Context(), int64(id))
 	if err != nil {
-		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 500, err)
 	}
 	if city == nil {
 		return c.Status(404).JSON(fiber.Map{"error": "City config not found"})
@@ -558,7 +562,7 @@ func (h *Handler) CheckServiceability(c *fiber.Ctx) error {
 
 	resp, err := h.svc.CheckServiceability(c.Context(), req.CustomerLat, req.CustomerLng, req.RestaurantID)
 	if err != nil {
-		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 500, err)
 	}
 
 	return c.JSON(resp)
@@ -582,7 +586,7 @@ func (h *Handler) GetRiderProfile(c *fiber.Ctx) error {
 		return c.Status(404).JSON(fiber.Map{"error": "Rider not found"})
 	}
 	if err != nil {
-		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 500, err)
 	}
 	if agent == nil {
 		return c.Status(404).JSON(fiber.Map{"error": "Rider not found"})
@@ -606,7 +610,7 @@ func (h *Handler) GetRiderEarnings(c *fiber.Ctx) error {
 
 	earnings, err := h.svc.GetAgentEarnings(c.Context(), riderID, limit, offset)
 	if err != nil {
-		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 500, err)
 	}
 
 	return c.JSON(earnings)
@@ -624,7 +628,7 @@ func (h *Handler) GetRiderEarningsSummary(c *fiber.Ctx) error {
 
 	summary, err := h.svc.GetAgentEarningsSummary(c.Context(), riderID)
 	if err != nil {
-		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 500, err)
 	}
 
 	return c.JSON(summary)
@@ -639,7 +643,7 @@ func (h *Handler) CheckServiceabilityInternal(c *fiber.Ctx) error {
 
 	resp, err := h.svc.CheckServiceability(c.Context(), req.CustomerLat, req.CustomerLng, req.RestaurantID)
 	if err != nil {
-		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 500, err)
 	}
 
 	return c.JSON(resp)
@@ -653,7 +657,7 @@ func (h *Handler) DeleteCityConfig(c *fiber.Ctx) error {
 	}
 
 	if err := h.svc.DeleteCityConfig(c.Context(), int64(id)); err != nil {
-		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 500, err)
 	}
 
 	return c.JSON(fiber.Map{"message": "city deleted"})
@@ -667,7 +671,7 @@ func (h *Handler) DeleteZone(c *fiber.Ctx) error {
 	}
 
 	if err := h.svc.DeleteZone(c.Context(), int64(id)); err != nil {
-		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 500, err)
 	}
 
 	return c.JSON(fiber.Map{"message": "zone deleted"})
@@ -677,7 +681,7 @@ func (h *Handler) DeleteZone(c *fiber.Ctx) error {
 func (h *Handler) GetAnalytics(c *fiber.Ctx) error {
 	analytics, err := h.svc.GetAnalytics(c.Context())
 	if err != nil {
-		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 500, err)
 	}
 
 	return c.JSON(analytics)
@@ -700,7 +704,7 @@ func (h *Handler) GetMyDeliveries(c *fiber.Ctx) error {
 
 	deliveries, err := h.svc.GetMyDeliveries(c.Context(), riderID, status, limit, offset)
 	if err != nil {
-		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 500, err)
 	}
 
 	return c.JSON(deliveries)
@@ -723,7 +727,7 @@ func (h *Handler) GetMyDeliveriesCursor(c *fiber.Ctx) error {
 
 	deliveries, nextCursor, err := h.svc.GetMyDeliveriesCursor(c.Context(), riderID, status, cursor, limit)
 	if err != nil {
-		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 500, err)
 	}
 
 	return c.JSON(fiber.Map{"deliveries": deliveries, "next_cursor": nextCursor})
@@ -738,7 +742,7 @@ func (h *Handler) GetDeliveryProof(c *fiber.Ctx) error {
 
 	proof, err := h.svc.GetDeliveryProof(c.Context(), int64(orderID))
 	if err != nil {
-		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 500, err)
 	}
 
 	if proof == nil {
@@ -807,7 +811,7 @@ func (h *Handler) GetAvailableOrders(c *fiber.Ctx) error {
 	offset := c.QueryInt("offset", 0)
 	items, err := h.svc.GetAvailableAssignments(c.Context(), riderID, limit, offset)
 	if err != nil {
-		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 500, err)
 	}
 	if items == nil {
 		items = []*delivery_domain.DeliveryAssignment{}
@@ -823,7 +827,7 @@ func (h *Handler) GetActiveDeliveries(c *fiber.Ctx) error {
 	}
 	items, err := h.svc.GetActiveAssignments(c.Context(), riderID)
 	if err != nil {
-		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 500, err)
 	}
 	if items == nil {
 		items = []*delivery_domain.DeliveryAssignment{}
@@ -841,7 +845,7 @@ func (h *Handler) GetDeliveryHistory(c *fiber.Ctx) error {
 	offset := c.QueryInt("offset", 0)
 	items, err := h.svc.GetCompletedAssignments(c.Context(), riderID, limit, offset)
 	if err != nil {
-		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 500, err)
 	}
 	if items == nil {
 		items = []*delivery_domain.DeliveryAssignment{}
@@ -884,7 +888,7 @@ func (h *Handler) ToggleAvailability(c *fiber.Ctx) error {
 	}
 	agent, err := h.svc.SetAgentActive(c.Context(), riderID, *active)
 	if err != nil {
-		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 500, err)
 	}
 	return c.JSON(agent)
 }
@@ -900,7 +904,7 @@ func (h *Handler) UpdateRiderLocation(c *fiber.Ctx) error {
 		return c.Status(400).JSON(fiber.Map{"error": "rider_id required"})
 	}
 	if err := h.svc.UpdateLocation(c.Context(), riderID, req.resolveLat(), req.resolveLng()); err != nil {
-		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 500, err)
 	}
 	return c.JSON(fiber.Map{"message": "location updated"})
 }
@@ -932,7 +936,7 @@ func (h *Handler) AcceptDelivery(c *fiber.Ctx) error {
 	}
 	assignment, err := h.svc.AcceptAssignment(c.Context(), int64(orderID), riderID)
 	if err != nil {
-		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 500, err)
 	}
 	if assignment == nil {
 		return c.Status(404).JSON(fiber.Map{"error": "No available assignment for order"})
@@ -948,7 +952,7 @@ func (h *Handler) GetActiveBatches(c *fiber.Ctx) error {
 	}
 	batches, err := h.svc.GetBatchesByAgent(c.Context(), riderID)
 	if err != nil {
-		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 500, err)
 	}
 	active := make([]*delivery_domain.RiderDeliveryBatch, 0, len(batches))
 	for _, b := range batches {
@@ -966,7 +970,7 @@ func (h *Handler) CompleteBatch(c *fiber.Ctx) error {
 		return c.Status(400).JSON(fiber.Map{"error": "Invalid batch ID"})
 	}
 	if err := h.svc.UpdateBatchStatus(c.Context(), int64(id), delivery_domain.BatchStatusCompleted); err != nil {
-		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 500, err)
 	}
 	return c.JSON(fiber.Map{"message": "batch completed"})
 }
@@ -1000,7 +1004,7 @@ func (h *Handler) UpdateZone(c *fiber.Ctx) error {
 	}
 	updated, err := h.svc.UpdateZone(c.Context(), zone)
 	if err != nil {
-		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 500, err)
 	}
 	if updated == nil {
 		return c.Status(404).JSON(fiber.Map{"error": "Zone not found"})
@@ -1015,7 +1019,7 @@ func (h *Handler) CheckServiceabilityGet(c *fiber.Ctx) error {
 	restaurantID := int64(c.QueryInt("restaurant_id", 0))
 	resp, err := h.svc.CheckServiceability(c.Context(), lat, lng, restaurantID)
 	if err != nil {
-		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 500, err)
 	}
 	return c.JSON(resp)
 }
@@ -1034,17 +1038,17 @@ func (h *Handler) CreditCODWallet(c *fiber.Ctx) error {
 	}
 	wallet, err := h.svc.GetCODWallet(c.Context(), int64(agentID))
 	if err != nil {
-		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 500, err)
 	}
 	if wallet == nil {
 		wallet = &delivery_domain.AgentCODWallet{AgentID: int64(agentID)}
 		if err := h.svc.CreateCODWallet(c.Context(), wallet); err != nil {
-			return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+			return pmiddleware.RespondError(c, 500, err)
 		}
 	}
 	wallet.TotalCashCollected += req.Amount
 	if err := h.svc.UpdateCODWallet(c.Context(), wallet); err != nil {
-		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 500, err)
 	}
 	return c.JSON(wallet)
 }
@@ -1060,7 +1064,7 @@ func (h *Handler) ListZoneSurge(c *fiber.Ctx) error {
 	}
 	rules, err := h.svc.GetZoneSurgeRules(c.Context(), int64(zoneID))
 	if err != nil {
-		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 500, err)
 	}
 	if rules == nil {
 		rules = []*delivery_domain.ZoneSurgeRule{}
@@ -1102,7 +1106,7 @@ func (h *Handler) CreateZoneSurge(c *fiber.Ctx) error {
 		EndTime: req.EndTime, Multiplier: req.Multiplier, Active: true,
 	})
 	if err != nil {
-		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 500, err)
 	}
 	return c.Status(201).JSON(rule)
 }
@@ -1130,7 +1134,7 @@ func (h *Handler) GetRiderEarningsCursor(c *fiber.Ctx) error {
 	cursor := int64(c.QueryInt("cursor", 0))
 	items, err := h.svc.ListRiderEarningsCursor(c.Context(), riderID, cursor, limit)
 	if err != nil {
-		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 500, err)
 	}
 	if items == nil {
 		items = []*delivery_domain.RiderEarning{}
@@ -1159,7 +1163,7 @@ func (h *Handler) CreateRiderEarning(c *fiber.Ctx) error {
 		BonusAmount: req.BonusAmount, BonusReason: req.BonusReason, Status: "PENDING",
 	})
 	if err != nil {
-		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 500, err)
 	}
 	return c.Status(201).JSON(e)
 }
@@ -1171,7 +1175,7 @@ func (h *Handler) MarkEarningPaid(c *fiber.Ctx) error {
 		return c.Status(400).JSON(fiber.Map{"error": "Invalid earning ID"})
 	}
 	if err := h.svc.MarkEarningPaid(c.Context(), int64(id)); err != nil {
-		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 500, err)
 	}
 	return c.JSON(fiber.Map{"message": "earning marked paid"})
 }
@@ -1204,7 +1208,7 @@ func (h *Handler) DeliverOrderAlias(c *fiber.Ctx) error {
 	}
 	assignments, err := h.svc.GetAssignmentsByOrder(c.Context(), int64(orderID))
 	if err != nil {
-		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 500, err)
 	}
 	if len(assignments) == 0 {
 		return c.Status(404).JSON(fiber.Map{"error": "No assignment for order"})
@@ -1218,7 +1222,7 @@ func (h *Handler) DeliverOrderAlias(c *fiber.Ctx) error {
 		}
 	}
 	if err := h.svc.UpdateAssignmentStatus(c.Context(), target.ID, delivery_domain.AssignmentStatusDelivered); err != nil {
-		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 500, err)
 	}
 	return c.JSON(fiber.Map{"message": "order delivered", "assignment_id": target.ID})
 }
@@ -1247,17 +1251,17 @@ func (h *Handler) creditCODWalletByQuery(c *fiber.Ctx, agentIDStr string) error 
 	}
 	wallet, err := h.svc.GetCODWallet(c.Context(), agentID)
 	if err != nil {
-		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 500, err)
 	}
 	if wallet == nil {
 		wallet = &delivery_domain.AgentCODWallet{AgentID: agentID}
 		if err := h.svc.CreateCODWallet(c.Context(), wallet); err != nil {
-			return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+			return pmiddleware.RespondError(c, 500, err)
 		}
 	}
 	wallet.TotalCashCollected += req.Amount
 	if err := h.svc.UpdateCODWallet(c.Context(), wallet); err != nil {
-		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 500, err)
 	}
 	return c.JSON(wallet)
 }
@@ -1280,14 +1284,14 @@ func (h *Handler) DebitCODWallet(c *fiber.Ctx) error {
 	}
 	wallet, err := h.svc.GetCODWallet(c.Context(), agentID)
 	if err != nil {
-		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 500, err)
 	}
 	if wallet == nil || wallet.TotalCashCollected < req.Amount {
 		return c.Status(400).JSON(fiber.Map{"error": "insufficient cod wallet balance"})
 	}
 	wallet.TotalCashCollected -= req.Amount
 	if err := h.svc.UpdateCODWallet(c.Context(), wallet); err != nil {
-		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 500, err)
 	}
 	return c.JSON(wallet)
 }

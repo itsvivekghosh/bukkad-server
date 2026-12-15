@@ -16,13 +16,13 @@ func NewRecommendationTool() *RecommendationTool {
 
 // UserPreferences represents user preferences
 type UserPreferences struct {
-	Cuisine              string   `json:"cuisine"`
-	Dietary              string   `json:"dietary"`
-	PriceRange           string   `json:"price_range"`
-	FavoriteIngredients  []string `json:"favorite_ingredients"`
-	FavoriteCategories   []string `json:"favorite_categories"`
-	MinPrice             float64  `json:"min_price"`
-	MaxPrice             float64  `json:"max_price"`
+	Cuisine             string   `json:"cuisine"`
+	Dietary             string   `json:"dietary"`
+	PriceRange          string   `json:"price_range"`
+	FavoriteIngredients []string `json:"favorite_ingredients"`
+	FavoriteCategories  []string `json:"favorite_categories"`
+	MinPrice            float64  `json:"min_price"`
+	MaxPrice            float64  `json:"max_price"`
 }
 
 // RecommendItems recommends items based on user preferences and history
@@ -46,13 +46,13 @@ func (t *RecommendationTool) RecommendItems(ctx context.Context, userID string, 
 
 // Recommendation represents a recommended item
 type Recommendation struct {
-	ItemID      string  `json:"item_id"`
-	Name        string  `json:"name"`
-	Score       float64 `json:"score"`
-	Reason      string  `json:"reason"`
-	Category    string  `json:"category,omitempty"`
-	Price       float64 `json:"price,omitempty"`
-	ImageURL    string  `json:"image_url,omitempty"`
+	ItemID   string  `json:"item_id"`
+	Name     string  `json:"name"`
+	Score    float64 `json:"score"`
+	Reason   string  `json:"reason"`
+	Category string  `json:"category,omitempty"`
+	Price    float64 `json:"price,omitempty"`
+	ImageURL string  `json:"image_url,omitempty"`
 }
 
 // generateMockRecommendations generates mock recommendations based on preferences

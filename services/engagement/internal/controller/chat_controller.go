@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"strings"
 	"github.com/bhukkad/engagement/internal/service"
 	"github.com/gofiber/fiber/v2"
 )
@@ -59,6 +60,9 @@ func (c *ChatController) GetSession(ctx *fiber.Ctx) error {
 func (c *ChatController) CloseSession(ctx *fiber.Ctx) error {
 	sessionID := ctx.Params("id")
 	if err := c.service.CloseChatSession(ctx.Context(), sessionID); err != nil {
+		if strings.Contains(err.Error(), "no rows") {
+			return ctx.Status(404).JSON(fiber.Map{"error": "session not found"})
+		}
 		return ctx.Status(500).JSON(fiber.Map{"error": err.Error()})
 	}
 	return ctx.JSON(fiber.Map{"message": "session closed"})

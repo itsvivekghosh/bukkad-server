@@ -39,6 +39,10 @@ const (
 	FlagTypeRollout  FlagType = "rollout"
 )
 
+func (f FlagType) String() string {
+	return string(f)
+}
+
 // TargetingRule defines a targeting rule for a feature flag
 type TargetingRule struct {
 	ID          string                 `json:"id"`

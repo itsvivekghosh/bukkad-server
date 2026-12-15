@@ -254,6 +254,7 @@ services:
       - "80:8000"
       - "443:8443"
     environment:
+      - GATEWAY_COOKIE_SIGN_KEY=${GATEWAY_COOKIE_SIGN_KEY:?GATEWAY_COOKIE_SIGN_KEY is required}
       - REDIS_URL=redis://redis:6379
       - KAFKA_BROKERS=kafka:9092
       - JWKS_URL=http://identity:8080/.well-known/jwks.json

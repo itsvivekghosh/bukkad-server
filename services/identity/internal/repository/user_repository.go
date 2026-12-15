@@ -2,9 +2,11 @@ package repository
 
 import (
 	"context"
+	"errors"
 
 	"github.com/bhukkad/identity/internal/model"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -18,7 +20,7 @@ func NewUserRepository(db *pgxpool.Pool) *UserRepository {
 
 func (r *UserRepository) ListUsers(ctx context.Context, offset, limit int) ([]*model.User, int, error) {
 	rows, queryErr := r.db.Query(ctx,
-		`SELECT id, email, first_name, last_name, phone, password_hash, is_verified, is_active, mfa_enabled, roles, permissions, created_at, updated_at
+		`SELECT id_uuid as id, email, first_name, last_name, COALESCE(phone,''), password_hash, is_verified, is_active, mfa_enabled, roles, permissions, created_at, updated_at
 		 FROM users ORDER BY created_at DESC LIMIT $1 OFFSET $2`, limit, offset)
 	if queryErr != nil {
 		return nil, 0, queryErr
@@ -29,7 +31,9 @@ func (r *UserRepository) ListUsers(ctx context.Context, offset, limit int) ([]*m
 	for rows.Next() {
 		var u model.User
 		if scanErr := rows.Scan(&u.ID, &u.Email, &u.FirstName, &u.LastName, &u.Phone, &u.PasswordHash, &u.IsVerified, &u.IsActive, &u.MFAEnabled, &u.Roles, &u.Permissions, &u.CreatedAt, &u.UpdatedAt); scanErr != nil {
-			continue
+			// Surface scan failures instead of silently dropping rows
+			// (this hid a wrong-column bug that emptied the admin list).
+			return nil, 0, scanErr
 		}
 		users = append(users, &u)
 	}
@@ -148,22 +152,37 @@ func (r *UserRepository) GetAddressByID(ctx context.Context, userID, addressID u
 		 FROM user_addresses WHERE id = $1 AND user_id_uuid = $2`, addressID, userID).
 		Scan(&a.ID, &a.UserID, &a.AddressLine1, &a.AddressLine2, &a.City, &a.State, &a.PostalCode, &a.Country, &a.IsDefault, &a.Type, &a.CreatedAt, &a.UpdatedAt)
 	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, model.ErrAddressNotFound
+		}
 		return nil, err
 	}
 	return &a, nil
 }
 
 func (r *UserRepository) UpdateAddress(ctx context.Context, addr *model.Address) error {
-	_, err := r.db.Exec(ctx,
+	tag, err := r.db.Exec(ctx,
 		`UPDATE user_addresses SET address_line1 = $3, address_line2 = $4, city = $5, state = $6, postal_code = $7, country = $8, is_default = $9, type = $10, updated_at = NOW()
 		 WHERE id = $1 AND user_id_uuid = $2`,
 		addr.ID, addr.UserID, addr.AddressLine1, addr.AddressLine2, addr.City, addr.State, addr.PostalCode, addr.Country, addr.IsDefault, addr.Type)
-	return err
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return model.ErrAddressNotFound
+	}
+	return nil
 }
 
 func (r *UserRepository) DeleteAddress(ctx context.Context, userID, addressID uuid.UUID) error {
-	_, err := r.db.Exec(ctx, `DELETE FROM user_addresses WHERE id = $1 AND user_id_uuid = $2`, addressID, userID)
-	return err
+	tag, err := r.db.Exec(ctx, `DELETE FROM user_addresses WHERE id = $1 AND user_id_uuid = $2`, addressID, userID)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return model.ErrAddressNotFound
+	}
+	return nil
 }
 
 func (r *UserRepository) SetDefaultAddress(ctx context.Context, userID, addressID uuid.UUID) error {
@@ -180,9 +199,12 @@ func (r *UserRepository) SetDefaultAddress(ctx context.Context, userID, addressI
 	}
 
 	// Set new default
-	_, err = tx.Exec(ctx, `UPDATE user_addresses SET is_default = true WHERE id = $1 AND user_id_uuid = $2`, addressID, userID)
+	tag, err := tx.Exec(ctx, `UPDATE user_addresses SET is_default = true WHERE id = $1 AND user_id_uuid = $2`, addressID, userID)
 	if err != nil {
 		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return model.ErrAddressNotFound
 	}
 
 	return tx.Commit(ctx)

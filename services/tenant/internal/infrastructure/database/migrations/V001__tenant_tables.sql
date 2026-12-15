@@ -63,7 +63,7 @@ CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_onboarding_step_session ON onboardin
 CREATE TABLE IF NOT EXISTS domain_verifications (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     domain VARCHAR(255) NOT NULL,
-    tenant_id UUID NOT NULL REFERENCES tenants(id),
+    tenant_id UUID REFERENCES tenants(id),
     status VARCHAR(20) DEFAULT 'pending' NOT NULL,
     verification_method VARCHAR(20) NOT NULL,
     verification_token VARCHAR(64) NOT NULL UNIQUE,

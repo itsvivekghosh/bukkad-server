@@ -2,6 +2,7 @@ package handler
 
 import (
 	"github.com/bhukkad/identity/internal/service"
+	pmiddleware "github.com/bhukkad/platform/middleware"
 	"github.com/gofiber/fiber/v2"
 	"github.com/google/uuid"
 )
@@ -15,11 +16,13 @@ func NewUserHandler(userService *service.UserService) *UserHandler {
 }
 
 func (h *UserHandler) RegisterRoutes(router fiber.Router) {
-	admin := router.Group("/internal/admin")
+	// Internal admin surface: admin JWT or mesh service token only.
+	// (Previously unauthenticated: anyone could list/erase/activate users.)
+	admin := router.Group("/internal/admin", requireAdminOrServiceToken())
 	admin.Get("/users", h.ListUsers)
 	admin.Get("/users/:userId", h.GetUserByID)
 	admin.Put("/users/:userId/verify", h.VerifyUser)
-	router.Post("/internal/verify", h.VerifyInternal)
+	router.Post("/internal/verify", requireAdminOrServiceToken(), h.VerifyInternal)
 	admin.Put("/users/:userId/activate", h.ActivateUser)
 	admin.Put("/users/:userId/deactivate", h.DeactivateUser)
 	admin.Post("/users/:userId/erase", h.EraseUser)
@@ -37,7 +40,7 @@ func (h *UserHandler) ListUsers(c *fiber.Ctx) error {
 
 	users, total, err := h.userService.ListUsers(c.Context(), offset, limit)
 	if err != nil {
-		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, fiber.StatusInternalServerError, err)
 	}
 
 	return c.JSON(fiber.Map{
@@ -60,7 +63,7 @@ func (h *UserHandler) GetUserByID(c *fiber.Ctx) error {
 func (h *UserHandler) VerifyUser(c *fiber.Ctx) error {
 	userID := c.Params("userId")
 	if err := h.userService.VerifyUser(c.Context(), userID); err != nil {
-		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, fiber.StatusInternalServerError, err)
 	}
 	return c.JSON(fiber.Map{"message": "user verified"})
 }
@@ -68,7 +71,7 @@ func (h *UserHandler) VerifyUser(c *fiber.Ctx) error {
 func (h *UserHandler) ActivateUser(c *fiber.Ctx) error {
 	userID := c.Params("userId")
 	if err := h.userService.ActivateUser(c.Context(), userID); err != nil {
-		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, fiber.StatusInternalServerError, err)
 	}
 	return c.JSON(fiber.Map{"message": "user activated"})
 }
@@ -76,7 +79,7 @@ func (h *UserHandler) ActivateUser(c *fiber.Ctx) error {
 func (h *UserHandler) DeactivateUser(c *fiber.Ctx) error {
 	userID := c.Params("userId")
 	if err := h.userService.DeactivateUser(c.Context(), userID); err != nil {
-		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, fiber.StatusInternalServerError, err)
 	}
 	return c.JSON(fiber.Map{"message": "user deactivated"})
 }
@@ -87,10 +90,11 @@ func (h *UserHandler) EraseUser(c *fiber.Ctx) error {
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "invalid user ID"})
 	}
 	if err := h.userService.EraseUserData(c.Context(), userID); err != nil {
-		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, fiber.StatusInternalServerError, err)
 	}
 	return c.JSON(fiber.Map{"message": "user erased"})
 }
+
 // VerifyInternal handles POST /api/v1/internal/verify (service-to-service
 // user/role verification used by admin mesh checks).
 func (h *UserHandler) VerifyInternal(c *fiber.Ctx) error {

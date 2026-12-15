@@ -1,6 +1,7 @@
 package http
 
 import (
+	"encoding/json"
 	"time"
 
 	"github.com/bhukkad/notification/internal/domain"
@@ -42,6 +43,25 @@ func (h *NotificationHandler) SendNotification(c *fiber.Ctx) error {
 	}
 	if req.Channel == "" {
 		return c.Status(400).JSON(fiber.Map{"error": "channel is required"})
+	}
+	if req.Subject == "" {
+		return c.Status(400).JSON(fiber.Map{"error": "subject is required"})
+	}
+	if req.Body == "" {
+		return c.Status(400).JSON(fiber.Map{"error": "body is required"})
+	}
+	// domain.Recipient has no Type field; validate the wire-level
+	// recipient.type when clients send it.
+	var raw struct {
+		Recipient struct {
+			Type string `json:"type"`
+		} `json:"recipient"`
+	}
+	_ = json.Unmarshal(c.Body(), &raw)
+	switch raw.Recipient.Type {
+	case "", "user", "phone", "email", "device_token":
+	default:
+		return c.Status(400).JSON(fiber.Map{"error": "invalid recipient type"})
 	}
 
 	notification := &domain.Notification{

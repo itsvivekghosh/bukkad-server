@@ -1,14 +1,19 @@
 package handler
 
 import (
+	"errors"
+
 	"github.com/bhukkad/identity/internal/model"
 	"github.com/bhukkad/identity/internal/service"
+	"github.com/bhukkad/platform/audit"
 	"github.com/bhukkad/platform/auth"
+	pmiddleware "github.com/bhukkad/platform/middleware"
 	"github.com/gofiber/fiber/v2"
 	"github.com/google/uuid"
 )
 
 type CustomerSelfHandler struct {
+	auditLogger         *audit.Logger
 	userService         *service.UserService
 	identityService     *service.IdentityService
 	referralService     *service.ReferralService
@@ -24,6 +29,7 @@ func NewCustomerSelfHandler(
 	refreshTokenService *service.RefreshTokenService,
 ) *CustomerSelfHandler {
 	return &CustomerSelfHandler{
+		auditLogger:         audit.NewLogger(),
 		userService:         userService,
 		identityService:     identityService,
 		referralService:     referralService,
@@ -71,6 +77,16 @@ func (h *CustomerSelfHandler) RegisterRoutes(router fiber.Router) {
 	customers.Get("/referral", h.GetReferralInfo)
 	withPathUser := func(next fiber.Handler) fiber.Handler {
 		return func(c *fiber.Ctx) error {
+			// IDOR guard: the alias routes previously trusted the path
+			// id blindly, letting any authenticated user read another
+			// user's referral info. Only self-or-admin may proceed.
+			target, err := uuid.Parse(c.Params("id"))
+			if err != nil {
+				return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "invalid user ID"})
+			}
+			if forbidUnlessSelfOrAdmin(c, target) {
+				return nil
+			}
 			c.Locals("user_id", c.Params("id"))
 			return next(c)
 		}
@@ -104,12 +120,12 @@ func (h *CustomerSelfHandler) UpdateProfile(c *fiber.Ctx) error {
 		Phone     string `json:"phone"`
 	}
 	if err := c.BodyParser(&req); err != nil {
-		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, fiber.StatusBadRequest, err)
 	}
 
 	// Update via user service
 	if err := h.userService.UpdateUserProfile(c.Context(), userID, req.FirstName, req.LastName, req.Phone); err != nil {
-		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, fiber.StatusBadRequest, err)
 	}
 
 	return c.JSON(fiber.Map{"message": "profile updated successfully"})
@@ -120,7 +136,7 @@ func (h *CustomerSelfHandler) GetReferralInfo(c *fiber.Ctx) error {
 	userID := uuid.MustParse(userIDStr)
 	stats, err := h.referralService.GetReferralStats(c.Context(), userID)
 	if err != nil {
-		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, fiber.StatusInternalServerError, err)
 	}
 	return c.JSON(stats)
 }
@@ -134,7 +150,7 @@ func (h *CustomerSelfHandler) GetFavorites(c *fiber.Ctx) error {
 
 	favorites, err := h.userService.GetFavorites(c.Context(), userID)
 	if err != nil {
-		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, fiber.StatusInternalServerError, err)
 	}
 
 	return c.JSON(favorites)
@@ -165,7 +181,7 @@ func (h *CustomerSelfHandler) AddFavorite(c *fiber.Ctx) error {
 	}
 
 	if err := h.userService.AddFavorite(c.Context(), userID, restaurantID); err != nil {
-		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, fiber.StatusInternalServerError, err)
 	}
 
 	return c.JSON(fiber.Map{"message": "favorite added"})
@@ -185,7 +201,7 @@ func (h *CustomerSelfHandler) DeleteFavorite(c *fiber.Ctx) error {
 	}
 
 	if err := h.userService.RemoveFavorite(c.Context(), userID, restaurantID); err != nil {
-		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, fiber.StatusInternalServerError, err)
 	}
 
 	return c.JSON(fiber.Map{"message": "favorite removed"})
@@ -200,7 +216,10 @@ func (h *CustomerSelfHandler) ListAddresses(c *fiber.Ctx) error {
 
 	addresses, err := h.userService.GetAddresses(c.Context(), userID)
 	if err != nil {
-		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, fiber.StatusInternalServerError, err)
+	}
+	if addresses == nil {
+		addresses = []*model.Address{}
 	}
 
 	return c.JSON(addresses)
@@ -215,12 +234,13 @@ func (h *CustomerSelfHandler) CreateAddress(c *fiber.Ctx) error {
 
 	var req model.CreateAddressRequest
 	if err := c.BodyParser(&req); err != nil {
-		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, fiber.StatusBadRequest, err)
 	}
 
 	addr, err := h.userService.CreateAddress(c.Context(), userID, &req)
 	if err != nil {
-		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		// Validation failures are client errors, not server faults.
+		return pmiddleware.RespondError(c, fiber.StatusBadRequest, err)
 	}
 
 	return c.Status(fiber.StatusCreated).JSON(addr)
@@ -241,12 +261,15 @@ func (h *CustomerSelfHandler) UpdateAddress(c *fiber.Ctx) error {
 
 	var req model.UpdateAddressRequest
 	if err := c.BodyParser(&req); err != nil {
-		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, fiber.StatusBadRequest, err)
 	}
 
 	addr, err := h.userService.UpdateAddress(c.Context(), userID, addressID, &req)
 	if err != nil {
-		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		if errors.Is(err, model.ErrAddressNotFound) {
+			return c.Status(fiber.StatusNotFound).JSON(fiber.Map{"error": "address not found"})
+		}
+		return pmiddleware.RespondError(c, fiber.StatusInternalServerError, err)
 	}
 
 	return c.JSON(addr)
@@ -266,7 +289,10 @@ func (h *CustomerSelfHandler) SetDefaultAddress(c *fiber.Ctx) error {
 	}
 
 	if err := h.userService.SetDefaultAddress(c.Context(), userID, addressID); err != nil {
-		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		if errors.Is(err, model.ErrAddressNotFound) {
+			return c.Status(fiber.StatusNotFound).JSON(fiber.Map{"error": "address not found"})
+		}
+		return pmiddleware.RespondError(c, fiber.StatusInternalServerError, err)
 	}
 
 	return c.JSON(fiber.Map{"message": "default address set"})
@@ -286,7 +312,10 @@ func (h *CustomerSelfHandler) DeleteAddress(c *fiber.Ctx) error {
 	}
 
 	if err := h.userService.DeleteAddress(c.Context(), userID, addressID); err != nil {
-		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		if errors.Is(err, model.ErrAddressNotFound) {
+			return c.Status(fiber.StatusNotFound).JSON(fiber.Map{"error": "address not found"})
+		}
+		return pmiddleware.RespondError(c, fiber.StatusInternalServerError, err)
 	}
 
 	return c.JSON(fiber.Map{"message": "address deleted"})
@@ -301,7 +330,7 @@ func (h *CustomerSelfHandler) GetDataExport(c *fiber.Ctx) error {
 
 	data, err := h.userService.GetUserDataForExport(c.Context(), userID)
 	if err != nil {
-		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, fiber.StatusInternalServerError, err)
 	}
 
 	return c.JSON(data)
@@ -315,9 +344,10 @@ func (h *CustomerSelfHandler) DeleteAccount(c *fiber.Ctx) error {
 	}
 
 	if err := h.userService.EraseUserData(c.Context(), userID); err != nil {
-		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, fiber.StatusInternalServerError, err)
 	}
 
+	h.auditLogger.Log(c.Context(), "account_deleted", userIDStr, map[string]interface{}{"ip": c.IP()})
 	return c.JSON(fiber.Map{"message": "account deleted"})
 }
 
@@ -375,13 +405,13 @@ type ConfirmTOTPRequest struct {
 func (h *CustomerSelfHandler) Register(c *fiber.Ctx) error {
 	var req RegisterRequest
 	if err := c.BodyParser(&req); err != nil {
-		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, fiber.StatusBadRequest, err)
 	}
 	if req.Email == "" || req.Password == "" {
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "email and password are required"})
 	}
 
-	resp, err := h.identityService.Register(c.Context(), &service.RegisterRequest{
+	resp, err := h.identityService.Register(service.WithBindingHash(c.Context(), bindingHashFor(c)), &service.RegisterRequest{
 		Email:        req.Email,
 		Password:     req.Password,
 		FirstName:    req.FirstName,
@@ -390,7 +420,7 @@ func (h *CustomerSelfHandler) Register(c *fiber.Ctx) error {
 		ReferralCode: req.ReferralCode,
 	})
 	if err != nil {
-		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, fiber.StatusBadRequest, err)
 	}
 
 	return c.Status(fiber.StatusCreated).JSON(fiber.Map{
@@ -404,12 +434,12 @@ func (h *CustomerSelfHandler) Register(c *fiber.Ctx) error {
 func (h *CustomerSelfHandler) Login(c *fiber.Ctx) error {
 	var req LoginRequest
 	if err := c.BodyParser(&req); err != nil {
-		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, fiber.StatusBadRequest, err)
 	}
 
-	resp, err := h.identityService.Login(c.Context(), req.Email, req.Password)
+	resp, err := h.identityService.Login(service.WithBindingHash(c.Context(), bindingHashFor(c)), req.Email, req.Password)
 	if err != nil {
-		return c.Status(fiber.StatusUnauthorized).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, fiber.StatusUnauthorized, err)
 	}
 
 	return c.Status(fiber.StatusOK).JSON(fiber.Map{
@@ -423,7 +453,7 @@ func (h *CustomerSelfHandler) Login(c *fiber.Ctx) error {
 func (h *CustomerSelfHandler) Refresh(c *fiber.Ctx) error {
 	var req RefreshRequest
 	if err := c.BodyParser(&req); err != nil {
-		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, fiber.StatusBadRequest, err)
 	}
 
 	// Validate refresh token and get user ID
@@ -441,7 +471,7 @@ func (h *CustomerSelfHandler) Refresh(c *fiber.Ctx) error {
 	}
 
 	// Generate new tokens
-	accessToken, err := h.identityService.GenerateAccessToken(c.Context(), user.ID.String(), user.Email, user.Roles)
+	accessToken, err := h.identityService.GenerateAccessTokenWithBinding(c.Context(), user.ID.String(), user.Email, user.Roles, bindingHashFor(c))
 	if err != nil {
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "failed to generate access token"})
 	}
@@ -465,6 +495,7 @@ func (h *CustomerSelfHandler) Refresh(c *fiber.Ctx) error {
 
 // Logout handles user logout (revoke refresh token)
 func (h *CustomerSelfHandler) Logout(c *fiber.Ctx) error {
+	_ = auth.RevokeTokenFromContext(c)
 	userID := c.Locals("user_id").(string)
 	uid, err := uuid.Parse(userID)
 	if err != nil {
@@ -472,7 +503,7 @@ func (h *CustomerSelfHandler) Logout(c *fiber.Ctx) error {
 	}
 
 	if err := h.refreshTokenService.RevokeAllForUser(c.Context(), uid); err != nil {
-		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, fiber.StatusInternalServerError, err)
 	}
 
 	return c.JSON(fiber.Map{"message": "logged out successfully"})
@@ -482,11 +513,11 @@ func (h *CustomerSelfHandler) Logout(c *fiber.Ctx) error {
 func (h *CustomerSelfHandler) ForgotPassword(c *fiber.Ctx) error {
 	var req ForgotPasswordRequest
 	if err := c.BodyParser(&req); err != nil {
-		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, fiber.StatusBadRequest, err)
 	}
 
 	if err := h.identityService.ForgotPassword(c.Context(), req.Email); err != nil {
-		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, fiber.StatusInternalServerError, err)
 	}
 
 	return c.JSON(fiber.Map{"message": "if the email exists, a reset link has been sent"})
@@ -496,11 +527,11 @@ func (h *CustomerSelfHandler) ForgotPassword(c *fiber.Ctx) error {
 func (h *CustomerSelfHandler) ResetPassword(c *fiber.Ctx) error {
 	var req ResetPasswordRequest
 	if err := c.BodyParser(&req); err != nil {
-		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, fiber.StatusBadRequest, err)
 	}
 
 	if err := h.identityService.ResetPassword(c.Context(), req.Token, req.NewPassword); err != nil {
-		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, fiber.StatusBadRequest, err)
 	}
 
 	return c.JSON(fiber.Map{"message": "password has been reset"})
@@ -510,11 +541,11 @@ func (h *CustomerSelfHandler) ResetPassword(c *fiber.Ctx) error {
 func (h *CustomerSelfHandler) VerifyEmail(c *fiber.Ctx) error {
 	var req VerifyEmailRequest
 	if err := c.BodyParser(&req); err != nil {
-		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, fiber.StatusBadRequest, err)
 	}
 
 	if err := h.identityService.VerifyEmail(c.Context(), req.Token); err != nil {
-		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, fiber.StatusBadRequest, err)
 	}
 
 	return c.JSON(fiber.Map{"message": "email verified successfully"})
@@ -524,7 +555,7 @@ func (h *CustomerSelfHandler) VerifyEmail(c *fiber.Ctx) error {
 func (h *CustomerSelfHandler) VerifyMFA(c *fiber.Ctx) error {
 	var req VerifyMFARequest
 	if err := c.BodyParser(&req); err != nil {
-		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, fiber.StatusBadRequest, err)
 	}
 
 	userID := c.Locals("user_id").(string)
@@ -535,7 +566,7 @@ func (h *CustomerSelfHandler) VerifyMFA(c *fiber.Ctx) error {
 
 	// Verify TOTP code using the service
 	if err := h.identityService.VerifyTOTP(c.Context(), userID, req.Code); err != nil {
-		return c.Status(fiber.StatusUnauthorized).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, fiber.StatusUnauthorized, err)
 	}
 
 	return c.JSON(fiber.Map{"message": "MFA verified successfully"})
@@ -545,15 +576,16 @@ func (h *CustomerSelfHandler) VerifyMFA(c *fiber.Ctx) error {
 func (h *CustomerSelfHandler) ChangePassword(c *fiber.Ctx) error {
 	var req ChangePasswordRequest
 	if err := c.BodyParser(&req); err != nil {
-		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, fiber.StatusBadRequest, err)
 	}
 
 	userID := c.Locals("user_id").(string)
 
 	if err := h.identityService.ChangePassword(c.Context(), userID, req.CurrentPassword, req.NewPassword); err != nil {
-		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, fiber.StatusBadRequest, err)
 	}
 
+	h.auditLogger.Log(c.Context(), "password_changed", userID, map[string]interface{}{"ip": c.IP()})
 	return c.JSON(fiber.Map{"message": "password changed successfully"})
 }
 
@@ -573,7 +605,7 @@ func (h *CustomerSelfHandler) EnrollTOTP(c *fiber.Ctx) error {
 
 	resp, err := h.identityService.EnrollTOTP(c.Context(), userID, user.Email)
 	if err != nil {
-		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, fiber.StatusInternalServerError, err)
 	}
 
 	return c.JSON(resp)
@@ -583,7 +615,7 @@ func (h *CustomerSelfHandler) EnrollTOTP(c *fiber.Ctx) error {
 func (h *CustomerSelfHandler) ConfirmTOTP(c *fiber.Ctx) error {
 	var req ConfirmTOTPRequest
 	if err := c.BodyParser(&req); err != nil {
-		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, fiber.StatusBadRequest, err)
 	}
 
 	userID := c.Locals("user_id").(string)
@@ -593,7 +625,7 @@ func (h *CustomerSelfHandler) ConfirmTOTP(c *fiber.Ctx) error {
 	}
 
 	if err := h.identityService.ConfirmTOTP(c.Context(), userID, req.Code); err != nil {
-		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, fiber.StatusBadRequest, err)
 	}
 
 	return c.JSON(fiber.Map{"message": "TOTP confirmed"})
@@ -613,7 +645,7 @@ func (h *CustomerSelfHandler) ApplyReferral(c *fiber.Ctx) error {
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "code is required"})
 	}
 	if err := h.referralService.InitializeNewCustomer(c.Context(), userID, req.Code); err != nil {
-		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, fiber.StatusBadRequest, err)
 	}
 	return c.JSON(fiber.Map{"message": "referral applied", "code": req.Code})
 }
@@ -627,7 +659,7 @@ func (h *CustomerSelfHandler) GenerateReferralCode(c *fiber.Ctx) error {
 	}
 	stats, err := h.referralService.GetReferralStats(c.Context(), userID)
 	if err != nil {
-		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, fiber.StatusInternalServerError, err)
 	}
 	return c.JSON(fiber.Map{"code": stats.Code, "stats": stats})
 }

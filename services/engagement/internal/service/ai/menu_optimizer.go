@@ -13,12 +13,12 @@ func NewMenuOptimizer() *MenuOptimizer {
 }
 
 type MenuOptimization struct {
-	RestaurantID     string             `json:"restaurant_id"`
-	Period           time.Duration      `json:"period"`
-	TotalRevenue     float64            `json:"total_revenue"`
-	TotalOrders      int                `json:"total_orders"`
-	Recommendations  []MenuRecommendation `json:"recommendations"`
-	GeneratedAt      time.Time          `json:"generated_at"`
+	RestaurantID    string               `json:"restaurant_id"`
+	Period          time.Duration        `json:"period"`
+	TotalRevenue    float64              `json:"total_revenue"`
+	TotalOrders     int                  `json:"total_orders"`
+	Recommendations []MenuRecommendation `json:"recommendations"`
+	GeneratedAt     time.Time            `json:"generated_at"`
 }
 
 type MenuRecommendation struct {
@@ -33,12 +33,12 @@ type MenuRecommendation struct {
 }
 
 type ItemSuggestion struct {
-	Name            string  `json:"name"`
-	Description     string  `json:"description"`
-	Category        string  `json:"category"`
-	EstimatedPrice  float64 `json:"estimated_price"`
-	Confidence      float64 `json:"confidence"`
-	Reason          string  `json:"reason"`
+	Name           string  `json:"name"`
+	Description    string  `json:"description"`
+	Category       string  `json:"category"`
+	EstimatedPrice float64 `json:"estimated_price"`
+	Confidence     float64 `json:"confidence"`
+	Reason         string  `json:"reason"`
 }
 
 type MenuItem struct {
@@ -50,15 +50,15 @@ type MenuItem struct {
 }
 
 type SalesData struct {
-	Orders   int     `json:"orders"`
-	Revenue  float64 `json:"revenue"`
-	Margin   float64 `json:"margin"`
+	Orders  int     `json:"orders"`
+	Revenue float64 `json:"revenue"`
+	Margin  float64 `json:"margin"`
 }
 
 type CustomerPreferences struct {
-	FavoriteCategories []string  `json:"favorite_categories"`
-	MinPrice           float64   `json:"min_price"`
-	MaxPrice           float64   `json:"max_price"`
+	FavoriteCategories []string `json:"favorite_categories"`
+	MinPrice           float64  `json:"min_price"`
+	MaxPrice           float64  `json:"max_price"`
 }
 
 type TrendingItem struct {
@@ -96,12 +96,12 @@ func (o *MenuOptimizer) OptimizeMenu(ctx context.Context, restaurantID string, p
 	sortRecommendationsByImpact(recommendations)
 
 	return &MenuOptimization{
-		RestaurantID:     restaurantID,
-		Period:           time.Hour * 24 * 30,
-		TotalRevenue:     6930.65,
-		TotalOrders:      435,
-		Recommendations:  recommendations,
-		GeneratedAt:      time.Now(),
+		RestaurantID:    restaurantID,
+		Period:          time.Hour * 24 * 30,
+		TotalRevenue:    6930.65,
+		TotalOrders:     435,
+		Recommendations: recommendations,
+		GeneratedAt:     time.Now(),
 	}, nil
 }
 

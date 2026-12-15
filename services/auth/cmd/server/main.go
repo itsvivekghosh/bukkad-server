@@ -17,7 +17,11 @@ import (
 	"github.com/bhukkad/auth/internal/infrastructure/database"
 	"github.com/bhukkad/auth/internal/infrastructure/messaging"
 	"github.com/bhukkad/platform/auth/session"
+	pmiddleware "github.com/bhukkad/platform/middleware"
 	"github.com/bhukkad/platform/observability"
+	obstracing "github.com/bhukkad/platform/observability/tracing"
+	platformRuntime "github.com/bhukkad/platform/runtime"
+	"github.com/bhukkad/platform/security"
 	"go.uber.org/zap"
 	grpcgo "google.golang.org/grpc"
 
@@ -30,6 +34,9 @@ import (
 )
 
 func main() {
+	// Initialize GC tuning for 100K TPS
+	platformRuntime.InitGC()
+
 	// Initialize logger
 	logger, _ := zap.NewProduction()
 	defer logger.Sync()
@@ -122,6 +129,17 @@ func main() {
 		WriteTimeout: 30 * time.Second,
 	})
 
+	httpApp.Use(pmiddleware.CorrelationMiddleware())
+	httpApp.Use(security.SecurityHeadersMiddleware())
+	httpApp.Use(obstracing.FiberTracingMiddleware("auth-service"))
+	// Sanitize only profile/name fields — never passwords or tokens.
+	httpApp.Use(pmiddleware.SanitizeRequestBody(
+		pmiddleware.WithPolicy(pmiddleware.UGCPolicy),
+		pmiddleware.SanitizeKeys("first_name", "last_name", "tenant_name", "full_name"),
+		pmiddleware.SkipPath("/metrics"),
+		pmiddleware.SkipPath("/health/live"),
+		pmiddleware.SkipPath("/health/ready"),
+	))
 	httpApp.Use(recover.New())
 	httpApp.Use(limiter.New(limiter.Config{
 		Max:        1000,

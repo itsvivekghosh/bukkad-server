@@ -55,6 +55,7 @@ export JWT_ISSUER=bhukkad-auth JWT_AUDIENCE=bhukkad-api
 start identity identity.log "$ROOT/services/identity" \
   env PORT=8107 DATABASE_URL='postgres://bhukkad:bhukkad_pass@localhost:5432/identity_e2e?sslmode=disable' \
   DB_HOST=localhost DB_PORT=5432 DB_USER=bhukkad DB_PASSWORD=bhukkad_pass DB_NAME=identity_e2e \
+  IDENTITY_SERVICE_TOKEN=e2e-internal-service-token \
   REDIS_HOST=localhost REDIS_PORT=6379 RATE_LIMIT_RPS=10000 RATE_LIMIT_BURST=10000 "$BIN/identity"
 
 # wait for identity JWKS (others validate against it at startup)
@@ -71,7 +72,7 @@ start catalog catalog.log "$ROOT/services/catalog" \
 start commerce commerce.log "$ROOT/services/commerce" \
   env SERVER_PORT=8103 DATABASE_HOST=localhost DATABASE_PORT=5432 DATABASE_USER=bhukkad DATABASE_PASSWORD=bhukkad_pass \
   DATABASE_NAME=commerce DATABASE_SSLMODE=disable REDIS_HOST=localhost REDIS_PORT=6379 KAFKA_BROKERS=localhost:9092 \
-  JWT_JWKS_URL=http://127.0.0.1:8107/.well-known/jwks.json RAZORPAY_KEY=test_key RAZORPAY_SECRET=test_secret "$BIN/commerce"
+  JWT_JWKS_URL=http://127.0.0.1:8107/.well-known/jwks.json RAZORPAY_KEY=test_key RAZORPAY_SECRET=test_secret RATE_LIMIT_RPS=100000 "$BIN/commerce"
 
 start engagement engagement.log "$ROOT/services/engagement" \
   env DATABASE_URL='postgres://bhukkad:bhukkad_pass@localhost:5432/engagement?sslmode=disable' REDIS_ADDR=localhost:6379 \
@@ -80,6 +81,7 @@ start engagement engagement.log "$ROOT/services/engagement" \
 start admin admin.log "$ROOT/services/admin" \
   env DATABASE_URL='postgres://bhukkad:bhukkad_pass@localhost:5432/bhukkad?sslmode=disable' REDIS_ADDR=localhost:6379 \
   REDIS_HOST=localhost REDIS_PORT=6379 REDIS_PASSWORD= PORT=8102 IDENTITY_SERVICE_URL=http://127.0.0.1:8107 \
+  IDENTITY_SERVICE_TOKEN=e2e-internal-service-token CATALOG_SERVICE_URL=http://127.0.0.1:8101 \
   ORDER_SERVICE_URL=http://127.0.0.1:8103 WALLET_SERVICE_URL=http://127.0.0.1:8103 \
   COMMERCE_SERVICE_URL=http://127.0.0.1:8103 ENGAGEMENT_SERVICE_URL=http://127.0.0.1:8104 "$BIN/admin"
 
@@ -99,7 +101,7 @@ start gateway gateway.log "$ROOT/services/gateway" \
   REDIS_ADDR=localhost:6379 REDIS_HOST=localhost REDIS_PORT=6379 \
   IDENTITY_SERVICE_URL=http://127.0.0.1:8107 CATALOG_SERVICE_URL=http://127.0.0.1:8101 \
   COMMERCE_SERVICE_URL=http://127.0.0.1:8103 ENGAGEMENT_SERVICE_URL=http://127.0.0.1:8104 \
-  ADMIN_SERVICE_URL=http://127.0.0.1:8102 TENANT_SERVICE_URL=http://127.0.0.1:8081 NOTIFICATION_SERVICE_URL=http://127.0.0.1:8105 "$BIN/gateway"
+  ADMIN_SERVICE_URL=http://127.0.0.1:8102 TENANT_SERVICE_URL=http://127.0.0.1:8081 NOTIFICATION_SERVICE_URL=http://127.0.0.1:8105 GATEWAY_COOKIE_SIGN_KEY=e2e-dev-cookie-signing-key-change-me APP_ENV=development "$BIN/gateway"
 
 echo "waiting for health endpoints..."
 for url in \

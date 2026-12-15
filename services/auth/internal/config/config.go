@@ -44,6 +44,9 @@ type DatabaseConfig struct {
 	ConnMaxLifetime time.Duration
 	ConnMaxIdleTime time.Duration
 	LogLevel        string
+	// Read replica configuration
+	ReadReplicaDSNs   []string
+	ReadReplicaWeight []int
 }
 
 type RedisConfig struct {
@@ -112,6 +115,7 @@ func Load() (*Config, error) {
 	viper.AddConfigPath("./config")
 	viper.AddConfigPath("/etc/auth-service")
 	viper.AutomaticEnv()
+	viper.SetEnvKeyReplacer(strings.NewReplacer(".", "_"))
 
 	setDefaults()
 
@@ -194,14 +198,15 @@ func setDefaults() {
 	viper.SetDefault("server.host", "0.0.0.0")
 	viper.SetDefault("server.port", 8080)
 	viper.SetDefault("server.grpc_port", 9090)
-	viper.SetDefault("database.max_open_conns", 25)
-	viper.SetDefault("database.max_idle_conns", 5)
+	viper.SetDefault("database.max_open_conns", 500)
+	viper.SetDefault("database.max_idle_conns", 100)
 	viper.SetDefault("database.conn_max_lifetime", "30m")
+	viper.SetDefault("database.conn_max_idle_time", "5m")
 	viper.SetDefault("redis.host", "localhost")
 	viper.SetDefault("redis.port", 6379)
 	viper.SetDefault("redis.password", "")
 	viper.SetDefault("redis.db", 0)
-	viper.SetDefault("redis.pool_size", 100)
+	viper.SetDefault("redis.pool_size", 500)
 	viper.SetDefault("redis.cluster_enabled", false)
 	viper.SetDefault("redis.cluster_nodes", "localhost:6380")
 	viper.SetDefault("redis.tls_enabled", false)

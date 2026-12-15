@@ -57,6 +57,9 @@ func NewProducerWithConfig(brokers []string, topic string, cfg ProducerConfig) *
 	if cfg.MaxAttempts <= 0 {
 		cfg.MaxAttempts = 5
 	}
+	if cfg.Compression == 0 {
+		cfg.Compression = kafka.Snappy
+	}
 	return &Producer{
 		writer: &kafka.Writer{
 			Addr:         kafka.TCP(brokers...),

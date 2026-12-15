@@ -1,8 +1,11 @@
 package main
 
 import (
-	"github.com/gofiber/fiber/v2/middleware/limiter"
 	"context"
+	"database/sql"
+	"fmt"
+	platformmetrics "github.com/bhukkad/platform/metrics"
+	"github.com/gofiber/fiber/v2/middleware/limiter"
 	"log/slog"
 	"os"
 	"os/signal"
@@ -12,22 +15,33 @@ import (
 
 	"github.com/bhukkad/platform/auth/jwt"
 	"github.com/bhukkad/platform/cache"
+	platformdb "github.com/bhukkad/platform/database"
+	pmiddleware "github.com/bhukkad/platform/middleware"
 	"github.com/bhukkad/platform/observability"
+	obstracing "github.com/bhukkad/platform/observability/tracing"
+	platformratelimit "github.com/bhukkad/platform/ratelimit"
+	"github.com/bhukkad/platform/runtime"
+	"github.com/bhukkad/platform/security"
 	"github.com/gofiber/fiber/v2"
 	"github.com/gofiber/fiber/v2/middleware/cors"
 	"github.com/gofiber/fiber/v2/middleware/recover"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/jackc/pgx/v5/stdlib"
 	"github.com/redis/go-redis/v9"
 )
 
 var (
-	db         *pgxpool.Pool
-	redisClient *redis.Client
-	cacheService *cache.CacheAside
+	db           *pgxpool.Pool
+	redisClient  *redis.Client
+	cacheService *cache.MultiLevelCache
 	tokenService *jwt.TokenService
+	sqlDB        *sql.DB
 )
 
 func main() {
+	// Initialize GC tuning for 100K TPS
+	runtime.InitGC()
+
 	ctx := context.Background()
 
 	dsn := os.Getenv("DATABASE_URL")
@@ -36,12 +50,26 @@ func main() {
 		os.Exit(1)
 	}
 	var err error
-	db, err = pgxpool.New(ctx, dsn)
+	maxConns, minConns := platformdb.PoolBudgetFromEnv("PLATFORM_LIB_DB_MAX_CONNS", 500, false)
+	db, err = platformdb.NewPoolFromDSNWithConfig(ctx, dsn, platformdb.PoolConfig{
+		MaxConns:          maxConns,
+		MinConns:          minConns,
+		MaxConnLifetime:   30 * time.Minute,
+		MaxConnIdleTime:   5 * time.Minute,
+		PrepareThreshold:  5,
+		StmtCacheSize:     1000,
+		ReadReplicaDSNs:   getReadReplicaDSNs(),
+		ReadReplicaWeight: []int{1, 1, 1},
+	})
 	if err != nil {
 		slog.Error("failed to connect to database", "error", err)
 		os.Exit(1)
 	}
 	defer db.Close()
+
+	// Create sql.DB wrapper for pgxpool (for outbox)
+	sqlDB = stdlib.OpenDBFromPool(db)
+	defer sqlDB.Close()
 
 	// Initialize Redis client
 	redisAddr := os.Getenv("REDIS_ADDR")
@@ -56,7 +84,7 @@ func main() {
 		DialTimeout:  5 * time.Second,
 		ReadTimeout:  3 * time.Second,
 		WriteTimeout: 3 * time.Second,
-		PoolSize:     10,
+		PoolSize:     envIntOr("REDIS_POOL_SIZE", 200),
 	})
 
 	// Test Redis connection
@@ -66,13 +94,19 @@ func main() {
 		slog.Info("Redis connected successfully")
 	}
 
-	// Initialize cache service
-	cacheService = cache.NewCacheAside(redisClient, "platform-lib", 5*time.Minute)
+	// Initialize multi-level cache (L1 local → L2 Redis)
+	localCache := cache.NewLocalCache(10000, time.Minute, nil)
+	redisCache := cache.NewRedisCache(redisClient, "platform-lib", 5*time.Minute)
+	cacheService = cache.NewMultiLevelCache(localCache, redisCache)
 
 	// Initialize JWT token service
 	signingKey := os.Getenv("JWT_SIGNING_KEY")
 	if signingKey == "" {
-		signingKey = "default-secret-change-in-production"
+		signingKey = os.Getenv("JWT_PRIVATE_KEY")
+	}
+	if signingKey == "" {
+		slog.Error("JWT_SIGNING_KEY environment variable is required")
+		os.Exit(1)
 	}
 	issuer := os.Getenv("JWT_ISSUER")
 	if issuer == "" {
@@ -99,17 +133,42 @@ func main() {
 	tokenService = &ts
 
 	app := fiber.New(fiber.Config{
-		Prefork:     false, // disabled: prefork multiplies pgx pools xN and re-executes main (extra listeners collide)
+		Prefork:      false, // disabled: prefork multiplies pgx pools xN and re-executes main (extra listeners collide)
 		BodyLimit:    4 * 1024 * 1024,
 		ReadTimeout:  30 * time.Second,
 		WriteTimeout: 30 * time.Second,
 	})
 
+	app.Use(pmiddleware.CorrelationMiddleware())
+	app.Use(security.SecurityHeadersMiddleware())
 	app.Use(recover.New())
 	app.Use(limiter.New(limiter.Config{
 		Max:        1000,
 		Expiration: 1 * time.Minute,
 	}))
+
+	// Distributed Redis-backed rate limiting (Phase 1E)
+	if redisClient != nil && os.Getenv("DISTRIBUTED_RATELIMIT_ENABLED") == "true" {
+		app.Use(platformratelimit.MiddlewareWithFailClosed(
+			platformratelimit.NewAdaptiveLimiter(platformratelimit.NewRedisSlidingWindowLimiter(redisClient)),
+			1000, time.Minute, 100*time.Millisecond, false,
+		))
+	}
+
+	// OpenTelemetry Fiber tracing middleware (Phase 2E)
+	app.Use(obstracing.FiberTracingMiddleware("platform-lib-service"))
+	platformSLO := platformmetrics.NewSLOTracker(platformmetrics.SLOConfig{Service: "platform-lib-service", Endpoint: "*", Target: 0.999, Window: time.Hour})
+	app.Use(platformmetrics.MetricsMiddleware("platform-lib-service", 10000))
+	app.Use(platformmetrics.SLOMiddleware(platformSLO, "platform-lib-service"))
+
+	// Bluemonday input sanitization (Phase 3B)
+	app.Use(pmiddleware.SanitizeRequestBody(
+		pmiddleware.WithPolicy(pmiddleware.UGCPolicy),
+		pmiddleware.SkipPath("/metrics"),
+		pmiddleware.SkipPath("/health/live"),
+		pmiddleware.SkipPath("/health/ready"),
+	))
+
 	app.Use(cors.New())
 
 	// Observability: tracing and metrics
@@ -215,10 +274,10 @@ func AdminAuthMiddleware() fiber.Handler {
 
 func GetCacheHealth(c *fiber.Ctx) error {
 	health := fiber.Map{
-		"status": "ok",
+		"status":  "ok",
 		"message": "Cache health",
-		"method": "GET",
-		"path": "/api/v1/tenants/api/v1/cache/health",
+		"method":  "GET",
+		"path":    "/api/v1/tenants/api/v1/cache/health",
 	}
 	if redisClient != nil {
 		if err := redisClient.Ping(c.Context()).Err(); err != nil {
@@ -233,10 +292,10 @@ func GetCacheHealth(c *fiber.Ctx) error {
 
 func GetCacheStats(c *fiber.Ctx) error {
 	stats := fiber.Map{
-		"status": "ok",
+		"status":  "ok",
 		"message": "Cache stats",
-		"method": "GET",
-		"path": "/api/v1/tenants/api/v1/cache/stats",
+		"method":  "GET",
+		"path":    "/api/v1/tenants/api/v1/cache/stats",
 	}
 	if cacheService != nil && redisClient != nil {
 		// Get Redis info
@@ -250,10 +309,10 @@ func GetCacheStats(c *fiber.Ctx) error {
 
 func GetPlatformStatus(c *fiber.Ctx) error {
 	return c.JSON(fiber.Map{
-		"status": "ok",
+		"status":  "ok",
 		"message": "Platform status",
-		"method": "GET",
-		"path": "/api/v1/tenants/api/v1/platform/status",
+		"method":  "GET",
+		"path":    "/api/v1/tenants/api/v1/platform/status",
 	})
 }
 
@@ -266,13 +325,7 @@ func ClearCache(c *fiber.Ctx) error {
 
 	ctx := c.Context()
 	// Clear all cache entries (using pattern *)
-	err := cacheService.DeletePattern(ctx, "*")
-	if err != nil {
-		slog.Error("Failed to clear cache", "error", err)
-		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{
-			"error": "Failed to clear cache",
-		})
-	}
+	cacheService.DeletePattern(ctx, "*")
 
 	return c.JSON(fiber.Map{
 		"message": "Cache cleared successfully",
@@ -292,16 +345,32 @@ func ClearCachePattern(c *fiber.Ctx) error {
 	}
 
 	ctx := c.Context()
-	err := cacheService.DeletePattern(ctx, pattern)
-	if err != nil {
-		slog.Error("Failed to clear cache pattern", "pattern", pattern, "error", err)
-		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{
-			"error": "Failed to clear cache pattern",
-		})
-	}
+	cacheService.DeletePattern(ctx, pattern)
 
 	return c.JSON(fiber.Map{
 		"message": "Cache pattern cleared successfully",
 		"pattern": pattern,
 	})
+}
+
+// getReadReplicaDSNs reads read replica DSNs from environment variables
+func getReadReplicaDSNs() []string {
+	var replicas []string
+	for i := 1; i <= 3; i++ {
+		envVar := "REPLICA_DSN" + string(rune('0'+i))
+		if dsn := os.Getenv(envVar); dsn != "" {
+			replicas = append(replicas, dsn)
+		}
+	}
+	return replicas
+}
+
+func envIntOr(key string, def int) int {
+	if v := os.Getenv(key); v != "" {
+		var n int
+		if _, err := fmt.Sscanf(v, "%d", &n); err == nil && n > 0 {
+			return n
+		}
+	}
+	return def
 }

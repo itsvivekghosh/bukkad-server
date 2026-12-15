@@ -43,6 +43,9 @@ func (h *ReviewHandler) GetReviewQueue(c *fiber.Ctx) error {
 	if err != nil {
 		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
 	}
+	if queue == nil {
+		queue = []*model.FraudReviewQueueItem{}
+	}
 	return c.Status(http.StatusOK).JSON(queue)
 }
 

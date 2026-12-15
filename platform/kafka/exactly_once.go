@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/IBM/sarama"
+	"github.com/google/uuid"
 	kafkago "github.com/segmentio/kafka-go"
 	"go.uber.org/zap"
 )
@@ -27,6 +28,7 @@ type TransactionalProducerConfig struct {
 // DefaultTransactionalProducerConfig returns default config for transactional producer
 func DefaultTransactionalProducerConfig() TransactionalProducerConfig {
 	return TransactionalProducerConfig{
+		TransactionID:      uuid.NewString(),
 		TransactionTimeout: 10 * time.Second,
 		MaxInFlight:        5,
 		RequiredAcks:       sarama.WaitForAll,
@@ -229,14 +231,14 @@ type BaseConsumerGroupHandler struct {
 }
 
 func (h *BaseConsumerGroupHandler) Setup(session sarama.ConsumerGroupSession) error {
-	if h.logger != nil {
+	if h.logger != nil && session != nil {
 		h.logger.Info("Consumer group session setup", zap.String("member_id", session.MemberID()))
 	}
 	return nil
 }
 
 func (h *BaseConsumerGroupHandler) Cleanup(session sarama.ConsumerGroupSession) error {
-	if h.logger != nil {
+	if h.logger != nil && session != nil {
 		h.logger.Info("Consumer group session cleanup", zap.String("member_id", session.MemberID()))
 	}
 	return nil
@@ -248,13 +250,13 @@ func (h *BaseConsumerGroupHandler) ConsumeClaim(session sarama.ConsumerGroupSess
 }
 
 func (h *BaseConsumerGroupHandler) OnRebalance(ctx context.Context, session sarama.ConsumerGroupSession) {
-	if h.logger != nil {
+	if h.logger != nil && session != nil {
 		h.logger.Info("Rebalance triggered", zap.String("member_id", session.MemberID()))
 	}
 }
 
 func (h *BaseConsumerGroupHandler) OnPartitionsAssigned(ctx context.Context, session sarama.ConsumerGroupSession, partitions map[string][]int32) {
-	if h.logger != nil {
+	if h.logger != nil && session != nil {
 		var total int
 		for _, ps := range partitions {
 			total += len(ps)
@@ -264,7 +266,7 @@ func (h *BaseConsumerGroupHandler) OnPartitionsAssigned(ctx context.Context, ses
 }
 
 func (h *BaseConsumerGroupHandler) OnPartitionsRevoked(ctx context.Context, session sarama.ConsumerGroupSession, partitions map[string][]int32) {
-	if h.logger != nil {
+	if h.logger != nil && session != nil {
 		var total int
 		for _, ps := range partitions {
 			total += len(ps)
@@ -274,7 +276,7 @@ func (h *BaseConsumerGroupHandler) OnPartitionsRevoked(ctx context.Context, sess
 }
 
 func (h *BaseConsumerGroupHandler) OnPartitionsLost(ctx context.Context, session sarama.ConsumerGroupSession, partitions map[string][]int32) {
-	if h.logger != nil {
+	if h.logger != nil && session != nil {
 		var total int
 		for _, ps := range partitions {
 			total += len(ps)

@@ -222,24 +222,20 @@ func TestAuthHandler_Register_InvalidJSON(t *testing.T) {
 }
 
 func TestAuthHandler_Register_MissingFields(t *testing.T) {
-	_, mockAuthSvc, _, app := setupAuthHandlerTest(t)
-	
+	_, _, _, app := setupAuthHandlerTest(t)
+
 	reqBody := RegisterRequest{
 		Email: "test@example.com",
 	}
-	
-	// Return a valid response with error to avoid nil pointer dereference
-	mockAuthSvc.On("Register", mock.Anything, mock.Anything).Return(&service.AuthResponse{}, service.ErrInvalidCredentials)
-	
+
+	// Handler validation rejects missing required fields before calling the service.
 	body, _ := json.Marshal(reqBody)
 	req := httptest.NewRequest(http.MethodPost, "/auth/register", bytes.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
-	
+
 	resp, err := app.Test(req, -1)
 	assert.NoError(t, err)
 	assert.Contains(t, []int{http.StatusBadRequest, http.StatusInternalServerError}, resp.StatusCode)
-	
-	mockAuthSvc.AssertExpectations(t)
 }
 
 func TestAuthHandler_Login(t *testing.T) {

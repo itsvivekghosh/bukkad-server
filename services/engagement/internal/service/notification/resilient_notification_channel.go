@@ -3,7 +3,9 @@ package notification
 import (
 	"context"
 	"fmt"
+	platformhttp "github.com/bhukkad/platform/http"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -19,9 +21,9 @@ type NotificationChannel interface {
 }
 
 type ResilientNotificationChannel struct {
-	channel         NotificationChannel
-	circuitBreaker  *gobreaker.CircuitBreaker
-	retryConfig     resilience.RetryConfig
+	channel          NotificationChannel
+	circuitBreaker   *gobreaker.CircuitBreaker
+	retryConfig      resilience.RetryConfig
 	notificationRepo *repository.NotificationRepository
 }
 
@@ -37,10 +39,10 @@ func NewResilientNotificationChannel(
 		FailureRatio: 0.5,
 		MinRequests:  10,
 	})
-	
+
 	return &ResilientNotificationChannel{
-		channel:          channel,
-		circuitBreaker:   cb,
+		channel:        channel,
+		circuitBreaker: cb,
 		retryConfig: resilience.RetryConfig{
 			MaxRetries: 3,
 			BaseDelay:  1 * time.Second,
@@ -51,8 +53,8 @@ func NewResilientNotificationChannel(
 					return false
 				}
 				errStr := err.Error()
-				return strings.Contains(errStr, "timeout") || 
-					strings.Contains(errStr, "network") || 
+				return strings.Contains(errStr, "timeout") ||
+					strings.Contains(errStr, "network") ||
 					strings.Contains(errStr, "temporary")
 			},
 		},
@@ -64,24 +66,31 @@ func (r *ResilientNotificationChannel) Send(ctx context.Context, notification *r
 	notification.Status = "SENDING"
 	now := time.Now()
 	notification.SentAt = &now
-	r.notificationRepo.UpdateStatus(ctx, notification.ID, "SENDING", &now)
-	
+	if _, err := strconv.ParseInt(notification.ID, 10, 64); err == nil {
+		r.notificationRepo.UpdateStatus(ctx, notification.ID, "SENDING", &now)
+	}
+
 	err := resilience.Retry(ctx, r.retryConfig, func() error {
 		_, err := resilience.ExecuteWithCircuitBreaker(ctx, r.circuitBreaker, func() (interface{}, error) {
 			return nil, r.channel.Send(ctx, notification)
 		})
 		return err
 	})
-	
+
 	if err != nil {
 		notification.Status = "FAILED"
-		r.notificationRepo.UpdateStatus(ctx, notification.ID, "FAILED", nil)
+		if _, perr := strconv.ParseInt(notification.ID, 10, 64); perr == nil {
+			r.notificationRepo.UpdateStatus(ctx, notification.ID, "FAILED", nil)
+		}
 		return fmt.Errorf("notification send failed after retries: %w", err)
 	}
-	
+
 	notification.Status = "SENT"
 	now = time.Now()
 	notification.SentAt = &now
+	if _, err := strconv.ParseInt(notification.ID, 10, 64); err != nil {
+		return nil
+	}
 	return r.notificationRepo.UpdateStatus(ctx, notification.ID, "SENT", &now)
 }
 
@@ -110,7 +119,7 @@ func NewEmailNotificationChannel(host string, port int, user, password, fromEmai
 		smtpUser:     user,
 		smtpPassword: password,
 		fromEmail:    fromEmail,
-		client:       &http.Client{Timeout: 10 * time.Second},
+		client:       &http.Client{Timeout: 10 * time.Second, Transport: platformhttp.GetSharedTransport()},
 	}
 }
 
@@ -137,7 +146,7 @@ func NewPushNotificationChannel(firebaseKey, apnsKey string) *PushNotificationCh
 	return &PushNotificationChannel{
 		firebaseKey: firebaseKey,
 		apnsKey:     apnsKey,
-		client:      &http.Client{Timeout: 10 * time.Second},
+		client:      &http.Client{Timeout: 10 * time.Second, Transport: platformhttp.GetSharedTransport()},
 	}
 }
 
@@ -175,10 +184,12 @@ func (d *NotificationDispatcher) Send(ctx context.Context, notification *reposit
 	if !ok {
 		notification.Status = "FAILED"
 		now := time.Now()
-		d.repo.UpdateStatus(ctx, notification.ID, "FAILED", &now)
+		if _, err := strconv.ParseInt(notification.ID, 10, 64); err == nil {
+			d.repo.UpdateStatus(ctx, notification.ID, "FAILED", &now)
+		}
 		return fmt.Errorf("no channel registered for type: %s", notification.Channel)
 	}
-	
+
 	return channel.Send(ctx, notification)
 }
 

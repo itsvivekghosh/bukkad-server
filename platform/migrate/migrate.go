@@ -20,6 +20,25 @@ type Migration struct {
 	AppliedAt string
 }
 
+// validateTableName restricts identifiers to [A-Za-z0-9_] (leading letter/underscore).
+func validateTableName(name string) error {
+	if name == "" {
+		return fmt.Errorf("invalid table name: empty")
+	}
+	for i, r := range name {
+		ok := (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || r == '_' || (i > 0 && r >= '0' && r <= '9')
+		if !ok {
+			return fmt.Errorf("invalid table name: %s", name)
+		}
+	}
+	return nil
+}
+
+// quoteIdentifier safely quotes a validated PostgreSQL identifier.
+func quoteIdentifier(name string) string {
+	return `"` + strings.ReplaceAll(name, `"`, `""`) + `"`
+}
+
 // Migrator handles database migrations
 type Migrator struct {
 	db         *sql.DB
@@ -92,6 +111,9 @@ func splitMigration(content string, up bool) string {
 
 // Run runs all pending migrations
 func (m *Migrator) Run(ctx context.Context) error {
+	if err := validateTableName(m.tableName); err != nil {
+		return err
+	}
 	// Create migrations table if not exists
 	createTableSQL := fmt.Sprintf(`
 		CREATE TABLE IF NOT EXISTS %s (
@@ -99,7 +121,7 @@ func (m *Migrator) Run(ctx context.Context) error {
 			name VARCHAR(255) NOT NULL,
 			applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 		)
-	`, m.tableName)
+	`, quoteIdentifier(m.tableName))
 
 	if _, err := m.db.ExecContext(ctx, createTableSQL); err != nil {
 		return fmt.Errorf("failed to create migrations table: %w", err)
@@ -135,7 +157,7 @@ func (m *Migrator) Run(ctx context.Context) error {
 
 		// Record migration
 		_, err = tx.ExecContext(ctx,
-			fmt.Sprintf("INSERT INTO %s (version, name) VALUES ($1, $2)", m.tableName),
+			fmt.Sprintf("INSERT INTO %s (version, name) VALUES ($1, $2)", quoteIdentifier(m.tableName)),
 			migration.Version, migration.Name)
 		if err != nil {
 			tx.Rollback()
@@ -152,7 +174,10 @@ func (m *Migrator) Run(ctx context.Context) error {
 
 // getAppliedMigrations returns a map of applied migration versions
 func (m *Migrator) getAppliedMigrations(ctx context.Context) (map[int]bool, error) {
-	rows, err := m.db.QueryContext(ctx, fmt.Sprintf("SELECT version FROM %s", m.tableName))
+	if err := validateTableName(m.tableName); err != nil {
+		return nil, err
+	}
+	rows, err := m.db.QueryContext(ctx, fmt.Sprintf("SELECT version FROM %s", quoteIdentifier(m.tableName)))
 	if err != nil {
 		if strings.Contains(err.Error(), "does not exist") {
 			return make(map[int]bool), nil

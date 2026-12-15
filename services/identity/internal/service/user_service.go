@@ -2,6 +2,9 @@ package service
 
 import (
 	"context"
+	"errors"
+	"regexp"
+	"strings"
 	"time"
 
 	"github.com/bhukkad/identity/internal/model"
@@ -48,7 +51,22 @@ func (s *UserService) EraseUser(ctx context.Context, id string) error {
 }
 
 // Address methods
+var userPhoneRe = regexp.MustCompile(`^\+?[0-9\s\-()]{7,20}$`)
+
+// validateAddress enforces the required fields the API contract declares
+// (address_line1/city/postal_code/country). Fiber BodyParser does not run
+// `validate:"required"` tags, so without this empty addresses were stored.
+func validateAddress(line1, city, postalCode, country string) error {
+	if strings.TrimSpace(line1) == "" || strings.TrimSpace(city) == "" || strings.TrimSpace(postalCode) == "" || strings.TrimSpace(country) == "" {
+		return errors.New("address_line1, city, postal_code and country are required")
+	}
+	return nil
+}
+
 func (s *UserService) CreateAddress(ctx context.Context, userID uuid.UUID, req *model.CreateAddressRequest) (*model.Address, error) {
+	if err := validateAddress(req.AddressLine1, req.City, req.PostalCode, req.Country); err != nil {
+		return nil, err
+	}
 	addr := &model.Address{
 		ID:            uuid.New(),
 		UserID:        userID,
@@ -72,6 +90,9 @@ func (s *UserService) CreateAddress(ctx context.Context, userID uuid.UUID, req *
 
 // UpdateUserProfile updates user profile fields (empty values keep existing).
 func (s *UserService) UpdateUserProfile(ctx context.Context, userID uuid.UUID, firstName, lastName, phone string) error {
+	if phone != "" && !userPhoneRe.MatchString(phone) {
+		return errors.New("invalid phone number format")
+	}
 	return s.userRepo.UpdateProfile(ctx, userID, firstName, lastName, phone)
 }
 

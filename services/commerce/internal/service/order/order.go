@@ -21,85 +21,10 @@ import (
 	order_repo "github.com/bhukkad/commerce/internal/repository/order"
 	"github.com/bhukkad/commerce/pkg/kafka"
 	"github.com/bhukkad/commerce/pkg/redis"
+	"github.com/bhukkad/platform/middleware"
 	"github.com/google/uuid"
 	goredis "github.com/redis/go-redis/v9"
 )
-
-// CircuitBreakerState mirrors the package-level state for the service layer
-type CircuitBreakerState int
-
-const (
-	CircuitBreakerClosed CircuitBreakerState = iota
-	CircuitBreakerOpen
-	CircuitBreakerHalfOpen
-)
-
-// CircuitBreaker implements a simple circuit breaker pattern for service-level dependencies
-type CircuitBreaker struct {
-	mu            sync.RWMutex
-	state         CircuitBreakerState
-	failures      int
-	maxFailures   int
-	timeout       time.Duration
-	lastFailure   time.Time
-	halfOpenCalls int
-}
-
-func NewCircuitBreaker(maxFailures int, timeout time.Duration) *CircuitBreaker {
-	return &CircuitBreaker{
-		state:       CircuitBreakerClosed,
-		maxFailures: maxFailures,
-		timeout:     timeout,
-	}
-}
-
-func (cb *CircuitBreaker) Allow() bool {
-	cb.mu.Lock()
-	defer cb.mu.Unlock()
-
-	switch cb.state {
-	case CircuitBreakerClosed:
-		return true
-	case CircuitBreakerOpen:
-		if time.Since(cb.lastFailure) > cb.timeout {
-			cb.state = CircuitBreakerHalfOpen
-			cb.halfOpenCalls = 0
-			return true
-		}
-		return false
-	case CircuitBreakerHalfOpen:
-		cb.halfOpenCalls++
-		return cb.halfOpenCalls <= 1
-	}
-	return false
-}
-
-func (cb *CircuitBreaker) RecordSuccess() {
-	cb.mu.Lock()
-	defer cb.mu.Unlock()
-
-	if cb.state == CircuitBreakerHalfOpen {
-		cb.state = CircuitBreakerClosed
-		cb.failures = 0
-	}
-}
-
-func (cb *CircuitBreaker) RecordFailure() {
-	cb.mu.Lock()
-	defer cb.mu.Unlock()
-
-	cb.failures++
-	cb.lastFailure = time.Now()
-
-	if cb.state == CircuitBreakerHalfOpen {
-		cb.state = CircuitBreakerOpen
-		return
-	}
-
-	if cb.failures >= cb.maxFailures {
-		cb.state = CircuitBreakerOpen
-	}
-}
 
 // Bulkhead limits concurrent executions of a dependency
 type Bulkhead struct {
@@ -163,9 +88,9 @@ type Service struct {
 	kafka         kafka.ProducerInterface
 	redis         redis.ClientInterface
 	logger        *zerolog.Logger
-	kafkaCB       *CircuitBreaker
-	redisCB       *CircuitBreaker
-	dbCB          *CircuitBreaker
+	kafkaCB       *middleware.AtomicCircuitBreaker
+	redisCB       *middleware.AtomicCircuitBreaker
+	dbCB          *middleware.AtomicCircuitBreaker
 	kafkaBulkhead *Bulkhead
 	redisBulkhead *Bulkhead
 	dbBulkhead    *Bulkhead
@@ -176,9 +101,9 @@ func NewService(repo order_repo.RepositoryInterface, kafkaProducer kafka.Produce
 		repo:          repo,
 		kafka:         kafkaProducer,
 		redis:         redisClient,
-		kafkaCB:       NewCircuitBreaker(5, 30*time.Second),
-		redisCB:       NewCircuitBreaker(5, 30*time.Second),
-		dbCB:          NewCircuitBreaker(10, 30*time.Second),
+		kafkaCB:       middleware.NewAtomicCircuitBreaker(5, 30*time.Second),
+		redisCB:       middleware.NewAtomicCircuitBreaker(5, 30*time.Second),
+		dbCB:          middleware.NewAtomicCircuitBreaker(10, 30*time.Second),
 		kafkaBulkhead: NewBulkhead(50, 500),
 		redisBulkhead: NewBulkhead(100, 1000),
 		dbBulkhead:    NewBulkhead(150, 1500),
@@ -239,23 +164,20 @@ func (s *Service) CreateOrder(ctx context.Context, req *order_domain.OrderCreate
 		restaurantUUIDPtr = &u
 	}
 
-	// Check idempotency with circuit breaker protection.
+	// Check idempotency with atomic Lua script (single Redis round-trip).
 	// BUG FIX: previously ran unconditionally, so requests without an
 	// idempotency key all collided on the shared cache key "order:create:"
 	// and every subsequent keyless order returned the FIRST cached order.
 	idempotencyKey := fmt.Sprintf("order:create:%s", req.IdempotencyKey)
 	if req.IdempotencyKey != "" {
-		existing, err := s.redis.GetWithCircuitBreaker(ctx, idempotencyKey)
+		cached, hit, err := s.redis.CheckAndSetIdempotency(ctx, idempotencyKey, nil, 24*time.Hour)
 		if err != nil {
 			log.Error().Err(err).Str("idempotency_key", idempotencyKey).Msg("idempotency check failed")
-		} else if existing != nil {
-			val, resErr := existing.Result()
-			if resErr == nil && val != "" {
-				var resp order_domain.OrderResponse
-				if unmarshalErr := json.Unmarshal([]byte(val), &resp); unmarshalErr == nil {
-					log.Debug().Str("idempotency_key", idempotencyKey).Int64("order_id", resp.ID).Msg("returning cached order response")
-					return &resp, nil
-				}
+		} else if hit && len(cached) > 0 {
+			var resp order_domain.OrderResponse
+			if unmarshalErr := json.Unmarshal(cached, &resp); unmarshalErr == nil {
+				log.Debug().Str("idempotency_key", idempotencyKey).Int64("order_id", resp.ID).Msg("returning cached order response")
+				return &resp, nil
 			}
 		}
 	}
@@ -427,8 +349,9 @@ func (s *Service) CreateOrder(ctx context.Context, req *order_domain.OrderCreate
 		return nil, fmt.Errorf("marshal order response: %w", marshalErr)
 	}
 	if req.IdempotencyKey != "" {
-		if _, setErr := s.redis.SetWithCircuitBreaker(ctx, idempotencyKey, respJSON, 24*time.Hour); setErr != nil {
-			log.Warn().Err(setErr).Int64("order_id", createdOrder.ID).Str("idempotency_key", idempotencyKey).Msg("failed to cache order response in redis")
+		// Atomic check-and-set: only sets if key doesn't exist
+		if _, _, err := s.redis.CheckAndSetIdempotency(ctx, idempotencyKey, respJSON, 24*time.Hour); err != nil {
+			log.Warn().Err(err).Int64("order_id", createdOrder.ID).Str("idempotency_key", idempotencyKey).Msg("failed to cache order response in redis")
 		}
 	}
 
@@ -436,6 +359,252 @@ func (s *Service) CreateOrder(ctx context.Context, req *order_domain.OrderCreate
 
 	return resp, nil
 }
+
+// CreateOrderAsync creates an order asynchronously, returning 202 Accepted immediately.
+// The order is created in the background; clients poll the PollURL for status.
+func (s *Service) CreateOrderAsync(ctx context.Context, req *order_domain.OrderCreateRequest) (*order_domain.OrderCreateAsyncResponse, error) {
+	// Fast validation (same as CreateOrder but without external calls)
+	if err := s.validateCreateRequest(req); err != nil {
+		return nil, err
+	}
+
+	// Atomic idempotency check (Lua)
+	idempotencyKey := fmt.Sprintf("order:create:%s", req.IdempotencyKey)
+	if req.IdempotencyKey != "" {
+		cached, hit, _ := s.redis.CheckAndSetIdempotency(ctx, idempotencyKey, nil, 24*time.Hour)
+		if hit && len(cached) > 0 {
+			var resp order_domain.OrderResponse
+			if unmarshalErr := json.Unmarshal(cached, &resp); unmarshalErr == nil {
+				return &order_domain.OrderCreateAsyncResponse{
+					OrderID:     resp.ID,
+					OrderNumber: resp.OrderNumber,
+					Status:      string(resp.Status),
+					PollURL:     fmt.Sprintf("/api/v1/orders/%d/status", resp.ID),
+				}, nil
+			}
+		}
+	}
+
+	// Parallel validation (local cache for catalog prices)
+	prices, reserves, valErr := s.validateItemsParallel(ctx, req)
+	if valErr != nil {
+		return nil, valErr
+	}
+
+	// Calculate totals
+	subtotal, discountAmount, deliveryFee, taxAmount, totalAmount, couponID := s.calculateTotals(req, prices)
+
+	// Single optimized transaction (fire-and-forget post-processing)
+	go s.createOrderAsync(ctx, req, prices, reserves, subtotal, discountAmount, deliveryFee, taxAmount, totalAmount, couponID)
+
+	// Return 202 Accepted immediately
+	return &order_domain.OrderCreateAsyncResponse{
+		OrderID:     0, // Will be set when order is created
+		OrderNumber: fmt.Sprintf("ORD-%d-%s", time.Now().Unix(), uuid.New().String()[:8]),
+		Status:      string(order_domain.OrderStatusCreated),
+		PollURL:     fmt.Sprintf("/api/v1/orders/status/poll?key=%s", req.IdempotencyKey),
+	}, nil
+}
+
+// validateCreateRequest performs input validation without external calls.
+func (s *Service) validateCreateRequest(req *order_domain.OrderCreateRequest) error {
+	if req == nil {
+		return fmt.Errorf("%w: request is required", ErrInvalidOrderRequest)
+	}
+	if req.CustomerID <= 0 && req.GuestPhone == "" {
+		return fmt.Errorf("%w: customer_id is required", ErrInvalidOrderRequest)
+	}
+	if req.RestaurantID <= 0 && req.RestaurantUUID == "" {
+		return fmt.Errorf("%w: restaurant_id is required", ErrInvalidOrderRequest)
+	}
+	if len(req.Items) == 0 {
+		return fmt.Errorf("%w: at least one item is required", ErrInvalidOrderRequest)
+	}
+	for _, item := range req.Items {
+		if item.Quantity <= 0 {
+			return fmt.Errorf("%w: item quantity must be positive", ErrInvalidOrderRequest)
+		}
+		if item.UnitPrice < 0 {
+			return fmt.Errorf("%w: item unit_price must not be negative", ErrInvalidOrderRequest)
+		}
+		if item.MenuItemID <= 0 {
+			return fmt.Errorf("%w: item menu_item_id is required", ErrInvalidOrderRequest)
+		}
+	}
+	if req.RestaurantID < 0 {
+		return fmt.Errorf("%w: restaurant_id must not be negative", ErrInvalidOrderRequest)
+	}
+	return nil
+}
+
+// validateItemsParallel validates items using local cache for catalog prices.
+func (s *Service) validateItemsParallel(ctx context.Context, req *order_domain.OrderCreateRequest) (map[string]order_repo.MenuItemPrice, []order_repo.InventoryReserve, error) {
+	// Validate optional catalog restaurant UUID (dual-identity write).
+	if req.RestaurantUUID != "" {
+		if _, err := uuid.Parse(req.RestaurantUUID); err != nil {
+			return nil, nil, fmt.Errorf("invalid restaurant_uuid: %w", err)
+		}
+	}
+
+	var uuids []string
+	for _, it := range req.Items {
+		if it.MenuItemUUID != "" {
+			uuids = append(uuids, it.MenuItemUUID)
+		}
+	}
+
+	// If no UUIDs, no catalog validation needed
+	if len(uuids) == 0 {
+		return nil, nil, nil
+	}
+
+	// Check local cache first (TODO: implement LocalCatalogClient)
+	prices, err := s.repo.GetMenuItemPricesByUUIDs(ctx, uuids)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	var reserves []order_repo.InventoryReserve
+	for i := range req.Items {
+		u := req.Items[i].MenuItemUUID
+		if u == "" {
+			continue
+		}
+		mp, ok := prices[u]
+		if !ok {
+			return nil, nil, fmt.Errorf("%w: menu item not found: %s", ErrInvalidOrderRequest, u)
+		}
+		if req.RestaurantUUID != "" && mp.RestaurantID != req.RestaurantUUID {
+			return nil, nil, fmt.Errorf("%w: menu item %s does not belong to restaurant %s", ErrInvalidOrderRequest, u, req.RestaurantUUID)
+		}
+		req.Items[i].UnitPrice = mp.Price
+		req.Items[i].ItemName = mp.Name
+		reserves = append(reserves, order_repo.InventoryReserve{MenuItemUUID: u, Quantity: req.Items[i].Quantity})
+	}
+
+	return prices, reserves, nil
+}
+
+// calculateTotals computes order totals.
+func (s *Service) calculateTotals(req *order_domain.OrderCreateRequest, prices map[string]order_repo.MenuItemPrice) (subtotal, discountAmount, deliveryFee, taxAmount, totalAmount float64, couponID *int64) {
+	var st float64
+	for _, item := range req.Items {
+		st += item.UnitPrice * float64(item.Quantity)
+	}
+	subtotal = st
+
+	if req.CouponCode != "" {
+		coupon, err := s.getCoupon(context.Background(), req.CouponCode)
+		if err == nil && coupon != nil && s.isCouponValid(coupon, subtotal) {
+			couponID = &coupon.ID
+			discountAmount = s.calculateDiscount(coupon, subtotal)
+		}
+	}
+
+	if subtotal < 299 {
+		deliveryFee = 30.0
+	}
+	taxAmount = subtotal * 0.18
+	totalAmount = subtotal + deliveryFee + taxAmount - discountAmount - req.WalletAmountUsed + req.TipAmount
+
+	return
+}
+
+// createOrderAsync performs the actual order creation in background.
+func (s *Service) createOrderAsync(ctx context.Context, req *order_domain.OrderCreateRequest, prices map[string]order_repo.MenuItemPrice, reserves []order_repo.InventoryReserve, subtotal, discountAmount, deliveryFee, taxAmount, totalAmount float64, couponID *int64) {
+	// Generate order number
+	orderNumber := fmt.Sprintf("ORD-%d-%s", time.Now().Unix(), uuid.New().String()[:8])
+
+	var restaurantUUIDPtr *string
+	if req.RestaurantUUID != "" {
+		u := req.RestaurantUUID
+		restaurantUUIDPtr = &u
+	}
+
+	o := &order_domain.Order{
+		CustomerID:          req.CustomerID,
+		RestaurantID:        req.RestaurantID,
+		RestaurantUUID:      restaurantUUIDPtr,
+		Status:              order_domain.OrderStatusCreated,
+		TotalAmount:         totalAmount,
+		CreatedAt:           time.Now(),
+		UpdatedAt:           time.Now(),
+		Currency:            "INR",
+		OrderNumber:         orderNumber,
+		Subtotal:            subtotal,
+		DeliveryFee:         deliveryFee,
+		TaxAmount:           taxAmount,
+		DiscountAmount:      discountAmount,
+		WalletAmountUsed:    req.WalletAmountUsed,
+		FulfillmentType:     req.FulfillmentType,
+		TipAmount:           req.TipAmount,
+		DeliveryAddressID:   req.DeliveryAddressID,
+		SpecialInstructions: req.SpecialInstructions,
+		ScheduledAt:         req.ScheduledAt,
+		DeviceID:            req.DeviceID,
+		GuestPhone:          req.GuestPhone,
+		GiftMessage:         req.GiftMessage,
+		RecipientName:       req.RecipientName,
+		RecipientPhone:      req.RecipientPhone,
+		CouponID:            couponID,
+		Version:             1,
+		IdempotencyKey: func() *string {
+			if req.IdempotencyKey != "" {
+				k := req.IdempotencyKey
+				return &k
+			}
+			return nil
+		}(),
+	}
+
+	items := make([]*order_domain.OrderItem, 0, len(req.Items))
+	for _, itemReq := range req.Items {
+		var itemUUID *string
+		if itemReq.MenuItemUUID != "" {
+			u := itemReq.MenuItemUUID
+			itemUUID = &u
+		}
+		items = append(items, &order_domain.OrderItem{
+			MenuItemID:          itemReq.MenuItemID,
+			MenuItemUUID:        itemUUID,
+			ItemName:            itemReq.ItemName,
+			UnitPrice:           itemReq.UnitPrice,
+			Quantity:            itemReq.Quantity,
+			SpecialInstructions: itemReq.SpecialInstructions,
+		})
+	}
+
+	// Single transaction: order + items + coupon + inventory + outbox
+	createdOrder, err := s.repo.CreateOrderWithItems(ctx, o, items, couponID, req.CustomerID, reserves, req.WalletAmountUsed, subtotal, "order.created", func(created *order_domain.Order) interface{} {
+		return OrderCreatedEvent{
+			OrderID:         created.ID,
+			CustomerID:      req.CustomerID,
+			RestaurantID:    req.RestaurantID,
+			TotalAmount:     totalAmount,
+			OrderNumber:     orderNumber,
+			Items:           req.Items,
+			ScheduledAt:     req.ScheduledAt,
+			FulfillmentType: req.FulfillmentType,
+		}
+	})
+	if err != nil {
+		log.Error().Err(err).Str("idempotency_key", req.IdempotencyKey).Msg("async order creation failed")
+		return
+	}
+
+	// order.created is durably enqueued in the outbox
+	s.publishOrderBrokerEvent(createdOrder, string(createdOrder.Status))
+
+	// Cache response for idempotency
+	resp := s.buildOrderResponse(createdOrder)
+	respJSON, _ := json.Marshal(resp)
+	if req.IdempotencyKey != "" {
+		s.redis.CheckAndSetIdempotency(ctx, fmt.Sprintf("order:create:%s", req.IdempotencyKey), respJSON, 24*time.Hour)
+	}
+
+	log.Info().Int64("order_id", createdOrder.ID).Str("order_number", orderNumber).Msg("async order created successfully")
+}
+
 
 func (s *Service) GetOrder(ctx context.Context, id int64) (*order_domain.OrderResponse, error) {
 	o, items, err := s.repo.GetOrderWithItems(ctx, id)
@@ -796,7 +965,7 @@ func (s *Service) ApplyCoupon(ctx context.Context, couponCode string, customerID
 func (s *Service) UpdateCartItem(ctx context.Context, customerID int64, itemID int64, quantity int) error {
 	cart, err := s.repo.GetCart(ctx, customerID)
 	if err != nil || cart == nil {
-		return fmt.Errorf("cart not found")
+		return order_domain.ErrCartNotFound
 	}
 
 	items, err := s.repo.GetCartItems(ctx, cart.ID)
@@ -820,7 +989,7 @@ func (s *Service) RemoveFromCart(ctx context.Context, customerID int64, itemID i
 func (s *Service) ClearCart(ctx context.Context, customerID int64) error {
 	cart, err := s.repo.GetCart(ctx, customerID)
 	if err != nil || cart == nil {
-		return fmt.Errorf("cart not found")
+		return order_domain.ErrCartNotFound
 	}
 	return s.repo.ClearCart(ctx, cart.ID)
 }

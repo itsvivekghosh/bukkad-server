@@ -13,7 +13,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
-	"io"
+	platformhttp "github.com/bhukkad/platform/http"
 	"net/http"
 	"strings"
 	"time"
@@ -30,9 +30,9 @@ type PushChannel struct {
 	apnsUseSandbox        bool
 
 	// Internal clients
-	fcmClient *http.Client
+	fcmClient  *http.Client
 	apnsClient *http.Client
-	
+
 	// Cached tokens
 	fcmToken     string
 	fcmTokenExp  time.Time
@@ -42,12 +42,12 @@ type PushChannel struct {
 
 type fcmMessage struct {
 	Message struct {
-		Token        string                 `json:"token"`
-		Notification *fcmNotification       `json:"notification,omitempty"`
-		Data         map[string]string      `json:"data,omitempty"`
-		Android      *fcmAndroidConfig      `json:"android,omitempty"`
-		APNS         *fcmAPNSConfig         `json:"apns,omitempty"`
-		Webpush      *fcmWebpushConfig      `json:"webpush,omitempty"`
+		Token        string            `json:"token"`
+		Notification *fcmNotification  `json:"notification,omitempty"`
+		Data         map[string]string `json:"data,omitempty"`
+		Android      *fcmAndroidConfig `json:"android,omitempty"`
+		APNS         *fcmAPNSConfig    `json:"apns,omitempty"`
+		Webpush      *fcmWebpushConfig `json:"webpush,omitempty"`
 	} `json:"message"`
 }
 
@@ -58,12 +58,12 @@ type fcmNotification struct {
 }
 
 type fcmAndroidConfig struct {
-	CollapseKey  string            `json:"collapse_key,omitempty"`
-	Priority     string            `json:"priority,omitempty"`
-	TTL          string            `json:"ttl,omitempty"`
-	RestrictedPackageName string   `json:"restricted_package_name,omitempty"`
-	Data         map[string]string `json:"data,omitempty"`
-	Notification *fcmAndroidNotification `json:"notification,omitempty"`
+	CollapseKey           string                  `json:"collapse_key,omitempty"`
+	Priority              string                  `json:"priority,omitempty"`
+	TTL                   string                  `json:"ttl,omitempty"`
+	RestrictedPackageName string                  `json:"restricted_package_name,omitempty"`
+	Data                  map[string]string       `json:"data,omitempty"`
+	Notification          *fcmAndroidNotification `json:"notification,omitempty"`
 }
 
 type fcmAndroidNotification struct {
@@ -78,8 +78,8 @@ type fcmAndroidNotification struct {
 }
 
 type fcmAPNSConfig struct {
-	Headers    map[string]string `json:"headers,omitempty"`
-	Payload    map[string]any    `json:"payload,omitempty"`
+	Headers map[string]string `json:"headers,omitempty"`
+	Payload map[string]any    `json:"payload,omitempty"`
 }
 
 type fcmWebpushConfig struct {
@@ -92,12 +92,12 @@ type apnsPayload struct {
 }
 
 type apnsAlert struct {
-	Title        string `json:"title,omitempty"`
-	Body         string `json:"body,omitempty"`
-	Subtitle     string `json:"subtitle,omitempty"`
-	LocKey       string `json:"loc-key,omitempty"`
-	LocArgs      []string `json:"loc-args,omitempty"`
-	LaunchImage  string `json:"launch-image,omitempty"`
+	Title       string   `json:"title,omitempty"`
+	Body        string   `json:"body,omitempty"`
+	Subtitle    string   `json:"subtitle,omitempty"`
+	LocKey      string   `json:"loc-key,omitempty"`
+	LocArgs     []string `json:"loc-args,omitempty"`
+	LaunchImage string   `json:"launch-image,omitempty"`
 }
 
 func NewPushChannel(fcmServiceAccountJSON, apnsKeyID, apnsTeamID, apnsPrivateKey, apnsTopic string) *PushChannel {
@@ -109,10 +109,12 @@ func NewPushChannel(fcmServiceAccountJSON, apnsKeyID, apnsTeamID, apnsPrivateKey
 		apnsTopic:             apnsTopic,
 		apnsUseSandbox:        false,
 		fcmClient: &http.Client{
-			Timeout: 10 * time.Second,
+			Timeout:   10 * time.Second,
+			Transport: platformhttp.GetSharedTransport(),
 		},
 		apnsClient: &http.Client{
-			Timeout: 10 * time.Second,
+			Timeout:   10 * time.Second,
+			Transport: platformhttp.GetSharedTransport(),
 		},
 	}
 }
@@ -174,7 +176,10 @@ func (c *PushChannel) sendFCM(ctx context.Context, notification *domain.Notifica
 	}
 	defer resp.Body.Close()
 
-	body, _ := io.ReadAll(resp.Body)
+	body, err := platformhttp.ReadBounded(resp.Body, 1<<20)
+	if err != nil {
+		return fmt.Errorf("failed to read upstream response: %w", err)
+	}
 	if resp.StatusCode >= 400 {
 		return fmt.Errorf("FCM error (%d): %s", resp.StatusCode, string(body))
 	}
@@ -224,7 +229,10 @@ func (c *PushChannel) sendAPNs(ctx context.Context, notification *domain.Notific
 	}
 	defer resp.Body.Close()
 
-	body, _ := io.ReadAll(resp.Body)
+	body, err := platformhttp.ReadBounded(resp.Body, 1<<20)
+	if err != nil {
+		return fmt.Errorf("failed to read upstream response: %w", err)
+	}
 	if resp.StatusCode >= 400 {
 		return fmt.Errorf("APNs error (%d): %s", resp.StatusCode, string(body))
 	}
@@ -295,13 +303,16 @@ func (c *PushChannel) getFCMToken(ctx context.Context) (string, error) {
 	req, _ := http.NewRequestWithContext(ctx, "POST", "https://oauth2.googleapis.com/token", formData)
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := c.fcmClient.Do(req)
 	if err != nil {
 		return "", err
 	}
 	defer resp.Body.Close()
 
-	body, _ := io.ReadAll(resp.Body)
+	body, err := platformhttp.ReadBounded(resp.Body, 1<<20)
+	if err != nil {
+		return "", fmt.Errorf("failed to read upstream response: %w", err)
+	}
 	if resp.StatusCode >= 400 {
 		return "", fmt.Errorf("token exchange failed: %s", string(body))
 	}

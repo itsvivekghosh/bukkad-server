@@ -9,6 +9,7 @@ import (
 	"github.com/bhukkad/catalog/internal/infrastructure/database"
 	"github.com/bhukkad/catalog/internal/model"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/shopspring/decimal"
 )
 
@@ -43,7 +44,7 @@ func (r *RestaurantRepository) GetRestaurantByID(ctx context.Context, id uuid.UU
 	query := `SELECT id, name, description, address, city, state, pincode, latitude, longitude, phone, email, image_url, is_active, is_open, rating, review_count, min_order, delivery_fee, delivery_time, cuisines, tags, opening_hours, created_at, updated_at FROM restaurants WHERE id = $1`
 
 	var restaurant model.Restaurant
-	err := r.db.GetPool().QueryRow(ctx, query, id).Scan(
+	err := r.db.PoolForContext(ctx).QueryRow(ctx, query, id).Scan(
 		&restaurant.ID, &restaurant.Name, &restaurant.Description,
 		&restaurant.Address, &restaurant.City, &restaurant.State, &restaurant.Pincode,
 		&restaurant.Latitude, &restaurant.Longitude, &restaurant.Phone, &restaurant.Email,
@@ -122,7 +123,7 @@ func (r *RestaurantRepository) SearchRestaurants(ctx context.Context, filter mod
 	query += fmt.Sprintf(" OFFSET $%d", argCount)
 	args = append(args, (filter.Page-1)*filter.PageSize)
 
-	rows, err := r.db.GetPool().Query(ctx, query, args...)
+	rows, err := r.db.PoolForContext(ctx).Query(ctx, query, args...)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -148,7 +149,7 @@ func (r *RestaurantRepository) SearchRestaurants(ctx context.Context, filter mod
 	}
 
 	var total int64
-	r.db.GetPool().QueryRow(ctx, `SELECT COUNT(*) FROM restaurants WHERE is_active = true`).Scan(&total)
+	r.db.PoolForContext(ctx).QueryRow(ctx, `SELECT COUNT(*) FROM restaurants WHERE is_active = true`).Scan(&total)
 
 	return restaurants, total, rows.Err()
 }
@@ -156,7 +157,7 @@ func (r *RestaurantRepository) SearchRestaurants(ctx context.Context, filter mod
 // ListActiveRestaurantsForFeed returns active restaurants projected as feed items
 func (r *RestaurantRepository) ListActiveRestaurantsForFeed(ctx context.Context) ([]*model.FeedItem, error) {
 	query := `SELECT id, name, address, image_url, rating, review_count, is_open FROM restaurants WHERE is_active = true ORDER BY created_at DESC`
-	rows, err := r.db.GetPool().Query(ctx, query)
+	rows, err := r.db.PoolForContext(ctx).Query(ctx, query)
 	if err != nil {
 		return nil, err
 	}
@@ -176,7 +177,7 @@ func (r *RestaurantRepository) ListActiveRestaurantsForFeed(ctx context.Context)
 // ListRestaurantsByOwnerText returns restaurants whose owner_id matches the given text form.
 func (r *RestaurantRepository) ListRestaurantsByOwnerText(ctx context.Context, ownerID string) ([]*model.Restaurant, error) {
 	query := `SELECT id, name, description, address, city, state, pincode, latitude, longitude, phone, email, image_url, is_active, is_open, rating, review_count, min_order, delivery_fee, delivery_time, cuisines, tags, opening_hours, owner_id, busy_mode, busy_until, created_at, updated_at FROM restaurants WHERE owner_id::text = $1 ORDER BY created_at DESC`
-	rows, err := r.db.GetPool().Query(ctx, query, ownerID)
+	rows, err := r.db.PoolForContext(ctx).Query(ctx, query, ownerID)
 	if err != nil {
 		return nil, err
 	}
@@ -205,8 +206,14 @@ func (r *RestaurantRepository) SetRestaurantBusyMode(ctx context.Context, id uui
 
 // UpdateRestaurantCommission sets the commission rate percentage for a restaurant.
 func (r *RestaurantRepository) UpdateRestaurantCommission(ctx context.Context, id uuid.UUID, rate float64) error {
-	_, err := r.db.GetPool().Exec(ctx, `UPDATE restaurants SET commission_rate = $2, updated_at = NOW() WHERE id = $1`, id, rate)
-	return err
+	tag, err := r.db.GetPool().Exec(ctx, `UPDATE restaurants SET commission_rate = $2, updated_at = NOW() WHERE id = $1`, id, rate)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return pgx.ErrNoRows
+	}
+	return nil
 }
 
 // GetOwnerOrderStats aggregates commerce orders for a restaurant over the
@@ -217,7 +224,7 @@ func (r *RestaurantRepository) GetOwnerOrderStats(ctx context.Context, restauran
 	query := `SELECT COUNT(*), COALESCE(SUM(total_amount), 0), COALESCE(AVG(total_amount), 0)
 		FROM orders
 		WHERE (restaurant_uuid::text = $1 OR restaurant_id::text = $1) AND created_at >= NOW() - MAKE_INTERVAL(days => $2)`
-	err = r.db.GetPool().QueryRow(ctx, query, restaurantID.String(), days).Scan(&totalOrders, &totalRevenue, &avgOrderValue)
+	err = r.db.PoolForContext(ctx).QueryRow(ctx, query, restaurantID.String(), days).Scan(&totalOrders, &totalRevenue, &avgOrderValue)
 	return totalOrders, totalRevenue, avgOrderValue, err
 }
 
@@ -232,7 +239,7 @@ func (r *RestaurantRepository) ListOwnerSettlements(ctx context.Context, restaur
 	query := `SELECT id, settlement_run_id, restaurant_id, restaurant_uuid::text, order_count, gross_amount, commission, net_amount, status, created_at
 		FROM restaurant_settlements WHERE (restaurant_uuid::text = $1 OR restaurant_id::text = $1)
 		ORDER BY created_at DESC LIMIT $2 OFFSET $3`
-	rows, err := r.db.GetPool().Query(ctx, query, restaurantID.String(), size, page*size)
+	rows, err := r.db.PoolForContext(ctx).Query(ctx, query, restaurantID.String(), size, page*size)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -249,7 +256,7 @@ func (r *RestaurantRepository) ListOwnerSettlements(ctx context.Context, restaur
 		return nil, 0, err
 	}
 	var total int64
-	if err := r.db.GetPool().QueryRow(ctx, `SELECT COUNT(*) FROM restaurant_settlements WHERE (restaurant_uuid::text = $1 OR restaurant_id::text = $1)`, restaurantID.String()).Scan(&total); err != nil {
+	if err := r.db.PoolForContext(ctx).QueryRow(ctx, `SELECT COUNT(*) FROM restaurant_settlements WHERE (restaurant_uuid::text = $1 OR restaurant_id::text = $1)`, restaurantID.String()).Scan(&total); err != nil {
 		return nil, 0, err
 	}
 	return settlements, total, nil
@@ -270,7 +277,7 @@ func (r *RestaurantRepository) ListOwnerSettlementsCursor(ctx context.Context, r
 	}
 	query += fmt.Sprintf(` ORDER BY id DESC LIMIT $%d`, len(args)+1)
 	args = append(args, size)
-	rows, err := r.db.GetPool().Query(ctx, query, args...)
+	rows, err := r.db.PoolForContext(ctx).Query(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}

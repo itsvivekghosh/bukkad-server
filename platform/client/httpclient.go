@@ -8,6 +8,8 @@ import (
 	"strconv"
 	"time"
 
+	platformhttp "github.com/bhukkad/platform/http"
+	"github.com/bhukkad/platform/logger"
 	"github.com/bhukkad/platform/middleware"
 	"github.com/bhukkad/platform/observability/metrics"
 	"github.com/prometheus/client_golang/prometheus"
@@ -53,12 +55,8 @@ func NewHTTPClientFactory() *HTTPClientFactory {
 func (f *HTTPClientFactory) CreateClient(opts ClientOptions) *http.Client {
 	// Create base client with timeout
 	baseClient := &http.Client{
-		Timeout: opts.Timeout,
-		Transport: &http.Transport{
-			MaxIdleConns:        100,
-			MaxIdleConnsPerHost: 10,
-			IdleConnTimeout:     90 * time.Second,
-		},
+		Timeout:   opts.Timeout,
+		Transport: platformhttp.GetSharedTransport(),
 	}
 
 	// Wrap with circuit breaker if configured
@@ -144,6 +142,12 @@ type tracingRoundTripper struct {
 func (t *tracingRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
 	// Inject trace context into outgoing request
 	t.propagator.Inject(req.Context(), propagation.HeaderCarrier(req.Header))
+	// Propagate correlation/request ID when not already set on the request.
+	if req.Header.Get("X-Request-ID") == "" {
+		if rid := logger.GetCorrelationID(req.Context()); rid != "" {
+			req.Header.Set("X-Request-ID", rid)
+		}
+	}
 	return t.baseRT.RoundTrip(req)
 }
 

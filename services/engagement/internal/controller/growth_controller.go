@@ -32,8 +32,8 @@ func (c *GrowthController) RegisterRoutes(api fiber.Router) {
 
 	// Campaigns
 	growth.Get("/campaigns/active", c.GetActiveCampaigns)
-	growth.Get("/campaigns/:campaignId", c.GetCampaign)
 	growth.Get("/campaigns/best-discount", c.GetBestDiscount)
+	growth.Get("/campaigns/:campaignId", c.GetCampaign)
 	growth.Get("/campaigns/:id", c.GetCampaign)
 
 	// Java-path aliases (top-level /campaigns, /customers/...)
