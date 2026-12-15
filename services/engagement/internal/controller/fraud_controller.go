@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"strings"
 	"github.com/bhukkad/engagement/internal/service"
 	"github.com/gofiber/fiber/v2"
 )
@@ -62,6 +63,9 @@ func (c *FraudController) ReviewCase(ctx *fiber.Ctx) error {
 	
 	err := c.service.ReviewFraudCase(ctx.Context(), caseID, req.Status)
 	if err != nil {
+		if strings.Contains(err.Error(), "no rows") {
+			return ctx.Status(404).JSON(fiber.Map{"error": "case not found"})
+		}
 		return ctx.Status(500).JSON(fiber.Map{"error": err.Error()})
 	}
 	return ctx.JSON(fiber.Map{"message": "case reviewed"})

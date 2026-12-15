@@ -9,8 +9,8 @@ import (
 
 // InMemoryToolRegistry is an in-memory implementation of ToolRegistry.
 type InMemoryToolRegistry struct {
-	mu     sync.RWMutex
-	tools  map[string]ToolExecutor
+	mu    sync.RWMutex
+	tools map[string]ToolExecutor
 }
 
 func NewInMemoryToolRegistry() *InMemoryToolRegistry {
@@ -23,19 +23,19 @@ func (r *InMemoryToolRegistry) Register(executor ToolExecutor) error {
 	if executor == nil {
 		return errors.New("executor cannot be nil")
 	}
-	
+
 	name := executor.Name()
 	if name == "" {
 		return errors.New("tool name cannot be empty")
 	}
-	
+
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	
+
 	if _, exists := r.tools[name]; exists {
 		return errors.New("tool already registered: " + name)
 	}
-	
+
 	r.tools[name] = executor
 	return nil
 }
@@ -43,7 +43,7 @@ func (r *InMemoryToolRegistry) Register(executor ToolExecutor) error {
 func (r *InMemoryToolRegistry) Get(name string) (ToolExecutor, bool) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
-	
+
 	executor, ok := r.tools[name]
 	return executor, ok
 }
@@ -51,7 +51,7 @@ func (r *InMemoryToolRegistry) Get(name string) (ToolExecutor, bool) {
 func (r *InMemoryToolRegistry) List() []string {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
-	
+
 	names := make([]string, 0, len(r.tools))
 	for name := range r.tools {
 		names = append(names, name)
@@ -63,11 +63,11 @@ func (r *InMemoryToolRegistry) Execute(ctx context.Context, name string, params 
 	r.mu.RLock()
 	executor, ok := r.tools[name]
 	r.mu.RUnlock()
-	
+
 	if !ok {
 		return nil, errors.New("tool not found: " + name)
 	}
-	
+
 	return executor.Execute(ctx, params)
 }
 
@@ -99,13 +99,13 @@ func DefaultToolRegistry(
 		NewKnowledgeIngestionTool(vectorStore, embeddingProvider),
 	}
 	tools = append(tools, extra...)
-	
+
 	for _, tool := range tools {
 		if err := registry.Register(tool); err != nil {
 			// Log but continue
 		}
 	}
-	
+
 	return registry
 }
 
@@ -121,7 +121,7 @@ func NewToolExecutorChain(tools []ToolExecutor) *ToolExecutorChain {
 func (c *ToolExecutorChain) Execute(ctx context.Context, params map[string]interface{}) (interface{}, error) {
 	var lastResult interface{}
 	var lastErr error
-	
+
 	for _, tool := range c.tools {
 		result, err := tool.Execute(ctx, params)
 		if err != nil {
@@ -131,15 +131,15 @@ func (c *ToolExecutorChain) Execute(ctx context.Context, params map[string]inter
 		}
 		lastResult = result
 	}
-	
+
 	return lastResult, lastErr
 }
 
 // ToolExecutorWithRetry wraps a tool executor with retry logic.
 type ToolExecutorWithRetry struct {
-	executor    ToolExecutor
-	maxRetries  int
-	retryDelay  time.Duration
+	executor   ToolExecutor
+	maxRetries int
+	retryDelay time.Duration
 }
 
 func NewToolExecutorWithRetry(executor ToolExecutor, maxRetries int, retryDelay time.Duration) *ToolExecutorWithRetry {
@@ -164,15 +164,15 @@ func (r *ToolExecutorWithRetry) Parameters() map[string]interface{} {
 
 func (r *ToolExecutorWithRetry) Execute(ctx context.Context, params map[string]interface{}) (interface{}, error) {
 	var lastErr error
-	
+
 	for attempt := 0; attempt <= r.maxRetries; attempt++ {
 		result, err := r.executor.Execute(ctx, params)
 		if err == nil {
 			return result, nil
 		}
-		
+
 		lastErr = err
-		
+
 		if attempt < r.maxRetries {
 			select {
 			case <-ctx.Done():
@@ -182,6 +182,6 @@ func (r *ToolExecutorWithRetry) Execute(ctx context.Context, params map[string]i
 			}
 		}
 	}
-	
+
 	return nil, lastErr
 }

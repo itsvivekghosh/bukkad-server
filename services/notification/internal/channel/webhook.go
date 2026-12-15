@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	platformhttp "github.com/bhukkad/platform/http"
 	"net/http"
 	"time"
 
@@ -12,25 +13,26 @@ import (
 )
 
 type WebhookChannel struct {
-	client       *http.Client
-	defaultURL   string
-	secret       string
-	maxRetries   int
-	retryDelay   time.Duration
+	client     *http.Client
+	defaultURL string
+	secret     string
+	maxRetries int
+	retryDelay time.Duration
 }
 
 type WebhookPayload struct {
-	EventID     string                 `json:"event_id"`
-	EventType   string                 `json:"event_type"`
-	Timestamp   time.Time              `json:"timestamp"`
-	Payload     map[string]interface{} `json:"payload"`
-	Signature   string                 `json:"signature,omitempty"`
+	EventID   string                 `json:"event_id"`
+	EventType string                 `json:"event_type"`
+	Timestamp time.Time              `json:"timestamp"`
+	Payload   map[string]interface{} `json:"payload"`
+	Signature string                 `json:"signature,omitempty"`
 }
 
 func NewWebhookChannel(defaultURL, secret string, maxRetries int, retryDelay time.Duration) *WebhookChannel {
 	return &WebhookChannel{
 		client: &http.Client{
-			Timeout: 30 * time.Second,
+			Timeout:   30 * time.Second,
+			Transport: platformhttp.GetSharedTransport(),
 		},
 		defaultURL: defaultURL,
 		secret:     secret,
@@ -39,7 +41,7 @@ func NewWebhookChannel(defaultURL, secret string, maxRetries int, retryDelay tim
 	}
 }
 
-	func (c *WebhookChannel) Send(ctx context.Context, notification *domain.Notification) error {
+func (c *WebhookChannel) Send(ctx context.Context, notification *domain.Notification) error {
 	url := c.defaultURL
 	if notification.Recipient.WebhookURL != "" {
 		url = notification.Recipient.WebhookURL
@@ -89,7 +91,7 @@ func (c *WebhookChannel) sendWithRetry(ctx context.Context, req *http.Request) e
 		}
 
 		lastErr = fmt.Errorf("webhook failed (attempt %d): %v", attempt+1, err)
-		
+
 		if attempt < c.maxRetries {
 			select {
 			case <-ctx.Done():

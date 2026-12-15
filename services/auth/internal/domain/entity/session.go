@@ -12,8 +12,8 @@ type Session struct {
 	gormx.BaseModel
 	UserID         uuid.UUID  `gorm:"type:uuid;not null;index" json:"user_id"`
 	TenantID       uuid.UUID  `gorm:"type:uuid;not null;index" json:"tenant_id"`
-	AccessToken    string     `gorm:"column:access_token;type:varchar(512);uniqueIndex;not null" json:"-"`
-	RefreshToken   string     `gorm:"column:refresh_token;type:varchar(512);uniqueIndex;not null" json:"-"`
+	AccessToken    string     `gorm:"column:access_token;type:text;uniqueIndex;not null" json:"-"`
+	RefreshToken   string     `gorm:"column:refresh_token;type:text;uniqueIndex;not null" json:"-"`
 	ExpiresAt      time.Time  `gorm:"not null;index" json:"expires_at"`
 	UserAgent      string     `gorm:"type:text" json:"user_agent"`
 	IPAddress      string     `gorm:"type:varchar(45)" json:"ip_address"`

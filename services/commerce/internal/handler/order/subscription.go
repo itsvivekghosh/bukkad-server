@@ -2,6 +2,7 @@ package order
 
 import (
 	"encoding/json"
+	pmiddleware "github.com/bhukkad/platform/middleware"
 	"time"
 
 	order_domain "github.com/bhukkad/commerce/internal/domain/order"
@@ -85,7 +86,7 @@ func (h *SubscriptionHandler) CreatePlan(c *fiber.Ctx) error {
 
 	plan, err = h.svc.CreatePlan(c.Context(), plan)
 	if err != nil {
-		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 500, err)
 	}
 
 	return c.Status(201).JSON(plan)
@@ -99,7 +100,7 @@ func (h *SubscriptionHandler) ListPlans(c *fiber.Ctx) error {
 
 	plans, err := h.svc.ListPlans(c.Context(), int64(userID))
 	if err != nil {
-		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 500, err)
 	}
 
 	return c.JSON(plans)
@@ -113,7 +114,7 @@ func (h *SubscriptionHandler) GetPlan(c *fiber.Ctx) error {
 
 	plan, err := h.svc.GetPlan(c.Context(), int64(id))
 	if err != nil {
-		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 500, err)
 	}
 	if plan == nil {
 		return c.Status(404).JSON(fiber.Map{"error": "Plan not found"})
@@ -142,7 +143,7 @@ func (h *SubscriptionHandler) UpdatePlan(c *fiber.Ctx) error {
 
 	plan, err := h.svc.GetPlan(c.Context(), int64(id))
 	if err != nil {
-		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 500, err)
 	}
 	if plan == nil {
 		return c.Status(404).JSON(fiber.Map{"error": "Plan not found"})
@@ -163,7 +164,7 @@ func (h *SubscriptionHandler) UpdatePlan(c *fiber.Ctx) error {
 
 	err = h.svc.UpdatePlan(c.Context(), plan)
 	if err != nil {
-		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 500, err)
 	}
 
 	return c.JSON(plan)
@@ -177,7 +178,7 @@ func (h *SubscriptionHandler) PausePlan(c *fiber.Ctx) error {
 
 	err = h.svc.PausePlan(c.Context(), int64(id))
 	if err != nil {
-		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 500, err)
 	}
 
 	return c.JSON(fiber.Map{"message": "Plan paused successfully"})
@@ -191,7 +192,7 @@ func (h *SubscriptionHandler) ResumePlan(c *fiber.Ctx) error {
 
 	err = h.svc.ResumePlan(c.Context(), int64(id))
 	if err != nil {
-		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 500, err)
 	}
 
 	return c.JSON(fiber.Map{"message": "Plan resumed successfully"})
@@ -205,7 +206,7 @@ func (h *SubscriptionHandler) CancelPlan(c *fiber.Ctx) error {
 
 	err = h.svc.CancelPlan(c.Context(), int64(id))
 	if err != nil {
-		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 500, err)
 	}
 
 	return c.JSON(fiber.Map{"message": "Plan cancelled successfully"})

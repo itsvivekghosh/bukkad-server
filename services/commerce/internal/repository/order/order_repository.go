@@ -83,41 +83,66 @@ func (r *Repository) CreateOrderWithItems(ctx context.Context, o *order_domain.O
 		}
 	}
 	if couponID != nil {
-		// Atomic revalidation under row lock: limits cannot be raced.
+		// Optimistic locking with CAS for coupon validation (replaces FOR UPDATE)
+		// Retry up to 3 times on version conflict
 		var active bool
 		var validFrom, validUntil time.Time
 		var usageLimit, perUserLimit *int
 		var usedCount int
 		var minOrderAmount *float64
-		err := tx.QueryRow(ctx, `SELECT active, valid_from, valid_until, usage_limit, used_count, per_user_limit, minimum_order_amount FROM coupons WHERE id = $1 FOR UPDATE`, *couponID).
-			Scan(&active, &validFrom, &validUntil, &usageLimit, &usedCount, &perUserLimit, &minOrderAmount)
-		if err != nil {
-			return nil, fmt.Errorf("lock coupon: %w", err)
-		}
-		now := time.Now()
-		if !active || now.Before(validFrom) || now.After(validUntil) {
-			return nil, ErrCouponInvalid
-		}
-		if usageLimit != nil && usedCount >= *usageLimit {
-			return nil, ErrCouponInvalid
-		}
-		if minOrderAmount != nil && couponSubtotal < *minOrderAmount {
-			return nil, ErrCouponInvalid
-		}
-		if perUserLimit != nil {
-			var userUses int
-			if err := tx.QueryRow(ctx, `SELECT COUNT(*) FROM coupon_usage WHERE coupon_id = $1 AND customer_id = $2`, *couponID, couponCustomerID).Scan(&userUses); err != nil {
-				return nil, fmt.Errorf("count coupon usage: %w", err)
+		var version int64
+		
+		for attempt := 0; attempt < 3; attempt++ {
+			err := tx.QueryRow(ctx, `SELECT active, valid_from, valid_until, usage_limit, used_count, per_user_limit, minimum_order_amount, version FROM coupons WHERE id = $1`, *couponID).
+				Scan(&active, &validFrom, &validUntil, &usageLimit, &usedCount, &perUserLimit, &minOrderAmount, &version)
+			if err != nil {
+				return nil, fmt.Errorf("lock coupon: %w", err)
 			}
-			if userUses >= *perUserLimit {
+			now := time.Now()
+			if !active || now.Before(validFrom) || now.After(validUntil) {
 				return nil, ErrCouponInvalid
 			}
+			if usageLimit != nil && usedCount >= *usageLimit {
+				return nil, ErrCouponInvalid
+			}
+			if minOrderAmount != nil && couponSubtotal < *minOrderAmount {
+				return nil, ErrCouponInvalid
+			}
+			if perUserLimit != nil {
+				var userUses int
+				if err := tx.QueryRow(ctx, `SELECT COUNT(*) FROM coupon_usage WHERE coupon_id = $1 AND customer_id = $2`, *couponID, couponCustomerID).Scan(&userUses); err != nil {
+					return nil, fmt.Errorf("count coupon usage: %w", err)
+				}
+				if userUses >= *perUserLimit {
+					return nil, ErrCouponInvalid
+				}
+			}
+			
+			// Try CAS update for coupon usage
+			result, err := tx.Exec(ctx, `
+				UPDATE coupons 
+				SET used_count = used_count + 1, 
+				    version = version + 1
+				WHERE id = $1 AND version = $2
+			`, *couponID, version)
+			if err != nil {
+				return nil, fmt.Errorf("CAS coupon usage: %w", err)
+			}
+			
+			rowsAffected := result.RowsAffected()
+			if rowsAffected == 1 {
+				break // Success
+			}
+			
+			// Version mismatch - retry
+			time.Sleep(time.Duration(attempt+1) * time.Millisecond)
+			if attempt == 2 {
+				return nil, fmt.Errorf("optimistic lock failed for coupon after 3 attempts")
+			}
 		}
+		
 		if _, err := tx.Exec(ctx, `INSERT INTO coupon_usage (coupon_id, customer_id, order_id, used_at) VALUES ($1, $2, $3, NOW())`, *couponID, couponCustomerID, o.ID); err != nil {
 			return nil, fmt.Errorf("use coupon: %w", err)
-		}
-		if _, err := tx.Exec(ctx, `UPDATE coupons SET used_count = used_count + 1 WHERE id = $1`, *couponID); err != nil {
-			return nil, fmt.Errorf("increment coupon usage: %w", err)
 		}
 	}
 	if walletAmount > 0 {

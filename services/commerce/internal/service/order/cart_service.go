@@ -48,7 +48,7 @@ func (s *CartService) AddToCart(ctx context.Context, customerID int64, item *ord
 func (s *CartService) UpdateCartItem(ctx context.Context, customerID int64, itemID int64, quantity int) error {
 	cart, err := s.repo.GetCart(ctx, customerID)
 	if err != nil || cart == nil {
-		return fmt.Errorf("cart not found")
+		return order_domain.ErrCartNotFound
 	}
 
 	items, err := s.repo.GetCartItems(ctx, cart.ID)
@@ -68,7 +68,7 @@ func (s *CartService) UpdateCartItem(ctx context.Context, customerID int64, item
 func (s *CartService) RemoveFromCart(ctx context.Context, customerID int64, itemID int64) error {
 	cart, err := s.repo.GetCart(ctx, customerID)
 	if err != nil || cart == nil {
-		return fmt.Errorf("cart not found")
+		return order_domain.ErrCartNotFound
 	}
 
 	items, err := s.repo.GetCartItems(ctx, cart.ID)
@@ -93,7 +93,7 @@ func (s *CartService) RemoveFromCart(ctx context.Context, customerID int64, item
 func (s *CartService) ClearCart(ctx context.Context, customerID int64) error {
 	cart, err := s.repo.GetCart(ctx, customerID)
 	if err != nil || cart == nil {
-		return fmt.Errorf("cart not found")
+		return order_domain.ErrCartNotFound
 	}
 
 	return s.repo.ClearCart(ctx, cart.ID)
@@ -102,7 +102,7 @@ func (s *CartService) ClearCart(ctx context.Context, customerID int64) error {
 func (s *CartService) ApplyCoupon(ctx context.Context, customerID int64, couponCode string) error {
 	cart, err := s.repo.GetCart(ctx, customerID)
 	if err != nil || cart == nil {
-		return fmt.Errorf("cart not found")
+		return order_domain.ErrCartNotFound
 	}
 
 	coupon, err := s.repo.GetCouponByCode(ctx, couponCode)
@@ -138,7 +138,7 @@ func (s *CartService) ApplyCoupon(ctx context.Context, customerID int64, couponC
 func (s *CartService) RemoveCoupon(ctx context.Context, customerID int64) error {
 	cart, err := s.repo.GetCart(ctx, customerID)
 	if err != nil || cart == nil {
-		return fmt.Errorf("cart not found")
+		return order_domain.ErrCartNotFound
 	}
 
 	cart.CouponCode = ""
@@ -148,7 +148,7 @@ func (s *CartService) RemoveCoupon(ctx context.Context, customerID int64) error 
 func (s *CartService) GetCartWithItems(ctx context.Context, customerID int64) (*order_domain.Cart, []*order_domain.CartItem, error) {
 	cart, err := s.repo.GetCart(ctx, customerID)
 	if err != nil || cart == nil {
-		return nil, nil, fmt.Errorf("cart not found")
+		return nil, nil, order_domain.ErrCartNotFound
 	}
 
 	items, err := s.repo.GetCartItems(ctx, cart.ID)
@@ -162,7 +162,7 @@ func (s *CartService) GetCartWithItems(ctx context.Context, customerID int64) (*
 func (s *CartService) GetCartSubtotal(ctx context.Context, customerID int64) (float64, error) {
 	cart, err := s.repo.GetCart(ctx, customerID)
 	if err != nil || cart == nil {
-		return 0, fmt.Errorf("cart not found")
+		return 0, order_domain.ErrCartNotFound
 	}
 
 	items, err := s.repo.GetCartItems(ctx, cart.ID)

@@ -2,6 +2,7 @@ package auth
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"os"
@@ -18,11 +19,11 @@ import (
 
 type AuthHandler struct {
 	service  *service.AdminService
-	cache    *cache.CacheAside
+	cache    *cache.MultiLevelCache
 	tracer   interface{ StartSpan(context.Context, string) (interface{}, interface{ End() }) }
 }
 
-func NewAuthHandler(svc *service.AdminService, cache *cache.CacheAside, tracer interface{ StartSpan(context.Context, string) (interface{}, interface{ End() }) }) *AuthHandler {
+func NewAuthHandler(svc *service.AdminService, cache *cache.MultiLevelCache, tracer interface{ StartSpan(context.Context, string) (interface{}, interface{ End() }) }) *AuthHandler {
 	return &AuthHandler{
 		service: svc,
 		cache:   cache,
@@ -129,7 +130,10 @@ func checkPasswordHash(password, hash string) bool {
 func generateAdminTokens(user *model.AdminUser) (accessToken, refreshToken string, err error) {
 	secret := os.Getenv("JWT_SECRET")
 	if secret == "" {
-		secret = "admin-secret-change-in-production"
+		secret = os.Getenv("JWT_SIGNING_KEY")
+	}
+	if secret == "" {
+		return "", "", fmt.Errorf("JWT_SECRET environment variable is required")
 	}
 
 	accessClaims := jwt.MapClaims{

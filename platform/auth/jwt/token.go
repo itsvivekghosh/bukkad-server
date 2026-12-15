@@ -2,11 +2,15 @@ package jwt
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
+	"encoding/hex"
 	"encoding/pem"
 	"errors"
+	"log"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
@@ -41,14 +45,32 @@ type TokenService interface {
 
 var defaultTokenService TokenService
 
+// resolveSigningKey returns the configured signing key. In production
+// (APP_ENV unset or prod-like) a missing key is fatal; in dev/test an
+// ephemeral random key is generated (tokens won't survive restarts or
+// validate across instances — dev/test only).
+func resolveSigningKey() string {
+	if k := os.Getenv("JWT_PRIVATE_KEY"); k != "" {
+		return k
+	}
+	if k := os.Getenv("JWT_SIGNING_KEY"); k != "" {
+		return k
+	}
+	env := strings.ToLower(os.Getenv("APP_ENV"))
+	isTest := strings.HasSuffix(os.Args[0], ".test")
+	if env == "dev" || env == "development" || env == "test" || isTest {
+		b := make([]byte, 32)
+		if _, err := rand.Read(b); err == nil {
+			log.Printf("WARN: JWT signing key not set; using ephemeral dev/test key (APP_ENV=%q)", env)
+			return hex.EncodeToString(b)
+		}
+	}
+	log.Fatal("JWT_PRIVATE_KEY or JWT_SIGNING_KEY environment variable is required in production")
+	return ""
+}
+
 func init() {
-	key := os.Getenv("JWT_PRIVATE_KEY")
-	if key == "" {
-		key = os.Getenv("JWT_SIGNING_KEY")
-	}
-	if key == "" {
-		key = "default-secret"
-	}
+	key := resolveSigningKey()
 	issuer := os.Getenv("JWT_ISSUER")
 	if issuer == "" {
 		issuer = "bhukkad-auth"
@@ -57,7 +79,7 @@ func init() {
 	if audience == "" {
 		audience = "bhukkad-api"
 	}
-	defaultTokenService = NewTokenService(key, issuer, audience, 15*time.Minute, 7*24*time.Hour)
+	defaultTokenService = NewTokenService(key, issuer, audience, 15*time.Minute, 24*time.Hour)
 }
 
 func GetTokenService() TokenService {
@@ -65,7 +87,7 @@ func GetTokenService() TokenService {
 }
 
 type tokenService struct {
-	signingKey    *rsa.PrivateKey
+	signingKey    interface{}
 	verifyingKey  *rsa.PublicKey
 	signingMethod jwt.SigningMethod
 	issuer        string
@@ -75,20 +97,57 @@ type tokenService struct {
 }
 
 func NewTokenService(signingKeyPEM, issuer, audience string, accessExpiry, refreshExpiry time.Duration) TokenService {
+	if strings.TrimSpace(signingKeyPEM) == "" {
+		signingKeyPEM = resolveSigningKey()
+	}
 	var signingKey *rsa.PrivateKey
 	block, _ := pem.Decode([]byte(signingKeyPEM))
 	if block != nil {
-		signingKey, _ = x509.ParsePKCS1PrivateKey(block.Bytes)
+		// Keys are generated as PKCS#8 ("BEGIN PRIVATE KEY"); PKCS#1
+		// parsing alone silently fell back to HS256 with a nil key.
+		if parsed, err := x509.ParsePKCS8PrivateKey(block.Bytes); err == nil {
+			signingKey, _ = parsed.(*rsa.PrivateKey)
+		}
+		if signingKey == nil {
+			signingKey, _ = x509.ParsePKCS1PrivateKey(block.Bytes)
+		}
 	}
 	if signingKey == nil {
-		// Fallback to HS256 if no RSA key
-		return &tokenService{
-			signingMethod: jwt.SigningMethodHS256,
-			issuer:        "bhukkad-auth",
-			audience:      "bhukkad-api",
-			accessExpiry:  15 * time.Minute,
-			refreshExpiry: 7 * 24 * time.Hour,
+		// Fallback to HS256 if no RSA key. The HMAC secret MUST be set:
+		// signing with a nil key fails with
+		// "key is of invalid type: HMAC sign expects []byte".
+		if issuer == "" {
+			issuer = "bhukkad-auth"
 		}
+		if audience == "" {
+			audience = "bhukkad-api"
+		}
+		if accessExpiry <= 0 {
+			accessExpiry = 15 * time.Minute
+		}
+		if refreshExpiry <= 0 {
+			refreshExpiry = 24 * time.Hour
+		}
+		return &tokenService{
+			signingKey:    []byte(signingKeyPEM),
+			signingMethod: jwt.SigningMethodHS256,
+			issuer:        issuer,
+			audience:      audience,
+			accessExpiry:  accessExpiry,
+			refreshExpiry: refreshExpiry,
+		}
+	}
+	if issuer == "" {
+		issuer = "bhukkad-auth"
+	}
+	if audience == "" {
+		audience = "bhukkad-api"
+	}
+	if accessExpiry <= 0 {
+		accessExpiry = 15 * time.Minute
+	}
+	if refreshExpiry <= 0 {
+		refreshExpiry = 24 * time.Hour
 	}
 	return &tokenService{
 		signingKey:    signingKey,

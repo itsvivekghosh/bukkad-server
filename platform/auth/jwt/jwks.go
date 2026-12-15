@@ -3,6 +3,7 @@ package jwt
 import (
 	"context"
 	"crypto/rsa"
+	"crypto/tls"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -27,10 +28,23 @@ type JWKSManager struct {
 // JWKSManagerInstance is the global JWKS manager instance for middleware.
 var JWKSManagerInstance *JWKSManager
 
+// jwksTransport mirrors platform/http's base tuning. It is local to this
+// package on purpose: importing platform/http here creates an import
+// cycle (platform/http -> platform/security -> platform/auth/jwt).
+var jwksTransport = &http.Transport{
+	MaxIdleConns:          100,
+	MaxIdleConnsPerHost:   10,
+	IdleConnTimeout:       90 * time.Second,
+	TLSHandshakeTimeout:   10 * time.Second,
+	ExpectContinueTimeout: 1 * time.Second,
+	ForceAttemptHTTP2:     true,
+	TLSClientConfig:       &tls.Config{MinVersion: tls.VersionTLS12},
+}
+
 func NewJWKSManager(jwksURL, issuer, audience string) *JWKSManager {
 	return &JWKSManager{
 		jwksURL:         jwksURL,
-		client:          &http.Client{Timeout: 5 * time.Second},
+		client:          &http.Client{Timeout: 5 * time.Second, Transport: jwksTransport},
 		cache:           make(map[string]*rsa.PublicKey),
 		issuer:          issuer,
 		audience:        audience,

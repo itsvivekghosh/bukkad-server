@@ -1,10 +1,15 @@
 package order
 
 import (
+	"errors"
 	"time"
 
 	"github.com/google/uuid"
 )
+
+// ErrCartNotFound is returned when an operation targets a cart that does
+// not exist. Handlers map it to 404 instead of leaking it as a 500.
+var ErrCartNotFound = errors.New("cart not found")
 
 type OrderStatus string
 
@@ -360,6 +365,14 @@ type CustomizationRequest struct {
 type SubscriptionItemRequest struct {
 	MenuItemID int64 `json:"menu_item_id" validate:"required"`
 	Quantity   int   `json:"quantity" validate:"required,min=1"`
+}
+
+// OrderCreateAsyncResponse is returned immediately for async order creation (202 Accepted).
+type OrderCreateAsyncResponse struct {
+	OrderID     int64  `json:"order_id"`
+	OrderNumber string `json:"order_number"`
+	Status      string `json:"status"`
+	PollURL     string `json:"poll_url"`
 }
 
 type OrderResponse struct {

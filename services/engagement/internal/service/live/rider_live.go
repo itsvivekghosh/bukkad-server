@@ -170,6 +170,7 @@ func (b *RiderLiveSseBridge) SSEHandler() fiber.Handler {
 		ch := b.Subscribe(riderID, clientID)
 		defer b.Unsubscribe(riderID, clientID)
 		
+		done := c.Context().Done()
 		c.Context().SetBodyStreamWriter(func(w *bufio.Writer) {
 			for {
 				select {
@@ -180,7 +181,7 @@ func (b *RiderLiveSseBridge) SSEHandler() fiber.Handler {
 					if err := w.Flush(); err != nil {
 						return
 					}
-				case <-c.Context().Done():
+				case <-done:
 					return
 				}
 			}

@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"github.com/bhukkad/platform/security"
 	"log/slog"
 	"os"
 	"runtime"
@@ -17,9 +18,16 @@ import (
 	"github.com/bhukkad/gateway/internal/sse"
 	"github.com/bhukkad/platform/auth"
 	platformdb "github.com/bhukkad/platform/database"
+	"github.com/bhukkad/platform/datasource"
 	platformFeatureFlag "github.com/bhukkad/platform/featureflag"
+	gwmetrics "github.com/bhukkad/platform/metrics"
+	pmiddleware "github.com/bhukkad/platform/middleware"
 	"github.com/bhukkad/platform/observability"
+	obstracing "github.com/bhukkad/platform/observability/tracing"
+	"github.com/bhukkad/platform/ratelimit"
+	platformRuntime "github.com/bhukkad/platform/runtime"
 	platformShutdown "github.com/bhukkad/platform/shutdown"
+	"github.com/bhukkad/platform/tracing"
 	"github.com/gofiber/fiber/v2"
 	"github.com/gofiber/fiber/v2/middleware/cors"
 	"github.com/gofiber/fiber/v2/middleware/recover"
@@ -27,7 +35,20 @@ import (
 )
 
 func main() {
+	// Initialize GC tuning for 100K TPS
+	platformRuntime.InitGC()
+
 	ctx := context.Background()
+
+	// Distributed tracing (no-op when OTLP_ENDPOINT unset: InitTracing still
+	// installs a provider against the env endpoint; failures are non-fatal).
+	if os.Getenv("OTLP_ENDPOINT") != "" {
+		if tp, terr := tracing.InitTracing(ctx, "gateway"); terr == nil {
+			defer tp.Shutdown(ctx)
+		} else {
+			slog.Warn("tracing init failed, continuing without", "error", terr)
+		}
+	}
 
 	// Initialize logger
 	logger, _ := zap.NewProduction()
@@ -39,18 +60,37 @@ func main() {
 		dsn = "postgres://bhukkad:bhukkad@localhost:5432/bhukkad?sslmode=disable"
 	}
 
-	// Initialize database
-	maxConns, minConns := platformdb.PoolBudgetFromEnv("GATEWAY_DB_MAX_CONNS", 32, false)
-	db, err := platformdb.NewPoolFromDSN(ctx, dsn, maxConns, minConns)
+	// Initialize database with 500 connections for 100K TPS
+	maxConns, minConns := platformdb.PoolBudgetFromEnv("GATEWAY_DB_MAX_CONNS", 500, false)
+	db, err := platformdb.NewPoolFromDSNWithConfig(ctx, dsn, platformdb.PoolConfig{
+		MaxConns:          maxConns,
+		MinConns:          minConns,
+		MaxConnLifetime:   30 * time.Minute,
+		MaxConnIdleTime:   5 * time.Minute,
+		PrepareThreshold:  5,
+		StmtCacheSize:     1000,
+		ReadReplicaDSNs:   getReadReplicaDSNs(),
+		ReadReplicaWeight: []int{1, 1, 1},
+	})
 	if err != nil {
 		slog.Error("failed to connect to database", "error", err)
 		os.Exit(1)
 	}
 	defer db.Close()
 
-	if err := db.Ping(ctx); err != nil {
-		slog.Error("failed to ping database", "error", err)
-		os.Exit(1)
+	// Retry transient startup connection failures (Postgres may still be
+	// accepting connections during simultaneous stack startup).
+	for attempt := 1; ; attempt++ {
+		err := db.Ping(ctx)
+		if err == nil {
+			break
+		}
+		if attempt >= 15 {
+			slog.Error("failed to ping database after retries", "error", err)
+			os.Exit(1)
+		}
+		slog.Warn("database ping failed, retrying", "attempt", attempt, "error", err)
+		time.Sleep(2 * time.Second)
 	}
 
 	// Initialize Redis client
@@ -111,7 +151,88 @@ func main() {
 		DisableHeaderNormalizing: true,
 	})
 
+	// SLO tracking: record per-path outcomes for error-budget reporting.
+	sloTracker := gwmetrics.NewSLOTracker(
+		gwmetrics.SLOConfig{Service: "gateway", Endpoint: "*", Target: 0.999, Window: time.Hour},
+	)
+	app.Use(func(c *fiber.Ctx) error {
+		start := time.Now()
+		err := c.Next()
+		failed := err != nil || c.Response().StatusCode() >= 500
+		sloTracker.RecordRequest("gateway", c.Path(), time.Since(start), failed)
+		return err
+	})
+
+	// OpenTelemetry Fiber tracing middleware (Phase 2E)
+	app.Use(obstracing.FiberTracingMiddleware("gateway"))
+
+	// Bluemonday input sanitization (Phase 3B)
+	app.Use(pmiddleware.SanitizeRequestBody(
+		pmiddleware.WithPolicy(pmiddleware.UGCPolicy),
+		pmiddleware.SkipPath("/metrics"),
+		pmiddleware.SkipPath("/health/live"),
+		pmiddleware.SkipPath("/health/ready"),
+		pmiddleware.SkipPath("/health/detailed"),
+	))
+
+	// CSRF protection for cookie-authenticated requests (Bearer clients exempt)
+	app.Use(pmiddleware.CSRFMiddleware())
+
+	// API Versioning middleware (Phase 4A)
+	app.Use(pmiddleware.APIVersioningMiddleware(pmiddleware.APIVersionConfig{
+		CurrentAPIVersion: "v1",
+		DeprecatedVersions: map[string]pmiddleware.DeprecationInfo{
+			"v0": {
+				SunsetDate:  "Thu, 31 Dec 2026 23:59:59 GMT",
+				RemovalDate: "Thu, 31 Mar 2027 23:59:59 GMT",
+				Link:        "https://docs.bhukkad.com/migration/v0-to-v1",
+			},
+		},
+		UnsupportedVersions: []string{},
+		HeaderName:          "API-Version",
+	}))
+
+	// Chaos engineering middleware (Phase 4A) - enabled via env
+	if os.Getenv("CHAOS_ENABLED") == "true" {
+		app.Use(pmiddleware.ChaosMiddleware(pmiddleware.ChaosConfig{
+			LatencyMs:       0,
+			LatencyJitterMs: 0,
+			ErrorRate:       0.01,
+			ErrorStatus:     503,
+			SkipPaths: map[string]bool{
+				"/health":      true,
+				"/metrics":     true,
+				"/health/live": true,
+				"/health/ready": true,
+			},
+		}))
+	}
+
+	// Structured error responses (Phase 6.2)
+	app.Use(pmiddleware.ErrorMiddleware())
+
 	// Recovery middleware
+	app.Use(pmiddleware.CorrelationMiddleware())
+	app.Use(func(c *fiber.Ctx) error {
+		if c.Method() == fiber.MethodGet || c.Method() == fiber.MethodHead {
+			c.SetUserContext(datasource.WithReadReplica(c.UserContext()))
+		}
+		return c.Next()
+	})
+	app.Use(security.SecurityHeadersMiddleware())
+	if os.Getenv("MTLS_REQUIRED") == "true" {
+		var allowedCNs []string
+		if v := os.Getenv("MTLS_ALLOWED_CNS"); v != "" {
+			allowedCNs = strings.Split(v, ",")
+		}
+		app.Use(security.ClientCertMiddleware(allowedCNs...))
+	}
+	if os.Getenv("DISTRIBUTED_RATELIMIT_ENABLED") == "true" {
+		app.Use(ratelimit.MiddlewareWithFailClosed(
+			ratelimit.NewAdaptiveLimiter(ratelimit.NewRedisSlidingWindowLimiter(redisClient.Universal())),
+			1000, time.Minute, 100*time.Millisecond, false,
+		))
+	}
 	app.Use(recover.New(recover.Config{
 		EnableStackTrace: true,
 	}))
@@ -196,6 +317,9 @@ func main() {
 
 	// Metrics endpoint
 	app.Get("/metrics", observability.FiberMetricsHandler())
+	app.Get("/api/v1/slo/budget", func(c *fiber.Ctx) error {
+		return c.JSON(fiber.Map{"service": "gateway", "endpoints": sloTracker.Snapshot()})
+	})
 
 	// Health/cache aliases under /api/v1 (Postman contract paths)
 	healthPing := func(c *fiber.Ctx) error {
@@ -258,7 +382,7 @@ func main() {
 		}
 		return c.JSON(fiber.Map{"status": "ok", "cache": "ok"})
 	})
-	app.Get("/api/v1/cache/stats", func(c *fiber.Ctx) error {
+	app.Get("/api/v1/cache/stats", auth.RequireAnyRoleMiddleware("admin", "super_admin"), func(c *fiber.Ctx) error {
 		stats := fiber.Map{"status": "ok"}
 		if cmd := redisClient.DBSize(ctx); cmd != nil {
 			if keys, err := cmd.Result(); err == nil {
@@ -279,7 +403,10 @@ func main() {
 	})
 
 	// Cache clear (Postman parity: DELETE /api/v1/cache/clear/restaurants*)
-	app.Delete("/api/v1/cache/clear/*", func(c *fiber.Ctx) error {
+	// Admin-only: this handler is registered before the gateway auth
+	// middleware chain, so without this guard anyone on the internet
+	// could flush cache patterns unauthenticated.
+	app.Delete("/api/v1/cache/clear/*", auth.RequireAnyRoleMiddleware("admin", "super_admin"), func(c *fiber.Ctx) error {
 		target := c.Params("*")
 		if !strings.HasPrefix(target, "restaurant") {
 			return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "unsupported cache domain"})
@@ -428,4 +555,16 @@ func isPublicGatewayPath(c *fiber.Ctx) bool {
 	}
 
 	return false
+}
+
+// getReadReplicaDSNs reads read replica DSNs from environment variables
+func getReadReplicaDSNs() []string {
+	var replicas []string
+	for i := 1; i <= 3; i++ {
+		envVar := "REPLICA_DSN" + string(rune('0'+i))
+		if dsn := os.Getenv(envVar); dsn != "" {
+			replicas = append(replicas, dsn)
+		}
+	}
+	return replicas
 }

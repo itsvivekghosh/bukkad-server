@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net/http"
 	"strconv"
+	"sync/atomic"
 	"time"
 
 	"github.com/gofiber/fiber/v2"
@@ -297,4 +298,96 @@ func CreateCircuitBreakerConfigFromEnv(serviceName string) CircuitBreakerConfig 
 	}
 
 	return cfg
+}
+
+// AtomicCircuitBreaker provides lock-free circuit breaker using atomic operations.
+// Designed for high-throughput paths (10K+ TPS) where mutex contention is unacceptable.
+type AtomicCircuitBreaker struct {
+	state         atomic.Int32  // 0=closed, 1=open, 2=half-open
+	failures      atomic.Int32
+	lastFailure   atomic.Int64  // Unix nano
+	maxFailures   int32
+	timeoutNanos  int64
+	halfOpenCalls atomic.Int32
+}
+
+// NewAtomicCircuitBreaker creates a new lock-free circuit breaker.
+func NewAtomicCircuitBreaker(maxFailures int, timeout time.Duration) *AtomicCircuitBreaker {
+	return &AtomicCircuitBreaker{
+		maxFailures:  int32(maxFailures),
+		timeoutNanos: int64(timeout),
+	}
+}
+
+// Allow returns true if the request should proceed (circuit closed or half-open trial).
+func (cb *AtomicCircuitBreaker) Allow() bool {
+	state := cb.state.Load()
+
+	// Fast path: closed - no atomic operations beyond load
+	if state == 0 {
+		return true
+	}
+
+	// Open: check if timeout has elapsed
+	if state == 1 {
+		lastFail := time.Unix(0, cb.lastFailure.Load())
+		if time.Since(lastFail) > time.Duration(cb.timeoutNanos) {
+			// Try CAS to half-open
+			if cb.state.CompareAndSwap(1, 2) {
+				cb.halfOpenCalls.Store(0)
+				return true
+			}
+			// Another goroutine won the CAS, re-check state
+			state = cb.state.Load()
+			if state == 2 {
+				return cb.halfOpenCalls.Add(1) <= 1
+			}
+		}
+		return false
+	}
+
+	// Half-open: allow single trial request
+	return cb.halfOpenCalls.Add(1) <= 1
+}
+
+// RecordSuccess records a successful call.
+func (cb *AtomicCircuitBreaker) RecordSuccess() {
+	if cb.state.Load() == 2 { // half-open
+		cb.state.Store(0) // closed
+		cb.failures.Store(0)
+	}
+}
+
+// RecordFailure records a failed call.
+func (cb *AtomicCircuitBreaker) RecordFailure() {
+	cb.failures.Add(1)
+	cb.lastFailure.Store(time.Now().UnixNano())
+
+	if cb.state.Load() == 2 { // half-open
+		cb.state.Store(1) // open
+		return
+	}
+
+	if cb.failures.Load() >= cb.maxFailures {
+		cb.state.Store(1) // open
+	}
+}
+
+// State returns the current circuit breaker state as string.
+func (cb *AtomicCircuitBreaker) State() string {
+	switch cb.state.Load() {
+	case 0:
+		return "closed"
+	case 1:
+		return "open"
+	case 2:
+		return "half-open"
+	default:
+		return "unknown"
+	}
+}
+
+// GetFailures returns current failure count.
+func (cb *AtomicCircuitBreaker) GetFailures() int32 {
+	return cb.failures.Load()
 }

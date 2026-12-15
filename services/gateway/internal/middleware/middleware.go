@@ -3,6 +3,7 @@ package middleware
 import (
 	"context"
 	"crypto/hmac"
+	"crypto/rand"
 	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
@@ -10,6 +11,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"os"
@@ -22,7 +24,9 @@ import (
 	"github.com/bhukkad/platform/auth"
 	"github.com/bhukkad/platform/cache"
 	"github.com/bhukkad/platform/featureflag"
+	platformHttp "github.com/bhukkad/platform/http"
 	"github.com/bhukkad/platform/middleware"
+	"github.com/bhukkad/platform/pool"
 	"github.com/gofiber/fiber/v2"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promauto"
@@ -168,8 +172,15 @@ func DefaultAccountLockoutConfig(redisClient *gatewayRedis.Client) AccountLockou
 		LockoutDuration: 15 * time.Minute,
 		KeyPrefix:       "gateway:lockout",
 		KeyGenerator: func(c *fiber.Ctx) string {
-			if userID := c.Get("X-User-ID"); userID != "" {
-				return "user:" + userID
+			// Scope lockout to account+IP when the login body carries an
+			// email, so brute-force attempts against one account (or fuzz
+			// probes) cannot lock out every user behind a shared NAT IP.
+			// Never trust client-supplied X-User-ID headers pre-auth.
+			var probe struct {
+				Email string `json:"email"`
+			}
+			if err := json.Unmarshal(c.Body(), &probe); err == nil && probe.Email != "" {
+				return "email:" + strings.ToLower(strings.TrimSpace(probe.Email)) + ":ip:" + c.IP()
 			}
 			return "ip:" + c.IP()
 		},
@@ -225,8 +236,11 @@ func NewAccountLockoutMiddleware(cfg AccountLockoutConfig) fiber.Handler {
 	}
 	if cfg.KeyGenerator == nil {
 		cfg.KeyGenerator = func(c *fiber.Ctx) string {
-			if userID := c.Get("X-User-ID"); userID != "" {
-				return "user:" + userID
+			var probe struct {
+				Email string `json:"email"`
+			}
+			if err := json.Unmarshal(c.Body(), &probe); err == nil && probe.Email != "" {
+				return "email:" + strings.ToLower(strings.TrimSpace(probe.Email)) + ":ip:" + c.IP()
 			}
 			return "ip:" + c.IP()
 		}
@@ -354,7 +368,8 @@ func canonicalQueryString(c *fiber.Ctx) string {
 		}
 		return pairs[i].k < pairs[j].k
 	})
-	var sb strings.Builder
+	sb := pool.GetStringBuilder()
+	defer pool.PutStringBuilder(sb)
 	for i, p := range pairs {
 		if i > 0 {
 			sb.WriteByte('&')
@@ -384,9 +399,15 @@ func defaultCacheKeyGenerator(c *fiber.Ctx) string {
 	return strings.Join(parts, "|")
 }
 
-// NewCacheMiddleware creates cache middleware with write-on-miss
+// NewCacheMiddleware creates cache middleware with write-on-miss, backed by
+// a multi-level cache (in-process L1 -> Redis L2) guarded by a Redis circuit
+// breaker: when Redis is down the breaker opens and requests bypass the
+// cache instead of failing or stampeding the upstream.
 func NewCacheMiddleware(cfg CacheConfig) fiber.Handler {
-	cacheAside := cache.NewCacheAsideUniversal(cfg.RedisClient.Universal(), cfg.KeyPrefix, cfg.DefaultTTL)
+	localCache := cache.NewLocalCache(10000, time.Minute, nil)
+	redisCache := cache.NewRedisCache(cfg.RedisClient.Universal(), cfg.KeyPrefix, cfg.DefaultTTL)
+	multiLevelCache := cache.NewMultiLevelCache(localCache, redisCache)
+	circuitBreaker := cache.NewRedisCircuitBreaker(cfg.RedisClient.Universal(), cache.NewLocalCache(1000, time.Minute, nil))
 
 	return func(c *fiber.Ctx) error {
 		// Check method
@@ -419,9 +440,13 @@ func NewCacheMiddleware(cfg CacheConfig) fiber.Handler {
 			ctx = context.Background()
 		}
 
-		// Try to get from cache
+		if circuitBreaker.IsOpen() {
+			return c.Next()
+		}
+
+		// Try to get from multi-level cache (L1 -> L2 -> L3)
 		var cachedResponse CachedResponse
-		err := cacheAside.Get(ctx, key, &cachedResponse, func() (interface{}, error) {
+		err := multiLevelCache.Get(ctx, key, &cachedResponse, func() (interface{}, error) {
 			return nil, fmt.Errorf("cache miss")
 		})
 
@@ -457,7 +482,7 @@ func NewCacheMiddleware(cfg CacheConfig) fiber.Handler {
 				for time.Now().Before(deadline) {
 					time.Sleep(50 * time.Millisecond)
 					var polled CachedResponse
-					if err := cacheAside.Get(ctx, key, &polled, func() (interface{}, error) {
+					if err := multiLevelCache.Get(ctx, key, &polled, func() (interface{}, error) {
 						return nil, fmt.Errorf("cache miss")
 					}); err == nil {
 						cacheHits.WithLabelValues("hit").Inc()
@@ -496,7 +521,7 @@ func NewCacheMiddleware(cfg CacheConfig) fiber.Handler {
 					response.Headers[string(k)] = string(v)
 				})
 				delete(response.Headers, "Set-Cookie")
-				_ = cacheAside.Set(ctx, key, response, cfg.DefaultTTL)
+				_ = multiLevelCache.Set(ctx, key, response, cfg.DefaultTTL)
 			}
 			if cfg.CacheControl {
 				c.Set("X-Cache", "MISS")
@@ -1363,16 +1388,13 @@ type hedgeResult struct {
 	err        error
 }
 
+// hedgeRouter handles hedged requests using shared HTTP/2 client pool
 type hedgeRouter struct {
-	client *http.Client
+	// Uses shared HTTP/2 client pool from platform/http
 }
 
 func newHedgeRouter(cfg HedgingConfig) *hedgeRouter {
-	return &hedgeRouter{
-		client: &http.Client{
-			Timeout: cfg.DefaultDelay * 3,
-		},
-	}
+	return &hedgeRouter{}
 }
 
 func (r *hedgeRouter) doRequest(ctx context.Context, c *fiber.Ctx, endpoint string, cfg HedgingServiceConfig) *hedgeResult {
@@ -1400,22 +1422,23 @@ func (r *hedgeRouter) doRequest(ctx context.Context, c *fiber.Ctx, endpoint stri
 	defer cancel()
 	req = req.WithContext(reqCtx)
 
-	resp, err := r.client.Do(req)
+	// Use shared HTTP/2 client from pool; coalesce concurrent identical GETs.
+	var resp *http.Response
+	if req.Method == http.MethodGet {
+		resp, err = platformHttp.GlobalCoalescer.Do(reqCtx, req)
+	} else {
+		client := platformHttp.GetHTTPClient()
+		defer platformHttp.PutHTTPClient(client)
+		resp, err = client.Do(req)
+	}
 	if err != nil {
 		return &hedgeResult{err: err}
 	}
 	defer resp.Body.Close()
 
-	body := make([]byte, 0)
-	buf := make([]byte, 4096)
-	for {
-		n, err := resp.Body.Read(buf)
-		if n > 0 {
-			body = append(body, buf[:n]...)
-		}
-		if err != nil {
-			break
-		}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	if err != nil {
+		return &hedgeResult{err: err}
 	}
 
 	headers := make(map[string]string)
@@ -1665,6 +1688,15 @@ func NewErrorMappingMiddleware(cfg ErrorMappingConfig) fiber.Handler {
 
 		status := c.Response().StatusCode()
 		if status >= 400 {
+			// Client errors (except the specially-mapped 408 timeout and
+			// 429 rate-limit cases below) pass through with their upstream
+			// status and body intact. Previously every unmapped 4xx (409
+			// conflict, 422 validation, ...) was rewritten to a retryable
+			// 502 with the upstream body discarded, so clients retried
+			// requests that could never succeed and lost the real error.
+			if status < 500 && status != 408 && status != 429 {
+				return nil
+			}
 			rule, ok := cfg.Mappings[status]
 			if !ok {
 				rule = cfg.DefaultRule
@@ -2048,6 +2080,25 @@ func hedgingOrPassThrough() fiber.Handler {
 	return func(c *fiber.Ctx) error { return c.Next() }
 }
 
+// cookieSignKey resolves the cookie-signing key from the environment.
+// Production (APP_ENV unset or prod-like) requires GATEWAY_COOKIE_SIGN_KEY;
+// dev/test fall back to an ephemeral random key (cookies won't validate
+// across restarts/instances — dev/test only).
+func cookieSignKey() string {
+	if k := os.Getenv("GATEWAY_COOKIE_SIGN_KEY"); k != "" {
+		return k
+	}
+	env := strings.ToLower(os.Getenv("APP_ENV"))
+	isTest := strings.HasSuffix(os.Args[0], ".test")
+	if env == "dev" || env == "development" || env == "test" || isTest {
+		b := make([]byte, 32)
+		if _, err := rand.Read(b); err == nil {
+			return hex.EncodeToString(b)
+		}
+	}
+	panic("GATEWAY_COOKIE_SIGN_KEY environment variable is required in production")
+}
+
 func NewMiddlewareChain(redisClient *gatewayRedis.Client, featureStore featureflag.Store) *MiddlewareChain {
 	goRedisClient := redisClient.Universal()
 	return &MiddlewareChain{
@@ -2057,7 +2108,7 @@ func NewMiddlewareChain(redisClient *gatewayRedis.Client, featureStore featurefl
 		FeatureFlags:   NewFeatureFlagMiddleware(DefaultFeatureFlagConfig(featureStore)),
 		KillSwitch:     NewKillSwitchMiddleware(DefaultKillSwitchConfig(redisClient)),
 		SSERewrite:     NewSSERewriteMiddleware(DefaultSSERewriteConfig()),
-		CookieRewrite:  NewCookieRewriteMiddleware(DefaultCookieRewriteConfig("gateway-secret-key-change-in-production")),
+		CookieRewrite:  NewCookieRewriteMiddleware(DefaultCookieRewriteConfig(cookieSignKey())),
 		ResponseSize:   NewResponseSizeMiddleware(DefaultResponseSizeConfig()),
 		CORSDedupe:     NewCORSDedupeMiddleware(DefaultCORSDedupeConfig()),
 		// Hedging duplicates upstream requests after a delay and can

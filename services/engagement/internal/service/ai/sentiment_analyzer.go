@@ -20,11 +20,11 @@ func (a *SentimentAnalyzer) AnalyzeSentiment(ctx context.Context, text string) (
 	text = strings.TrimSpace(text)
 	if text == "" {
 		return &SentimentResult{
-			Label:       "neutral",
-			Score:       0.5,
-			Confidence:  0.0,
-			Emotions:    map[string]float64{},
-			Keywords:    []string{},
+			Label:      "neutral",
+			Score:      0.5,
+			Confidence: 0.0,
+			Emotions:   map[string]float64{},
+			Keywords:   []string{},
 		}, nil
 	}
 
@@ -47,11 +47,11 @@ func (a *SentimentAnalyzer) AnalyzeBatchSentiment(ctx context.Context, texts []s
 
 // SentimentResult represents the result of sentiment analysis
 type SentimentResult struct {
-	Label       string             `json:"label"`
-	Score       float64            `json:"score"`
-	Confidence  float64            `json:"confidence"`
-	Emotions    map[string]float64 `json:"emotions,omitempty"`
-	Keywords    []string           `json:"keywords,omitempty"`
+	Label      string             `json:"label"`
+	Score      float64            `json:"score"`
+	Confidence float64            `json:"confidence"`
+	Emotions   map[string]float64 `json:"emotions,omitempty"`
+	Keywords   []string           `json:"keywords,omitempty"`
 }
 
 // analyzeWithRules performs rule-based sentiment analysis
@@ -59,43 +59,43 @@ func (a *SentimentAnalyzer) analyzeWithRules(text string) *SentimentResult {
 	text = strings.ToLower(text)
 
 	positiveWords := map[string]float64{
-		"excellent":   1.0,
-		"amazing":     1.0,
-		"fantastic":   1.0,
-		"wonderful":   1.0,
-		"great":       0.8,
-		"good":        0.7,
-		"nice":        0.6,
-		"love":        1.0,
-		"perfect":     1.0,
-		"delicious":   0.9,
-		"tasty":       0.8,
-		"fresh":       0.7,
-		"fast":        0.6,
-		"friendly":    0.7,
-		"helpful":     0.7,
-		"recommend":   0.8,
-		"best":        0.9,
+		"excellent": 1.0,
+		"amazing":   1.0,
+		"fantastic": 1.0,
+		"wonderful": 1.0,
+		"great":     0.8,
+		"good":      0.7,
+		"nice":      0.6,
+		"love":      1.0,
+		"perfect":   1.0,
+		"delicious": 0.9,
+		"tasty":     0.8,
+		"fresh":     0.7,
+		"fast":      0.6,
+		"friendly":  0.7,
+		"helpful":   0.7,
+		"recommend": 0.8,
+		"best":      0.9,
 	}
 
 	negativeWords := map[string]float64{
-		"terrible":   -1.0,
-		"awful":      -1.0,
-		"horrible":   -1.0,
-		"worst":      -1.0,
-		"bad":        -0.8,
-		"poor":       -0.7,
-		"slow":       -0.6,
-		"cold":       -0.5,
-		"wrong":      -0.7,
+		"terrible":     -1.0,
+		"awful":        -1.0,
+		"horrible":     -1.0,
+		"worst":        -1.0,
+		"bad":          -0.8,
+		"poor":         -0.7,
+		"slow":         -0.6,
+		"cold":         -0.5,
+		"wrong":        -0.7,
 		"disappointed": -0.8,
-		"angry":      -0.9,
-		"frustrated": -0.8,
-		"waste":      -0.7,
-		"overpriced": -0.6,
-		"rude":       -0.8,
-		"dirty":      -0.7,
-		"stale":      -0.7,
+		"angry":        -0.9,
+		"frustrated":   -0.8,
+		"waste":        -0.7,
+		"overpriced":   -0.6,
+		"rude":         -0.8,
+		"dirty":        -0.7,
+		"stale":        -0.7,
 	}
 
 	words := strings.Fields(text)
@@ -149,17 +149,17 @@ func (a *SentimentAnalyzer) analyzeWithRules(text string) *SentimentResult {
 
 	// Extract emotions
 	emotions := map[string]float64{
-		"joy":       math.Max(0, positiveScore/10),
-		"anger":     math.Max(0, -negativeScore/10),
-		"sadness":   math.Max(0, -negativeScore/15),
-		"surprise":  0.1,
+		"joy":      math.Max(0, positiveScore/10),
+		"anger":    math.Max(0, -negativeScore/10),
+		"sadness":  math.Max(0, -negativeScore/15),
+		"surprise": 0.1,
 	}
 
 	return &SentimentResult{
-		Label:       label,
-		Score:       normalizedScore,
-		Confidence:  math.Min(confidence, 1.0),
-		Emotions:    emotions,
-		Keywords:    foundKeywords,
+		Label:      label,
+		Score:      normalizedScore,
+		Confidence: math.Min(confidence, 1.0),
+		Emotions:   emotions,
+		Keywords:   foundKeywords,
 	}
 }

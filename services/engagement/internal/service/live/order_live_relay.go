@@ -212,6 +212,7 @@ func (b *OrderLiveSseBridge) SSEHandler() fiber.Handler {
 		ch := b.Subscribe(orderID, clientID)
 		defer b.Unsubscribe(orderID, clientID)
 
+		done := c.Context().Done()
 		c.Context().SetBodyStreamWriter(func(w *bufio.Writer) {
 			for {
 				select {
@@ -222,7 +223,7 @@ func (b *OrderLiveSseBridge) SSEHandler() fiber.Handler {
 					if err := w.Flush(); err != nil {
 						return
 					}
-				case <-c.Context().Done():
+				case <-done:
 					return
 				}
 			}

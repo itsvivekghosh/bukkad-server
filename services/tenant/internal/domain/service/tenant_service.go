@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"net"
+	"regexp"
 	"strings"
 	"time"
 
@@ -43,7 +44,12 @@ func NewTenantService(
 	}
 }
 
+var domainRe = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9\-]*(\.[a-zA-Z0-9][a-zA-Z0-9\-]*)+$`)
+
 func (s *tenantService) CreateTenant(ctx context.Context, req *CreateTenantRequest) (*dto.TenantDTO, error) {
+	if req.Domain != "" && !domainRe.MatchString(req.Domain) {
+		return nil, errors.New("invalid domain format")
+	}
 	// Check if slug exists
 	existing, err := s.tenantRepo.GetBySlug(ctx, req.Slug)
 	if err == nil && existing != nil {
@@ -444,16 +450,20 @@ func (s *tenantService) SetFeatureFlagOverride(ctx context.Context, tenantID, ke
 		return errors.New("invalid tenant ID")
 	}
 
-	_, _ = s.featureFlagRepo.GetByKey(ctx, tenantUUID, key)
-	if err != nil {
-		return ErrFeatureFlagNotFound
-	}
-
+	// Upsert semantics: an override for a not-yet-existing flag creates it;
+	// otherwise update the existing row preserving its ID. (Previously the
+	// GetByKey error was discarded and Update with a zero ID fell through to
+	// INSERT, colliding on the (tenant_id,key) unique index.)
 	updated := flag.ToEntity()
 	updated.TenantID = tenantUUID
 	updated.Key = key
 	updated.Overridden = true
 
+	existing, getErr := s.featureFlagRepo.GetByKey(ctx, tenantUUID, key)
+	if getErr != nil {
+		return s.featureFlagRepo.Create(ctx, updated)
+	}
+	updated.ID = existing.ID
 	return s.featureFlagRepo.Update(ctx, updated)
 }
 

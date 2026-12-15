@@ -1,6 +1,8 @@
 package controller
 
 import (
+	"strings"
+
 	"github.com/bhukkad/engagement/internal/service"
 	"github.com/gofiber/fiber/v2"
 )
@@ -56,6 +58,9 @@ func (c *SurveyController) SubmitSurvey(ctx *fiber.Ctx) error {
 
 	response, err := c.service.SubmitSurvey(ctx.Context(), req.UserID, req.SurveyID, req.Answers)
 	if err != nil {
+		if strings.Contains(err.Error(), "invalid input syntax") || strings.Contains(err.Error(), "invalid survey") {
+			return ctx.Status(400).JSON(fiber.Map{"error": err.Error()})
+		}
 		return ctx.Status(500).JSON(fiber.Map{"error": err.Error()})
 	}
 	return ctx.Status(201).JSON(response)

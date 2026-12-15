@@ -58,3 +58,35 @@ func TestIsAlreadyExists(t *testing.T) {
 	err2 := New("ERR_TEST", "test error")
 	assert.False(t, IsAlreadyExists(err2))
 }
+
+func TestIsInvalidArgument(t *testing.T) {
+	err := New("INVALID_ARGUMENT", "invalid argument")
+	assert.True(t, IsInvalidArgument(err))
+
+	err2 := New("ERR_TEST", "test error")
+	assert.False(t, IsInvalidArgument(err2))
+}
+
+func TestIsUnauthenticated(t *testing.T) {
+	err := New("UNAUTHENTICATED", "unauthenticated")
+	assert.True(t, IsUnauthenticated(err))
+
+	err2 := New("ERR_TEST", "test error")
+	assert.False(t, IsUnauthenticated(err2))
+}
+
+func TestIsPermissionDenied(t *testing.T) {
+	err := New("PERMISSION_DENIED", "permission denied")
+	assert.True(t, IsPermissionDenied(err))
+
+	err2 := New("ERR_TEST", "test error")
+	assert.False(t, IsPermissionDenied(err2))
+}
+
+func TestIsInternal(t *testing.T) {
+	err := New("INTERNAL", "internal error")
+	assert.True(t, IsInternal(err))
+
+	err2 := New("ERR_TEST", "test error")
+	assert.False(t, IsInternal(err2))
+}

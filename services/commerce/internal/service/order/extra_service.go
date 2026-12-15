@@ -2,6 +2,7 @@ package order
 
 import (
 	"context"
+	"errors"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
@@ -171,11 +172,9 @@ func (s *Service) IssueDeliveryOTP(ctx context.Context, orderID int64) (int64, e
 // VerifyDeliveryOTP verifies a customer OTP at handover.
 func (s *Service) VerifyDeliveryOTP(ctx context.Context, orderID int64, otp string) error {
 	proof, err := s.repo.GetDeliveryProofByOrderID(ctx, orderID)
-	if err != nil {
-		return fmt.Errorf("no OTP issued for order: %w", err)
-	}
-	if proof == nil {
-		return fmt.Errorf("no OTP issued for order: %d", orderID)
+	if err != nil || proof == nil {
+		// Generic message: never wrap/leak the underlying pgx error text.
+		return errors.New("no OTP issued for this order")
 	}
 	if proof.VerifiedAt != nil {
 		return fmt.Errorf("OTP already used")

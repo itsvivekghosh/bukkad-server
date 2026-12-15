@@ -2,9 +2,16 @@ package service
 
 import (
 	"context"
+	"crypto/hmac"
 	"crypto/rand"
+	"crypto/sha1"
+	"crypto/subtle"
+	"encoding/base32"
 	"encoding/base64"
+	"encoding/binary"
 	"errors"
+	"fmt"
+	"math/big"
 	"strings"
 	"time"
 
@@ -14,6 +21,7 @@ import (
 	"github.com/bhukkad/platform/auth/jwt"
 	"github.com/bhukkad/platform/auth/session"
 	"golang.org/x/crypto/bcrypt"
+	"gorm.io/gorm"
 )
 
 var (
@@ -212,14 +220,18 @@ func (s *authService) Register(ctx context.Context, req *RegisterRequest) (*Auth
 		return nil, err
 	}
 
-	// Create user
+	// Create user (phone stays NULL when absent so the unique index on
+	// phone does not collide on "" for every email-registered user)
+	var phonePtr *string
+	if req.Phone != "" {
+		phonePtr = &req.Phone
+	}
 	user := &entity.User{
 		Email:        req.Email,
 		PasswordHash: string(hashedPassword),
 		FirstName:    req.FirstName,
 		LastName:     req.LastName,
-		Phone:        &req.Phone,
-		TenantID:     uuid.Nil, // Will be set after tenant creation
+		Phone:        phonePtr,
 		IsActive:     true,
 		IsVerified:   false,
 	}
@@ -421,6 +433,9 @@ func (s *authService) ResetPassword(ctx context.Context, token, newPassword stri
 func (s *authService) EnableMFA(ctx context.Context, userID uuid.UUID) (*MFASetup, error) {
 	user, err := s.userRepo.GetByID(ctx, userID)
 	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, ErrUserNotFound
+		}
 		return nil, err
 	}
 
@@ -434,9 +449,13 @@ func (s *authService) EnableMFA(ctx context.Context, userID uuid.UUID) (*MFASetu
 	backupCodes := generateBackupCodes()
 
 	// Save MFA device
+	tenantID := uuid.Nil
+	if user.TenantID != nil {
+		tenantID = *user.TenantID
+	}
 	device := &entity.MFADevice{
 		UserID:      userID,
-		TenantID:    user.TenantID,
+		TenantID:    tenantID,
 		Name:        "Authenticator App",
 		Secret:      secret,
 		BackupCodes: backupCodes,
@@ -519,9 +538,13 @@ func (s *authService) IntrospectToken(ctx context.Context, token string) (*jwt.C
 }
 
 func (s *authService) generateAuthResponse(ctx context.Context, user *entity.User, tenant *entity.Tenant) (*AuthResponse, error) {
+	tenantIDStr := ""
+	if user.TenantID != nil {
+		tenantIDStr = user.TenantID.String()
+	}
 	accessToken, refreshToken, err := s.tokenService.GenerateTokenPair(ctx, &jwt.Claims{
 		UserID:       user.ID.String(),
-		TenantID:     user.TenantID.String(),
+		TenantID:     tenantIDStr,
 		Email:        user.Email,
 		Roles:        user.Roles,
 		Permissions:  user.Scopes,
@@ -531,9 +554,13 @@ func (s *authService) generateAuthResponse(ctx context.Context, user *entity.Use
 	}
 
 	// Store session
+	sessionTenantID := uuid.Nil
+	if user.TenantID != nil {
+		sessionTenantID = *user.TenantID
+	}
 	session := &entity.Session{
 		UserID:       user.ID,
-		TenantID:     user.TenantID,
+		TenantID:     sessionTenantID,
 		AccessToken:  accessToken,
 		RefreshToken: refreshToken,
 		ExpiresAt:    time.Now().Add(s.config.AccessTokenTTL),
@@ -607,9 +634,16 @@ func (s *authService) verifyMFA(user *entity.User, code string) error {
 }
 
 func generateMFASecret() string {
-	// Generate base32 secret
-	// In production, use crypto/rand
-	return "JBSWY3DPEHPK3PXP"
+	// 160-bit CSPRNG secret, base32-encoded for authenticator apps.
+	// (Previously every user received the same public demo secret
+	// "JBSWY3DPEHPK3PXP", making all MFA instances trivially forgeable.)
+	b := make([]byte, 20)
+	if _, err := rand.Read(b); err != nil {
+		u1, u2 := uuid.New(), uuid.New()
+		copy(b, u1[:])
+		copy(b[16:], u2[:4])
+	}
+	return base32.StdEncoding.EncodeToString(b)
 }
 
 func generateResetToken() string {
@@ -627,16 +661,55 @@ func generateQRCode(email, secret string) string {
 }
 
 func generateBackupCodes() []string {
+	// Random 6-digit codes (previously every code was the constant
+	// "123456" for every user).
 	codes := make([]string, 10)
 	for i := range codes {
-		codes[i] = "123456" // In production, generate random codes
+		n, err := rand.Int(rand.Reader, big.NewInt(1000000))
+		if err != nil {
+			codes[i] = fmt.Sprintf("%06d", uuid.New().ID()%1000000)
+			continue
+		}
+		codes[i] = fmt.Sprintf("%06d", n.Int64())
 	}
 	return codes
 }
 
+// verifyTOTP implements RFC 6238 TOTP verification (SHA-1, 6 digits,
+// 30-second step, accepting the adjacent windows for clock skew).
+// (Previously this always returned true, so any MFA code — including
+// at login — was accepted.)
 func verifyTOTP(secret, code string) bool {
-	// Verify TOTP code
-	return true // Placeholder
+	code = strings.TrimSpace(code)
+	if len(code) != 6 {
+		return false
+	}
+	clean := strings.ToUpper(strings.ReplaceAll(strings.TrimSpace(secret), " ", ""))
+	key, err := base32.StdEncoding.WithPadding(base32.NoPadding).DecodeString(clean)
+	if err != nil {
+		return false
+	}
+	counter := uint64(time.Now().Unix() / 30)
+	for _, c := range []uint64{counter - 1, counter, counter + 1} {
+		if subtle.ConstantTimeCompare([]byte(totpCode(key, c)), []byte(code)) == 1 {
+			return true
+		}
+	}
+	return false
+}
+
+func totpCode(key []byte, counter uint64) string {
+	var buf [8]byte
+	binary.BigEndian.PutUint64(buf[:], counter)
+	mac := hmac.New(sha1.New, key)
+	mac.Write(buf[:])
+	sum := mac.Sum(nil)
+	offset := sum[len(sum)-1] & 0x0f
+	v := (uint32(sum[offset])&0x7f)<<24 |
+		(uint32(sum[offset+1]) & 0xff) << 16 |
+		(uint32(sum[offset+2]) & 0xff) << 8 |
+		(uint32(sum[offset+3]) & 0xff)
+	return fmt.Sprintf("%06d", v%1000000)
 }
 
 func ptrTime(t time.Time) *time.Time {

@@ -3,11 +3,17 @@ package model
 import (
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"strings"
 	"time"
 
 	"github.com/google/uuid"
 )
+
+// ErrAddressNotFound is returned when an address does not exist (or does
+// not belong to the requesting user). Handlers map it to 404 instead of
+// leaking the underlying pgx.ErrNoRows as a 500.
+var ErrAddressNotFound = errors.New("address not found")
 
 type CreateAffiliateCodeRequest struct {
 	UserID          uuid.UUID `json:"user_id" validate:"required"`

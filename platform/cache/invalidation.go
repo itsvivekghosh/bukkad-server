@@ -11,14 +11,6 @@ import (
 	"go.uber.org/zap"
 )
 
-// InvalidationMessage represents a cache invalidation message
-type InvalidationMessage struct {
-	Pattern   string    `json:"pattern"`
-	Keys      []string  `json:"keys,omitempty"`
-	Timestamp time.Time `json:"timestamp"`
-	Source    string    `json:"source"`
-}
-
 // CacheInvalidator defines the interface for cache invalidation
 type CacheInvalidator interface {
 	// InvalidatePattern invalidates all keys matching a pattern using SCAN + DEL
@@ -403,24 +395,4 @@ func (s *redisCacheInvalidationListenerStarter) handleInvalidation(ctx context.C
 			s.localCache.DeletePattern(ctx, msg.Pattern)
 		}
 	}
-}
-
-// PublishInvalidation publishes an invalidation message to a Redis channel
-func PublishInvalidation(ctx context.Context, client *redis.Client, channel, pattern string, keys []string, source string) error {
-	msg := InvalidationMessage{
-		Pattern:   pattern,
-		Keys:      keys,
-		Timestamp: time.Now(),
-		Source:    source,
-	}
-
-	// Serialize message
-	payload := fmt.Sprintf("%s:%s|%s|%s",
-		msg.Pattern,
-		strings.Join(msg.Keys, ","),
-		msg.Timestamp.Format(time.RFC3339),
-		msg.Source,
-	)
-
-	return client.Publish(ctx, channel, payload).Err()
 }

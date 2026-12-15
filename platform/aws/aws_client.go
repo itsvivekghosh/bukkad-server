@@ -2,9 +2,7 @@ package aws
 
 import (
 	"context"
-	"crypto/tls"
 	"fmt"
-	"net/http"
 	"os"
 	"strings"
 
@@ -26,49 +24,49 @@ type AWSConfig struct {
 
 // ClientFactory creates typed AWS service clients
 type ClientFactory struct {
-	cfg              AWSConfig
-	awsCfg           aws.Config
-	iamClient        IAMClient
-	kmsClient        KMSClient
-	cognitoClient    CognitoClient
-	dynamoDBClient   DynamoDBClient
-	cloudFrontClient CloudFrontClient
-	route53Client    Route53Client
-	appAutoScalingClient ApplicationAutoScalingClient
-	s3Client         S3Client
-	cloudTrailClient CloudTrailClient
-	guardDutyClient  GuardDutyClient
-	securityHubClient SecurityHubClient
-	wafv2Client      WAFV2Client
-	athenaClient     AthenaClient
-	glueClient       GlueClient
-	comprehendClient ComprehendClient
-	rekognitionClient RekognitionClient
-	translateClient  TranslateClient
-	cloudFormationClient CloudFormationClient
-	secretsManagerClient SecretsManagerClient
-	cloudWatchClient CloudWatchClient
-	cloudWatchLogsClient CloudWatchLogsClient
-	sqsClient         SQSClient
-	snsClient         SNSClient
-	ssmClient         SSMClient
-	eventBridgeClient EventBridgeClient
-	kinesisClient KinesisClient
-	lambdaClient LambdaClient
-	ec2Client          EC2Client
-	ecsClient          ECSClient
-	eksClient          EKSClient
-	elasticacheClient  ElastiCacheClient
-	rdsClient          RDSClient
-	stepFunctionsClient StepFunctionsClient
-	serviceCatalogClient ServiceCatalogClient
-	configServiceClient  ConfigServiceClient
-	daxClient            DAXClient
+	cfg                        AWSConfig
+	awsCfg                     aws.Config
+	iamClient                  IAMClient
+	kmsClient                  KMSClient
+	cognitoClient              CognitoClient
+	dynamoDBClient             DynamoDBClient
+	cloudFrontClient           CloudFrontClient
+	route53Client              Route53Client
+	appAutoScalingClient       ApplicationAutoScalingClient
+	s3Client                   S3Client
+	cloudTrailClient           CloudTrailClient
+	guardDutyClient            GuardDutyClient
+	securityHubClient          SecurityHubClient
+	wafv2Client                WAFV2Client
+	athenaClient               AthenaClient
+	glueClient                 GlueClient
+	comprehendClient           ComprehendClient
+	rekognitionClient          RekognitionClient
+	translateClient            TranslateClient
+	cloudFormationClient       CloudFormationClient
+	secretsManagerClient       SecretsManagerClient
+	cloudWatchClient           CloudWatchClient
+	cloudWatchLogsClient       CloudWatchLogsClient
+	sqsClient                  SQSClient
+	snsClient                  SNSClient
+	ssmClient                  SSMClient
+	eventBridgeClient          EventBridgeClient
+	kinesisClient              KinesisClient
+	lambdaClient               LambdaClient
+	ec2Client                  EC2Client
+	ecsClient                  ECSClient
+	eksClient                  EKSClient
+	elasticacheClient          ElastiCacheClient
+	rdsClient                  RDSClient
+	stepFunctionsClient        StepFunctionsClient
+	serviceCatalogClient       ServiceCatalogClient
+	configServiceClient        ConfigServiceClient
+	daxClient                  DAXClient
 	openSearchServerlessClient OpenSearchServerlessClient
-	firehoseClient       FirehoseClient
-	pipesClient          PipesClient
-	xrayClient           XRayClient
-	backupClient         BackupClient
+	firehoseClient             FirehoseClient
+	pipesClient                PipesClient
+	xrayClient                 XRayClient
+	backupClient               BackupClient
 }
 
 // NewClientFactory creates a new AWS client factory
@@ -113,17 +111,6 @@ func NewClientFactory(ctx context.Context, cfg AWSConfig) (*ClientFactory, error
 
 	if cfg.EndpointURL != "" {
 		opts = append(opts, config.WithBaseEndpoint(cfg.EndpointURL))
-	}
-
-	if !cfg.UseSSL {
-		opts = append(opts, func(o *config.LoadOptions) error {
-			o.HTTPClient = &http.Client{
-				Transport: &http.Transport{
-					TLSClientConfig: &tls.Config{InsecureSkipVerify: true},
-				},
-			}
-			return nil
-		})
 	}
 
 	awsCfg, err := config.LoadDefaultConfig(ctx, opts...)

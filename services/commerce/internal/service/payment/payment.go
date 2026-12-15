@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"strings"
 	"time"
 
 	payment_domain "github.com/bhukkad/commerce/internal/domain/payment"
@@ -43,7 +44,33 @@ func NewService(repo *payment_repo.Repository, kafkaProducer *kafka.Producer, re
 	return svc
 }
 
+var allowedCurrencies = map[string]bool{"INR": true, "USD": true, "EUR": true, "GBP": true, "AED": true, "SGD": true}
+var allowedPaymentMethods = map[string]bool{"UPI": true, "CARD": true, "NET_BANKING": true, "WALLET": true, "COD": true, "CASH_ON_DELIVERY": true, "RAZORPAY": true, "CARD_ON_DELIVERY": true}
+
 func (s *Service) CreatePayment(ctx context.Context, req *payment_domain.PaymentCreateRequest) (*payment_domain.PaymentResponse, error) {
+	// Validate monetary inputs before touching the DB: previously zero /
+	// negative amounts, unknown currencies and nonsense methods were all
+	// persisted as successful payments.
+	if !req.Amount.GreaterThan(decimal.Zero) {
+		return nil, fmt.Errorf("amount must be greater than zero")
+	}
+	currency := req.Currency
+	if currency == "" {
+		currency = "INR"
+		req.Currency = currency
+	}
+	if !allowedCurrencies[currency] {
+		return nil, fmt.Errorf("unsupported currency: %s", currency)
+	}
+	method := strings.ToUpper(string(req.PaymentMethod))
+	if method != "" && !allowedPaymentMethods[method] {
+		return nil, fmt.Errorf("unsupported payment method: %s", req.PaymentMethod)
+	}
+	// Order must exist (partial/split payments are allowed, so the amount
+	// is intentionally NOT required to equal the order total).
+	if exists, err := s.repo.OrderExists(ctx, req.OrderID); err == nil && !exists && req.OrderID != 0 {
+		return nil, fmt.Errorf("order not found")
+	}
 	// Check idempotency
 	existing, err := s.repo.GetIdempotencyRecord(ctx, string(req.PaymentMethod), req.IdempotencyKey)
 	if err != nil {

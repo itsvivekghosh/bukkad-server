@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	platformhttp "github.com/bhukkad/platform/http"
 	"io"
 	"net/http"
 	"regexp"
@@ -116,7 +117,7 @@ func (c *RuleBasedIntentClassifier) initDefaultRules() {
 			Priority: 1,
 		},
 	}
-	
+
 	for _, rule := range rules {
 		c.rules[rule.Intent] = rule
 	}
@@ -126,21 +127,21 @@ func (c *RuleBasedIntentClassifier) Classify(ctx context.Context, text string) (
 	if text == "" {
 		return IntentResult{Intent: "unknown", Confidence: 0}, nil
 	}
-	
+
 	_ = strings.ToLower(text)
 	bestIntent := "unknown"
 	bestScore := 0.0
-	
+
 	for intent, rule := range c.rules {
 		score := 0.0
-		
+
 		// Check patterns
 		for _, pattern := range rule.Patterns {
 			if pattern.MatchString(text) {
 				score += 0.5
 			}
 		}
-		
+
 		// Check keywords
 		keywordMatches := 0
 		for _, keyword := range rule.Keywords {
@@ -149,21 +150,21 @@ func (c *RuleBasedIntentClassifier) Classify(ctx context.Context, text string) (
 			}
 		}
 		score += float64(keywordMatches) * 0.1
-		
+
 		// Apply priority
 		score += float64(rule.Priority) * 0.01
-		
+
 		if score > bestScore {
 			bestScore = score
 			bestIntent = intent
 		}
 	}
-	
+
 	confidence := bestScore
 	if confidence > 1.0 {
 		confidence = 1.0
 	}
-	
+
 	return IntentResult{
 		Intent:     bestIntent,
 		Confidence: confidence,
@@ -190,11 +191,11 @@ type MLIntentClassifier struct {
 }
 
 func NewMLIntentClassifier(modelPath string) *MLIntentClassifier {
-	return &MLIntentClassifier{modelPath: modelPath, fallback: NewRuleBasedIntentClassifier(), client: &http.Client{Timeout: 5 * time.Second}}
+	return &MLIntentClassifier{modelPath: modelPath, fallback: NewRuleBasedIntentClassifier(), client: &http.Client{Timeout: 5 * time.Second, Transport: platformhttp.GetSharedTransport()}}
 }
 
 func NewMLIntentClassifierWithEndpoint(endpoint string) *MLIntentClassifier {
-	return &MLIntentClassifier{endpoint: endpoint, fallback: NewRuleBasedIntentClassifier(), client: &http.Client{Timeout: 5 * time.Second}}
+	return &MLIntentClassifier{endpoint: endpoint, fallback: NewRuleBasedIntentClassifier(), client: &http.Client{Timeout: 5 * time.Second, Transport: platformhttp.GetSharedTransport()}}
 }
 
 func (m *MLIntentClassifier) Classify(ctx context.Context, text string) (IntentResult, error) {
@@ -209,7 +210,7 @@ func (m *MLIntentClassifier) Classify(ctx context.Context, text string) (IntentR
 				req.Header.Set("Content-Type", "application/json")
 				client := m.client
 				if client == nil {
-					client = &http.Client{Timeout: 5 * time.Second}
+					client = &http.Client{Timeout: 5 * time.Second, Transport: platformhttp.GetSharedTransport()}
 				}
 				resp, err := client.Do(req)
 				if err == nil {

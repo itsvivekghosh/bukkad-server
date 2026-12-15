@@ -30,8 +30,14 @@ func NewTemplateEngine(db *pgxpool.Pool) *TemplateEngine {
 }
 
 func (e *TemplateEngine) CreateTemplate(ctx context.Context, t *domain.Template) error {
+	if t.ID == uuid.Nil {
+		t.ID = uuid.New()
+	}
+	if t.Version == 0 {
+		t.Version = 1
+	}
 	query := `
-		INSERT INTO notification_templates (id, name, subject, body, channel, version, is_active, created_at, updated_at)
+		INSERT INTO templates (id, name, subject, body, channel, version, is_active, created_at, updated_at)
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $8)
 	`
 	_, err := e.db.Exec(ctx, query,
@@ -43,7 +49,7 @@ func (e *TemplateEngine) CreateTemplate(ctx context.Context, t *domain.Template)
 func (e *TemplateEngine) GetTemplate(ctx context.Context, name string) (*domain.Template, error) {
 	query := `
 		SELECT id, name, subject, body, channel, version, is_active, created_at, updated_at
-		FROM notification_templates WHERE name = $1 AND is_active = true
+		FROM templates WHERE name = $1 AND is_active = true
 	`
 	var t domain.Template
 	err := e.db.QueryRow(ctx, query, name).Scan(
@@ -58,7 +64,7 @@ func (e *TemplateEngine) GetTemplate(ctx context.Context, name string) (*domain.
 func (e *TemplateEngine) ListTemplates(ctx context.Context, channel string) ([]*domain.Template, error) {
 	query := `
 		SELECT id, name, subject, body, channel, version, is_active, created_at, updated_at
-		FROM notification_templates WHERE is_active = true
+		FROM templates WHERE is_active = true
 	`
 	args := []interface{}{}
 	if channel != "" {
@@ -89,7 +95,7 @@ func (e *TemplateEngine) UpdateTemplate(ctx context.Context, t *domain.Template)
 	t.Version++
 	t.UpdatedAt = time.Now()
 	query := `
-		UPDATE notification_templates
+		UPDATE templates
 		SET subject = $1, body = $2, version = $3, is_active = $4, updated_at = $5
 		WHERE id = $6
 	`
@@ -98,7 +104,7 @@ func (e *TemplateEngine) UpdateTemplate(ctx context.Context, t *domain.Template)
 }
 
 func (e *TemplateEngine) DeleteTemplate(ctx context.Context, id uuid.UUID) error {
-	query := `UPDATE notification_templates SET is_active = false, updated_at = $1 WHERE id = $2`
+	query := `UPDATE templates SET is_active = false, updated_at = $1 WHERE id = $2`
 	_, err := e.db.Exec(ctx, query, time.Now(), id)
 	return err
 }

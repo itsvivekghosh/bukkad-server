@@ -3,6 +3,9 @@ package server
 import (
 	"context"
 	"fmt"
+	pmw "github.com/bhukkad/platform/middleware"
+	"os"
+	"strconv"
 	"sync/atomic"
 	"time"
 
@@ -130,10 +133,18 @@ func (s *Server) setupMiddleware() {
 	s.app.Use(middleware.InputValidation())
 
 	// Redis-backed sliding window rate limiter (shared across replicas)
+	ipLimit := 100
+	keyLimit := 1000
+	if v := os.Getenv("RATE_LIMIT_RPS"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n > 0 {
+			ipLimit = n
+			keyLimit = n * 10
+		}
+	}
 	s.app.Use(middleware.NewRateLimiter(
 		s.redis.GetUnderlyingClient().(*goredis.Client),
-		100,  // default per-IP limit per minute
-		1000, // default per-API-key limit per minute
+		ipLimit,  // default per-IP limit per minute
+		keyLimit, // default per-API-key limit per minute
 		1*time.Minute,
 		nil, // per-endpoint limits (nil => defaults)
 	).Middleware())
@@ -162,6 +173,7 @@ func (s *Server) setupMiddleware() {
 	s.app.Get("/metrics", s.metrics.PrometheusHandler())
 
 	// Auth middleware - use platform/auth JWKS validation
+	s.app.Use(pmw.CorrelationMiddleware())
 	s.app.Use(auth.AuthMiddleware())
 }
 

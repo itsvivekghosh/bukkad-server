@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	platformhttp "github.com/bhukkad/platform/http"
 	"io"
 	"net/http"
 	"regexp"
@@ -16,16 +17,16 @@ import (
 
 // MockSupportBotService is a mock implementation for development/testing.
 type MockSupportBotService struct {
-	mu            sync.RWMutex
-	suggestions   map[string][]string
-	trainingData  []TrainingExample
+	mu               sync.RWMutex
+	suggestions      map[string][]string
+	trainingData     []TrainingExample
 	intentClassifier IntentClassifier
 }
 
 func NewMockSupportBotService(classifier IntentClassifier) *MockSupportBotService {
 	return &MockSupportBotService{
-		suggestions: make(map[string][]string),
-		trainingData: make([]TrainingExample, 0),
+		suggestions:      make(map[string][]string),
+		trainingData:     make([]TrainingExample, 0),
 		intentClassifier: classifier,
 	}
 }
@@ -34,16 +35,16 @@ func (m *MockSupportBotService) ProcessMessage(ctx context.Context, sessionID, u
 	if message == "" {
 		return "", errors.New("empty message")
 	}
-	
+
 	// Classify intent
 	intentResult, err := m.intentClassifier.Classify(ctx, message)
 	if err != nil {
 		return "", err
 	}
-	
+
 	// Generate response based on intent
 	response := m.generateResponse(intentResult.Intent)
-	
+
 	// Store suggestion for agent
 	m.mu.Lock()
 	m.suggestions[sessionID] = append(m.suggestions[sessionID], fmt.Sprintf("User: %s | Bot: %s", message, response))
@@ -51,25 +52,25 @@ func (m *MockSupportBotService) ProcessMessage(ctx context.Context, sessionID, u
 		m.suggestions[sessionID] = m.suggestions[sessionID][len(m.suggestions[sessionID])-10:]
 	}
 	m.mu.Unlock()
-	
+
 	return response, nil
 }
 
 func (m *MockSupportBotService) generateResponse(intent string) string {
 	responses := map[string]string{
-		"greeting":       "Hello! How can I help you today?",
-		"goodbye":        "Thank you for contacting us. Have a great day!",
-		"order_food":     "I can help you place an order. What would you like to eat?",
-		"track_order":    "I can help you track your order. Could you provide your order ID?",
-		"cancel_order":   "I can help you cancel your order. Please provide your order ID.",
-		"refund":         "I can help with a refund. Please provide your order ID and reason.",
-		"complaint":      "I'm sorry to hear about the issue. Could you tell me more about the problem?",
-		"menu_info":      "Here's our menu... [menu would be displayed here]",
+		"greeting":        "Hello! How can I help you today?",
+		"goodbye":         "Thank you for contacting us. Have a great day!",
+		"order_food":      "I can help you place an order. What would you like to eat?",
+		"track_order":     "I can help you track your order. Could you provide your order ID?",
+		"cancel_order":    "I can help you cancel your order. Please provide your order ID.",
+		"refund":          "I can help with a refund. Please provide your order ID and reason.",
+		"complaint":       "I'm sorry to hear about the issue. Could you tell me more about the problem?",
+		"menu_info":       "Here's our menu... [menu would be displayed here]",
 		"restaurant_info": "Our restaurant is open daily from 10 AM to 10 PM.",
-		"payment":        "We accept credit cards, cash, and digital wallets.",
-		"default":        "I'm not sure how to help with that. Could you rephrase or ask about orders, delivery, or menu?",
+		"payment":         "We accept credit cards, cash, and digital wallets.",
+		"default":         "I'm not sure how to help with that. Could you rephrase or ask about orders, delivery, or menu?",
 	}
-	
+
 	if resp, ok := responses[intent]; ok {
 		return resp
 	}
@@ -79,7 +80,7 @@ func (m *MockSupportBotService) generateResponse(intent string) string {
 func (m *MockSupportBotService) GetSuggestions(ctx context.Context, sessionID string) ([]string, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-	
+
 	suggestions := m.suggestions[sessionID]
 	if suggestions == nil {
 		return []string{}, nil
@@ -90,7 +91,7 @@ func (m *MockSupportBotService) GetSuggestions(ctx context.Context, sessionID st
 func (m *MockSupportBotService) Train(ctx context.Context, examples []TrainingExample) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	
+
 	m.trainingData = append(m.trainingData, examples...)
 	// In a real implementation, this would update the ML model
 	return nil
@@ -132,7 +133,7 @@ func NewSupportBotServiceImpl(apiKey, model string) *SupportBotServiceImpl {
 		apiKey:              apiKey,
 		model:               model,
 		baseURL:             "https://api.openai.com/v1",
-		client:              &http.Client{Timeout: 30 * time.Second},
+		client:              &http.Client{Timeout: 30 * time.Second, Transport: platformhttp.GetSharedTransport()},
 		conversationHistory: make(map[string][]ConversationTurn),
 	}
 }
@@ -196,7 +197,7 @@ func (s *SupportBotServiceImpl) doChatCompletion(ctx context.Context, messages [
 	req.Header.Set("Content-Type", "application/json")
 	client := s.client
 	if client == nil {
-		client = &http.Client{Timeout: 30 * time.Second}
+		client = &http.Client{Timeout: 30 * time.Second, Transport: platformhttp.GetSharedTransport()}
 	}
 	resp, err := client.Do(req)
 	if err != nil {
@@ -332,7 +333,7 @@ func (t *OrderLookupTool) Execute(ctx context.Context, params map[string]interfa
 	if !ok || orderID == "" {
 		return nil, errors.New("order_id is required")
 	}
-	
+
 	if t.orderService == nil {
 		return nil, errors.New("order service not configured")
 	}
@@ -386,17 +387,17 @@ func (t *RefundTool) Execute(ctx context.Context, params map[string]interface{})
 	if !ok || paymentID == "" {
 		return nil, errors.New("payment_id is required")
 	}
-	
+
 	amount, ok := params["amount"].(float64)
 	if !ok {
 		return nil, errors.New("amount is required")
 	}
-	
+
 	reason, ok := params["reason"].(string)
 	if !ok || reason == "" {
 		return nil, errors.New("reason is required")
 	}
-	
+
 	if t.paymentService == nil {
 		return nil, errors.New("payment service not configured")
 	}
@@ -446,12 +447,12 @@ func (t *SupportTicketTool) Execute(ctx context.Context, params map[string]inter
 	if !ok {
 		return nil, errors.New("user_id is required")
 	}
-	
+
 	subject, ok := params["subject"].(string)
 	if !ok || subject == "" {
 		return nil, errors.New("subject is required")
 	}
-	
+
 	if t.supportService == nil {
 		return nil, errors.New("support service not configured")
 	}
@@ -491,7 +492,7 @@ func (t *PIIRedactorTool) Execute(ctx context.Context, params map[string]interfa
 	if !ok {
 		return nil, errors.New("text is required")
 	}
-	
+
 	// Simple regex-based PII redaction
 	// In production, use a proper PII detection library
 	redacted := text
@@ -503,7 +504,7 @@ func (t *PIIRedactorTool) Execute(ctx context.Context, params map[string]interfa
 	redacted = regexp.MustCompile(`\b\d{3}-\d{2}-\d{4}\b`).ReplaceAllString(redacted, "[SSN]")
 	// Credit card
 	redacted = regexp.MustCompile(`\b\d{4}[\s-]?\d{4}[\s-]?\d{4}[\s-]?\d{4}\b`).ReplaceAllString(redacted, "[CARD]")
-	
+
 	return map[string]interface{}{
 		"original_text": text,
 		"redacted_text": redacted,
@@ -512,7 +513,7 @@ func (t *PIIRedactorTool) Execute(ctx context.Context, params map[string]interfa
 
 // KnowledgeIngestionTool ingests documents into vector store.
 type KnowledgeIngestionTool struct {
-	vectorStore VectorStore
+	vectorStore       VectorStore
 	embeddingProvider EmbeddingProvider
 }
 
@@ -560,29 +561,29 @@ func (t *KnowledgeIngestionTool) Execute(ctx context.Context, params map[string]
 	if !ok {
 		return nil, errors.New("documents is required")
 	}
-	
+
 	records := make([]VectorRecord, 0, len(docs))
 	for i, doc := range docs {
 		docMap, ok := doc.(map[string]interface{})
 		if !ok {
 			continue
 		}
-		
+
 		id, _ := docMap["id"].(string)
 		if id == "" {
 			id = fmt.Sprintf("doc_%d", i)
 		}
-		
+
 		content, _ := docMap["content"].(string)
 		if content == "" {
 			continue
 		}
-		
+
 		embedding, err := t.embeddingProvider.Embed(ctx, content)
 		if err != nil {
 			return nil, err
 		}
-		
+
 		metadata := map[string]interface{}{
 			"content": content,
 		}
@@ -591,18 +592,18 @@ func (t *KnowledgeIngestionTool) Execute(ctx context.Context, params map[string]
 				metadata[k] = v
 			}
 		}
-		
+
 		records = append(records, VectorRecord{
 			ID:       id,
 			Vector:   embedding,
 			Metadata: metadata,
 		})
 	}
-	
+
 	if err := t.vectorStore.Upsert(ctx, records); err != nil {
 		return nil, err
 	}
-	
+
 	return map[string]interface{}{
 		"ingested_count": len(records),
 	}, nil

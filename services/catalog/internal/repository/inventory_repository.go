@@ -2,6 +2,8 @@ package repository
 
 import (
 	"context"
+	"fmt"
+	"time"
 
 	"github.com/bhukkad/catalog/internal/model"
 	"github.com/bhukkad/catalog/internal/infrastructure/database"
@@ -41,15 +43,94 @@ func (r *InventoryRepository) UpdateInventory(ctx context.Context, inventory *mo
 }
 
 func (r *InventoryRepository) ReserveStock(ctx context.Context, menuItemID uuid.UUID, quantity int) error {
-	query := `UPDATE inventory SET reserved_qty = reserved_qty + $2, updated_at = NOW() WHERE menu_item_id = $1 AND (quantity - reserved_qty) >= $2`
-	_, err := r.db.GetPool().Exec(ctx, query, menuItemID, quantity)
-	return err
+	// Optimistic locking with CAS (Compare-And-Swap) using version column
+	// Retry up to 3 times on version conflict
+	for attempt := 0; attempt < 3; attempt++ {
+		var qty, reserved int
+		var version int64
+		
+		err := r.db.GetPool().QueryRow(ctx, `
+			SELECT quantity, reserved_qty, version 
+			FROM inventory 
+			WHERE menu_item_id = $1
+		`, menuItemID).Scan(&qty, &reserved, &version)
+		
+		if err != nil {
+			return err
+		}
+		
+		if qty - reserved < quantity {
+			return fmt.Errorf("insufficient stock: available=%d, requested=%d", qty-reserved, quantity)
+		}
+		
+		// Try CAS update
+		result, err := r.db.GetPool().Exec(ctx, `
+			UPDATE inventory 
+			SET reserved_qty = reserved_qty + $2, 
+			    version = version + 1,
+			    updated_at = NOW()
+			WHERE menu_item_id = $1 AND version = $3
+		`, menuItemID, quantity, version)
+		
+		if err != nil {
+			return err
+		}
+		
+		rowsAffected := result.RowsAffected()
+		if rowsAffected == 1 {
+			return nil // Success
+		}
+		
+		// Version mismatch - retry with exponential backoff
+		time.Sleep(time.Duration(attempt+1) * time.Millisecond)
+	}
+	
+	return fmt.Errorf("optimistic lock failed after 3 attempts for menu_item_id=%s", menuItemID)
 }
 
 func (r *InventoryRepository) ReleaseStock(ctx context.Context, menuItemID uuid.UUID, quantity int) error {
-	query := `UPDATE inventory SET reserved_qty = reserved_qty - $2, updated_at = NOW() WHERE menu_item_id = $1 AND reserved_qty >= $2`
-	_, err := r.db.GetPool().Exec(ctx, query, menuItemID, quantity)
-	return err
+	// Optimistic locking with CAS for release
+	for attempt := 0; attempt < 3; attempt++ {
+		var reserved int
+		var version int64
+		
+		err := r.db.GetPool().QueryRow(ctx, `
+			SELECT reserved_qty, version 
+			FROM inventory 
+			WHERE menu_item_id = $1
+		`, menuItemID).Scan(&reserved, &version)
+		
+		if err != nil {
+			return err
+		}
+		
+		if reserved < quantity {
+			return fmt.Errorf("cannot release more than reserved: reserved=%d, requested=%d", reserved, quantity)
+		}
+		
+		// Try CAS update
+		result, err := r.db.GetPool().Exec(ctx, `
+			UPDATE inventory 
+			SET reserved_qty = reserved_qty - $2, 
+			    version = version + 1,
+			    updated_at = NOW()
+			WHERE menu_item_id = $1 AND version = $3
+		`, menuItemID, quantity, version)
+		
+		if err != nil {
+			return err
+		}
+		
+		rowsAffected := result.RowsAffected()
+		if rowsAffected == 1 {
+			return nil // Success
+		}
+		
+		// Version mismatch - retry
+		time.Sleep(time.Duration(attempt+1) * time.Millisecond)
+	}
+	
+	return fmt.Errorf("optimistic lock failed after 3 attempts for menu_item_id=%s", menuItemID)
 }
 
 func (r *InventoryRepository) GetLowStockItems(ctx context.Context, restaurantID uuid.UUID) ([]*model.Inventory, error) {

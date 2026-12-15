@@ -2,6 +2,7 @@ package controller
 
 import (
 	"errors"
+	"strings"
 
 	"github.com/bhukkad/engagement/internal/service"
 	"github.com/gofiber/fiber/v2"
@@ -57,6 +58,7 @@ func (c *PostController) CreatePost(ctx *fiber.Ctx) error {
 	var req struct {
 		UserID       string   `json:"user_id" validate:"required"`
 		Content      string   `json:"content" validate:"required"`
+		PostType     string   `json:"post_type"`
 		RestaurantID string   `json:"restaurant_id"`
 		MediaURLs    []string `json:"media_urls"`
 	}
@@ -65,6 +67,16 @@ func (c *PostController) CreatePost(ctx *fiber.Ctx) error {
 	}
 	if req.UserID == "" || req.Content == "" {
 		return ctx.Status(400).JSON(fiber.Map{"error": "user_id and content are required"})
+	}
+	switch req.PostType {
+	case "", "TEXT", "IMAGE", "VIDEO":
+	default:
+		return ctx.Status(400).JSON(fiber.Map{"error": "invalid post_type"})
+	}
+	for _, u := range req.MediaURLs {
+		if strings.Contains(u, "..") {
+			return ctx.Status(400).JSON(fiber.Map{"error": "invalid media_url"})
+		}
 	}
 
 	post, err := c.service.CreatePost(ctx.Context(), req.UserID, req.Content, req.RestaurantID, req.MediaURLs)

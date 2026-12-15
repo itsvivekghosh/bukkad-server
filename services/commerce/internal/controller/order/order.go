@@ -1,6 +1,7 @@
 package order
 
 import (
+	pmiddleware "github.com/bhukkad/platform/middleware"
 	"net/http"
 	"time"
 
@@ -75,36 +76,36 @@ func (h *Controller) CreateOrder(c *fiber.Ctx) error {
 	items := make([]order_domain.OrderItemRequest, len(req.Items))
 	for i, item := range req.Items {
 		items[i] = order_domain.OrderItemRequest{
-			MenuItemID:           item.MenuItemID,
-			ItemName:             item.ItemName,
-			UnitPrice:            item.UnitPrice,
-			Quantity:             item.Quantity,
-			SpecialInstructions:  item.SpecialInstructions,
+			MenuItemID:          item.MenuItemID,
+			ItemName:            item.ItemName,
+			UnitPrice:           item.UnitPrice,
+			Quantity:            item.Quantity,
+			SpecialInstructions: item.SpecialInstructions,
 		}
 	}
 
 	orderReq := &order_domain.OrderCreateRequest{
-		CustomerID:        req.CustomerID,
-		RestaurantID:      req.RestaurantID,
-		Items:             items,
-		DeliveryAddressID: req.DeliveryAddressID,
+		CustomerID:          req.CustomerID,
+		RestaurantID:        req.RestaurantID,
+		Items:               items,
+		DeliveryAddressID:   req.DeliveryAddressID,
 		SpecialInstructions: req.SpecialInstructions,
-		ScheduledAt:       scheduledAt,
-		FulfillmentType:   order_domain.FulfillmentType(req.FulfillmentType),
-		CouponCode:        req.CouponCode,
-		WalletAmountUsed:  walletAmount,
-		TipAmount:         tipAmount,
-		DeviceID:          req.DeviceID,
-		GuestPhone:        req.GuestPhone,
-		GiftMessage:       req.GiftMessage,
-		RecipientName:     req.RecipientName,
-		RecipientPhone:    req.RecipientPhone,
-		IdempotencyKey:    req.IdempotencyKey,
+		ScheduledAt:         scheduledAt,
+		FulfillmentType:     order_domain.FulfillmentType(req.FulfillmentType),
+		CouponCode:          req.CouponCode,
+		WalletAmountUsed:    walletAmount,
+		TipAmount:           tipAmount,
+		DeviceID:            req.DeviceID,
+		GuestPhone:          req.GuestPhone,
+		GiftMessage:         req.GiftMessage,
+		RecipientName:       req.RecipientName,
+		RecipientPhone:      req.RecipientPhone,
+		IdempotencyKey:      req.IdempotencyKey,
 	}
 
 	resp, err := h.svc.CreateOrder(c.Context(), orderReq)
 	if err != nil {
-		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
 	}
 
 	return c.Status(http.StatusCreated).JSON(resp)
@@ -118,7 +119,7 @@ func (h *Controller) GetOrder(c *fiber.Ctx) error {
 
 	resp, err := h.svc.GetOrder(c.Context(), int64(id))
 	if err != nil {
-		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
 	}
 	if resp == nil {
 		return c.Status(http.StatusNotFound).JSON(fiber.Map{"error": "Order not found"})
@@ -145,7 +146,7 @@ func (h *Controller) ListOrders(c *fiber.Ctx) error {
 
 	orders, err := h.svc.ListOrders(c.Context(), filter)
 	if err != nil {
-		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
 	}
 
 	return c.JSON(orders)
@@ -166,7 +167,7 @@ func (h *Controller) UpdateOrder(c *fiber.Ctx) error {
 	}
 
 	if err := h.svc.UpdateOrderStatus(c.Context(), int64(id), order_domain.OrderStatus(req.Status)); err != nil {
-		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
 	}
 
 	return c.JSON(fiber.Map{"message": "Status updated"})
@@ -188,7 +189,7 @@ func (h *Controller) CancelOrder(c *fiber.Ctx) error {
 	}
 
 	if err := h.svc.CancelOrder(c.Context(), int64(id), req.Reason, req.CancelledBy); err != nil {
-		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
 	}
 
 	return c.JSON(fiber.Map{"message": "Order cancelled successfully"})
@@ -201,7 +202,7 @@ func (h *Controller) ConfirmOrder(c *fiber.Ctx) error {
 	}
 
 	if _, err := h.svc.ConfirmOrder(c.Context(), int64(id)); err != nil {
-		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
 	}
 
 	return c.JSON(fiber.Map{"message": "Order confirmed successfully"})
@@ -219,7 +220,7 @@ func (h *Controller) CreateCart(c *fiber.Ctx) error {
 
 	cart, err := h.svc.CreateCart(c.Context(), &order_domain.Cart{CustomerID: req.CustomerID, Status: "ACTIVE"})
 	if err != nil {
-		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
 	}
 
 	return c.Status(http.StatusCreated).JSON(cart)
@@ -233,7 +234,7 @@ func (h *Controller) GetCart(c *fiber.Ctx) error {
 
 	cart, err := h.svc.GetCart(c.Context(), int64(customerID))
 	if err != nil {
-		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
 	}
 
 	return c.JSON(cart)
@@ -242,7 +243,7 @@ func (h *Controller) GetCart(c *fiber.Ctx) error {
 func (h *Controller) AddToCart(c *fiber.Ctx) error {
 	type AddToCartRequest struct {
 		CustomerID int64 `json:"customer_id" validate:"required"`
-		MenuItemID int64  `json:"menu_item_id" validate:"required"`
+		MenuItemID int64 `json:"menu_item_id" validate:"required"`
 		Quantity   int   `json:"quantity" validate:"required,min=1"`
 	}
 	var req AddToCartRequest
@@ -256,7 +257,7 @@ func (h *Controller) AddToCart(c *fiber.Ctx) error {
 	}
 
 	if _, err := h.svc.AddToCart(c.Context(), req.CustomerID, item); err != nil {
-		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
 	}
 
 	return c.Status(http.StatusCreated).JSON(fiber.Map{"message": "Item added to cart"})
@@ -278,7 +279,7 @@ func (h *Controller) UpdateCartItem(c *fiber.Ctx) error {
 	}
 
 	if err := h.svc.UpdateCartItem(c.Context(), req.CustomerID, int64(id), req.Quantity); err != nil {
-		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
 	}
 
 	return c.JSON(fiber.Map{"message": "Cart item updated"})
@@ -299,7 +300,7 @@ func (h *Controller) RemoveFromCart(c *fiber.Ctx) error {
 	}
 
 	if err := h.svc.RemoveFromCart(c.Context(), req.CustomerID, int64(id)); err != nil {
-		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
 	}
 
 	return c.JSON(fiber.Map{"message": "Item removed from cart"})
@@ -312,7 +313,7 @@ func (h *Controller) ClearCart(c *fiber.Ctx) error {
 	}
 
 	if err := h.svc.ClearCart(c.Context(), int64(customerID)); err != nil {
-		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
 	}
 
 	return c.JSON(fiber.Map{"message": "Cart cleared"})
@@ -329,7 +330,7 @@ func (h *Controller) ApplyCoupon(c *fiber.Ctx) error {
 	}
 
 	if err := h.svc.ApplyCoupon(c.Context(), req.CouponCode, req.CustomerID, nil); err != nil {
-		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
 	}
 
 	return c.JSON(fiber.Map{"message": "Coupon applied successfully"})
@@ -337,18 +338,18 @@ func (h *Controller) ApplyCoupon(c *fiber.Ctx) error {
 
 func (h *Controller) CreateCoupon(c *fiber.Ctx) error {
 	var req struct {
-		Code                  string          `json:"code" validate:"required"`
-		Description           string          `json:"description"`
-		DiscountType          string          `json:"discount_type" validate:"required,oneof=PERCENTAGE FLAT"`
-		DiscountValue         float64          `json:"discount_value" validate:"required"`
-		MinimumOrderAmount    *float64         `json:"minimum_order_amount"`
-		MaximumDiscountAmount *float64         `json:"maximum_discount_amount"`
-		ValidFrom             string          `json:"valid_from" validate:"required"`
-		ValidUntil            string          `json:"valid_until" validate:"required"`
-		UsageLimit            *int            `json:"usage_limit"`
-		PerUserLimit          *int            `json:"per_user_limit"`
-		Active                bool            `json:"active"`
-		RestaurantID          *int64          `json:"restaurant_id"`
+		Code                  string   `json:"code" validate:"required"`
+		Description           string   `json:"description"`
+		DiscountType          string   `json:"discount_type" validate:"required,oneof=PERCENTAGE FLAT"`
+		DiscountValue         float64  `json:"discount_value" validate:"required"`
+		MinimumOrderAmount    *float64 `json:"minimum_order_amount"`
+		MaximumDiscountAmount *float64 `json:"maximum_discount_amount"`
+		ValidFrom             string   `json:"valid_from" validate:"required"`
+		ValidUntil            string   `json:"valid_until" validate:"required"`
+		UsageLimit            *int     `json:"usage_limit"`
+		PerUserLimit          *int     `json:"per_user_limit"`
+		Active                bool     `json:"active"`
+		RestaurantID          *int64   `json:"restaurant_id"`
 	}
 	if err := c.BodyParser(&req); err != nil {
 		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "Invalid request"})
@@ -375,7 +376,7 @@ func (h *Controller) CreateCoupon(c *fiber.Ctx) error {
 
 	coupon, err := h.svc.CreateCoupon(c.Context(), coupon)
 	if err != nil {
-		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
 	}
 
 	return c.Status(http.StatusCreated).JSON(coupon)
@@ -402,7 +403,7 @@ func (h *Controller) ListCoupons(c *fiber.Ctx) error {
 
 	coupons, err := h.svc.ListCoupons(c.Context(), filter)
 	if err != nil {
-		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
 	}
 
 	return c.JSON(fiber.Map{
@@ -414,7 +415,7 @@ func (h *Controller) GetCoupon(c *fiber.Ctx) error {
 	code := c.Params("code")
 	coupon, err := h.svc.GetCoupon(c.Context(), code)
 	if err != nil {
-		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
 	}
 	if coupon == nil {
 		return c.Status(http.StatusNotFound).JSON(fiber.Map{"error": "Coupon not found"})
@@ -430,17 +431,17 @@ func (h *Controller) UpdateCoupon(c *fiber.Ctx) error {
 	}
 
 	var req struct {
-		Description           *string          `json:"description"`
-		DiscountType          *string          `json:"discount_type"`
-		DiscountValue         *float64         `json:"discount_value"`
-		MinimumOrderAmount    *float64         `json:"minimum_order_amount"`
-		MaximumDiscountAmount *float64         `json:"maximum_discount_amount"`
-		ValidFrom             *string          `json:"valid_from"`
-		ValidUntil            *string          `json:"valid_until"`
-		UsageLimit            *int             `json:"usage_limit"`
-		PerUserLimit          *int             `json:"per_user_limit"`
-		Active                *bool            `json:"active"`
-		RestaurantID          *int64           `json:"restaurant_id"`
+		Description           *string  `json:"description"`
+		DiscountType          *string  `json:"discount_type"`
+		DiscountValue         *float64 `json:"discount_value"`
+		MinimumOrderAmount    *float64 `json:"minimum_order_amount"`
+		MaximumDiscountAmount *float64 `json:"maximum_discount_amount"`
+		ValidFrom             *string  `json:"valid_from"`
+		ValidUntil            *string  `json:"valid_until"`
+		UsageLimit            *int     `json:"usage_limit"`
+		PerUserLimit          *int     `json:"per_user_limit"`
+		Active                *bool    `json:"active"`
+		RestaurantID          *int64   `json:"restaurant_id"`
 	}
 	if err := c.BodyParser(&req); err != nil {
 		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "Invalid request"})
@@ -484,7 +485,7 @@ func (h *Controller) UpdateCoupon(c *fiber.Ctx) error {
 	}
 
 	if err := h.svc.UpdateCoupon(c.Context(), coupon); err != nil {
-		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
 	}
 
 	return c.JSON(fiber.Map{"message": "Coupon updated successfully"})
@@ -497,7 +498,7 @@ func (h *Controller) DeleteCoupon(c *fiber.Ctx) error {
 	}
 
 	if err := h.svc.DeleteCoupon(c.Context(), int64(id)); err != nil {
-		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
 	}
 
 	return c.JSON(fiber.Map{"message": "Coupon deleted successfully"})
@@ -506,10 +507,10 @@ func (h *Controller) DeleteCoupon(c *fiber.Ctx) error {
 // Gift Card handlers
 func (h *Controller) CreateGiftCard(c *fiber.Ctx) error {
 	var req struct {
-		Amount         float64   `json:"amount" validate:"required,gt=0"`
-		RecipientEmail string    `json:"recipient_email" validate:"required,email"`
-		RecipientName  string    `json:"recipient_name" validate:"required"`
-		Message        string    `json:"message"`
+		Amount         float64 `json:"amount" validate:"required,gt=0"`
+		RecipientEmail string  `json:"recipient_email" validate:"required,email"`
+		RecipientName  string  `json:"recipient_name" validate:"required"`
+		Message        string  `json:"message"`
 	}
 	if err := c.BodyParser(&req); err != nil {
 		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "Invalid request"})
@@ -526,7 +527,7 @@ func (h *Controller) CreateGiftCard(c *fiber.Ctx) error {
 
 	giftCard, err := h.svc.CreateGiftCard(c.Context(), giftCard)
 	if err != nil {
-		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
 	}
 
 	return c.Status(http.StatusCreated).JSON(giftCard)
@@ -534,10 +535,10 @@ func (h *Controller) CreateGiftCard(c *fiber.Ctx) error {
 
 func (h *Controller) PurchaseGiftCard(c *fiber.Ctx) error {
 	var req struct {
-		Amount         float64   `json:"amount" validate:"required,gt=0"`
-		RecipientEmail string    `json:"recipient_email" validate:"required,email"`
-		RecipientName  string    `json:"recipient_name" validate:"required"`
-		Message        string    `json:"message"`
+		Amount         float64 `json:"amount" validate:"required,gt=0"`
+		RecipientEmail string  `json:"recipient_email" validate:"required,email"`
+		RecipientName  string  `json:"recipient_name" validate:"required"`
+		Message        string  `json:"message"`
 	}
 	if err := c.BodyParser(&req); err != nil {
 		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "Invalid request"})
@@ -554,7 +555,7 @@ func (h *Controller) PurchaseGiftCard(c *fiber.Ctx) error {
 
 	giftCard, err := h.svc.CreateGiftCard(c.Context(), giftCard)
 	if err != nil {
-		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
 	}
 
 	return c.Status(http.StatusCreated).JSON(giftCard)
@@ -580,7 +581,7 @@ func (h *Controller) CreateGroupOrder(c *fiber.Ctx) error {
 
 	groupOrder, err := h.svc.CreateGroupOrder(c.Context(), groupOrder)
 	if err != nil {
-		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
 	}
 
 	return c.Status(http.StatusCreated).JSON(groupOrder)
@@ -594,7 +595,7 @@ func (h *Controller) GetGroupOrder(c *fiber.Ctx) error {
 
 	groupOrder, err := h.svc.GetGroupOrder(c.Context(), int64(id))
 	if err != nil {
-		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
 	}
 	if groupOrder == nil {
 		return c.Status(http.StatusNotFound).JSON(fiber.Map{"error": "Group order not found"})
@@ -610,7 +611,7 @@ func (h *Controller) PlaceGroupOrder(c *fiber.Ctx) error {
 	}
 
 	if err := h.svc.PlaceGroupOrder(c.Context(), int64(id)); err != nil {
-		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
 	}
 
 	return c.JSON(fiber.Map{"message": "Group order placed successfully"})

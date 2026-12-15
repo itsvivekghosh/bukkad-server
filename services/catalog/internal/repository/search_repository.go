@@ -45,7 +45,7 @@ func (r *SearchRepository) UnifiedSearch(ctx context.Context, keyword string, li
 
 	// Search restaurants
 	restaurantQuery := `
-		SELECT id, name, description, image_url, is_open, is_active, rating, review_count, cuisines, 0.0 as distance_km
+		SELECT id, name, COALESCE(description, '') AS description, COALESCE(image_url, '') AS image_url, is_open, is_active, rating, review_count, cuisines, 0.0 as distance_km
 		FROM restaurants
 		WHERE is_active = true AND (search_vector @@ plainto_tsquery('english'::regconfig, $1::text) OR name ILIKE $2 OR cuisines @> $3)
 		LIMIT $4
@@ -76,7 +76,7 @@ func (r *SearchRepository) UnifiedSearch(ctx context.Context, keyword string, li
 
 	// Search menu items
 	menuQuery := `
-		SELECT mi.id, mi.name, mi.description, mi.price, mi.original_price, mi.image_url,
+		SELECT mi.id, mi.name, COALESCE(mi.description, '') AS description, mi.price, mi.original_price, COALESCE(mi.image_url, '') AS image_url,
 		       mi.is_available, mi.is_veg, 0 as preparation_time, false as bestseller,
 		       r.name as restaurant_name, 0.0 as restaurant_distance_km,
 		       c.name as category_name

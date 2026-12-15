@@ -2,6 +2,7 @@ package handler
 
 import (
 	"github.com/bhukkad/platform/auth"
+	pmiddleware "github.com/bhukkad/platform/middleware"
 	"strings"
 
 	"github.com/bhukkad/identity/internal/model"
@@ -56,7 +57,7 @@ func (h *CustomerAccountHandler) GetNotificationPreferences(c *fiber.Ctx) error 
 	userID := c.Locals("user_id").(string)
 	prefs, err := h.notificationPrefsService.GetPreferences(c.Context(), userID)
 	if err != nil {
-		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, fiber.StatusInternalServerError, err)
 	}
 	return c.JSON(prefs)
 }
@@ -65,11 +66,11 @@ func (h *CustomerAccountHandler) UpdateNotificationPreferences(c *fiber.Ctx) err
 	userID := c.Locals("user_id").(string)
 	var req service.UpdateNotificationPreferencesRequest
 	if err := c.BodyParser(&req); err != nil {
-		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, fiber.StatusBadRequest, err)
 	}
 	err := h.notificationPrefsService.UpdatePreferences(c.Context(), userID, &req)
 	if err != nil {
-		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, fiber.StatusInternalServerError, err)
 	}
 	return c.JSON(fiber.Map{"message": "notification preferences updated"})
 }
@@ -90,7 +91,7 @@ func (h *CustomerAccountHandler) ExportCompliance(c *fiber.Ctx) error {
 	userID := c.Locals("user_id").(string)
 	data, err := h.complianceService.ExportCompliance(c.Context(), userID)
 	if err != nil {
-		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, fiber.StatusInternalServerError, err)
 	}
 
 	// Convert [][]string to CSV bytes
@@ -114,7 +115,7 @@ func (h *CustomerAccountHandler) GetDataExport(c *fiber.Ctx) error {
 
 	data, err := h.userService.GetUserDataForExport(c.Context(), userID)
 	if err != nil {
-		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, fiber.StatusInternalServerError, err)
 	}
 
 	return c.JSON(data)
@@ -136,7 +137,7 @@ func (h *CustomerAccountHandler) RegisterDeviceToken(c *fiber.Ctx) error {
 	}
 	dt, err := h.userService.CreateDeviceToken(c.Context(), userID, req.Token, req.Platform)
 	if err != nil {
-		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, fiber.StatusInternalServerError, err)
 	}
 	return c.Status(fiber.StatusCreated).JSON(dt)
 }
@@ -150,7 +151,7 @@ func (h *CustomerAccountHandler) ListDeviceTokens(c *fiber.Ctx) error {
 	}
 	tokens, err := h.userService.GetDeviceTokens(c.Context(), userID)
 	if err != nil {
-		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, fiber.StatusInternalServerError, err)
 	}
 	if tokens == nil {
 		tokens = []*model.DeviceToken{}
@@ -177,7 +178,7 @@ func (h *CustomerAccountHandler) DeleteDeviceToken(c *fiber.Ctx) error {
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "token is required"})
 	}
 	if err := h.userService.DeleteDeviceToken(c.Context(), userID, token); err != nil {
-		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, fiber.StatusInternalServerError, err)
 	}
 	return c.JSON(fiber.Map{"message": "device token removed"})
 }

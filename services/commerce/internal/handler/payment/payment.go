@@ -2,6 +2,7 @@ package payment
 
 import (
 	"encoding/json"
+	pmiddleware "github.com/bhukkad/platform/middleware"
 	"net/http"
 	"strconv"
 	"strings"
@@ -143,9 +144,22 @@ func (h *Handler) CreatePayment(c *fiber.Ctx) error {
 		GatewayAmount:  gatewayAmount,
 	}
 
+	if req.IdempotencyKey == "" {
+		return c.Status(400).JSON(fiber.Map{"error": "idempotency_key is required"})
+	}
 	resp, err := h.svc.CreatePayment(c.Context(), paymentReq)
 	if err != nil {
-		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+		msg := err.Error()
+		switch {
+		case strings.Contains(msg, "must be greater than zero") || strings.Contains(msg, "unsupported currency") || strings.Contains(msg, "unsupported payment method") || strings.Contains(msg, "order not found"):
+			return c.Status(400).JSON(fiber.Map{"error": msg})
+		case strings.Contains(msg, "duplicate key"):
+			return c.Status(409).JSON(fiber.Map{"error": msg})
+		case strings.Contains(msg, "violates foreign key"):
+			return c.Status(400).JSON(fiber.Map{"error": msg})
+		default:
+			return c.Status(500).JSON(fiber.Map{"error": msg})
+		}
 	}
 
 	return c.Status(201).JSON(resp)
@@ -172,7 +186,7 @@ func (h *Handler) GetPaymentByOrder(c *fiber.Ctx) error {
 	}
 	resp, err := h.svc.GetPaymentByOrder(c.Context(), int64(orderID))
 	if err != nil {
-		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 500, err)
 	}
 	if resp == nil {
 		return c.Status(404).JSON(fiber.Map{"error": "Payment not found for order"})
@@ -198,7 +212,7 @@ func (h *Handler) CompletePayment(c *fiber.Ctx) error {
 
 	resp, err := h.svc.CompletePayment(c.Context(), int64(id), req.Provider, req.ProviderRef, req.TransactionID)
 	if err != nil {
-		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 500, err)
 	}
 
 	return c.JSON(resp)
@@ -219,7 +233,7 @@ func (h *Handler) FailPayment(c *fiber.Ctx) error {
 	}
 
 	if err := h.svc.FailPayment(c.Context(), int64(id), req.Reason); err != nil {
-		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 500, err)
 	}
 
 	return c.JSON(fiber.Map{"message": "Payment marked as failed"})
@@ -237,7 +251,7 @@ func (h *Handler) GetWalletBalance(c *fiber.Ctx) error {
 
 	balance, err := h.svc.GetWalletBalance(c.Context(), customerID)
 	if err != nil {
-		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 500, err)
 	}
 
 	return c.JSON(fiber.Map{"balance": balance})
@@ -256,7 +270,7 @@ func (h *Handler) TopUpWallet(c *fiber.Ctx) error {
 
 	amount, _ := decimal.NewFromString(req.Amount)
 	if err := h.svc.TopUpWallet(c.Context(), req.CustomerID, amount, req.PaymentMethod); err != nil {
-		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 500, err)
 	}
 
 	return c.JSON(fiber.Map{"message": "Wallet topped up successfully"})
@@ -277,7 +291,7 @@ func (h *Handler) GetWalletTransactions(c *fiber.Ctx) error {
 
 	txs, err := h.svc.GetWalletTransactions(c.Context(), customerID, limit, offset)
 	if err != nil {
-		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 500, err)
 	}
 
 	return c.JSON(txs)
@@ -307,7 +321,7 @@ func (h *Handler) RefundPayment(c *fiber.Ctx) error {
 
 	resp, err := h.svc.RefundPayment(c.Context(), int64(id), amount, req.Reason)
 	if err != nil {
-		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 500, err)
 	}
 
 	return c.JSON(resp)
@@ -342,7 +356,7 @@ func (h *Handler) CreateDispute(c *fiber.Ctx) error {
 
 	dispute, err = h.svc.CreateDispute(c.Context(), dispute)
 	if err != nil {
-		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 500, err)
 	}
 
 	return c.Status(201).JSON(dispute)
@@ -356,7 +370,7 @@ func (h *Handler) GetDispute(c *fiber.Ctx) error {
 
 	dispute, err := h.svc.GetDispute(c.Context(), int64(id))
 	if err != nil {
-		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 500, err)
 	}
 	if dispute == nil {
 		return c.Status(404).JSON(fiber.Map{"error": "Dispute not found"})
@@ -380,7 +394,7 @@ func (h *Handler) ListDisputes(c *fiber.Ctx) error {
 
 	disputes, err := h.svc.ListDisputes(c.Context(), customerID, limit, offset)
 	if err != nil {
-		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 500, err)
 	}
 
 	return c.JSON(disputes)
@@ -404,7 +418,7 @@ func (h *Handler) ResolveDispute(c *fiber.Ctx) error {
 
 	err = h.svc.ResolveDispute(c.Context(), int64(id), req.Resolution, req.AdminID)
 	if err != nil {
-		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 500, err)
 	}
 
 	return c.JSON(fiber.Map{"message": "Dispute resolved successfully"})
@@ -426,7 +440,7 @@ func (h *Handler) RejectDispute(c *fiber.Ctx) error {
 
 	err = h.svc.RejectDispute(c.Context(), int64(id), req.Reason, req.AdminID)
 	if err != nil {
-		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 500, err)
 	}
 
 	return c.JSON(fiber.Map{"message": "Dispute rejected successfully"})
@@ -443,7 +457,7 @@ func (h *Handler) HandleWebhook(c *fiber.Ctx) error {
 	}
 
 	if err := h.svc.VerifyAndProcessWebhook(c.Context(), payload, signature, eventType); err != nil {
-		return c.Status(400).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 400, err)
 	}
 
 	return c.JSON(fiber.Map{"message": "Webhook processed successfully"})
@@ -469,7 +483,7 @@ func (h *Handler) CreateSettlementRun(c *fiber.Ctx) error {
 
 	run, err := h.svc.CreateSettlementRun(c.Context(), runDate)
 	if err != nil {
-		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 500, err)
 	}
 
 	return c.Status(201).JSON(run)
@@ -481,7 +495,7 @@ func (h *Handler) ListSettlementRuns(c *fiber.Ctx) error {
 
 	runs, err := h.svc.ListSettlementRuns(c.Context(), limit, offset)
 	if err != nil {
-		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 500, err)
 	}
 
 	return c.JSON(runs)
@@ -495,7 +509,7 @@ func (h *Handler) GetSettlementRun(c *fiber.Ctx) error {
 
 	run, err := h.svc.GetSettlementRun(c.Context(), int64(id))
 	if err != nil {
-		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 500, err)
 	}
 	if run == nil {
 		return c.Status(404).JSON(fiber.Map{"error": "Settlement run not found"})
@@ -512,7 +526,7 @@ func (h *Handler) ProcessSettlementRun(c *fiber.Ctx) error {
 
 	err = h.svc.ProcessSettlementRun(c.Context(), int64(id))
 	if err != nil {
-		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 500, err)
 	}
 
 	return c.JSON(fiber.Map{"message": "Settlement run processed successfully"})
@@ -526,7 +540,7 @@ func (h *Handler) CreateRestaurantSettlement(c *fiber.Ctx) error {
 
 	settlement, err := h.svc.CreateRestaurantSettlement(c.Context(), &req)
 	if err != nil {
-		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 500, err)
 	}
 
 	return c.Status(201).JSON(settlement)
@@ -540,7 +554,7 @@ func (h *Handler) GetRestaurantSettlements(c *fiber.Ctx) error {
 
 	settlements, err := h.svc.GetRestaurantSettlements(c.Context(), int64(runID))
 	if err != nil {
-		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 500, err)
 	}
 
 	return c.JSON(settlements)
@@ -550,7 +564,7 @@ func (h *Handler) GetRestaurantSettlements(c *fiber.Ctx) error {
 func (h *Handler) ListCommissionTiers(c *fiber.Ctx) error {
 	tiers, err := h.svc.ListCommissionTiers(c.Context())
 	if err != nil {
-		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 500, err)
 	}
 	if tiers == nil {
 		tiers = []*payment_domain.CommissionTier{}
@@ -578,7 +592,7 @@ func (h *Handler) CreateCommissionTier(c *fiber.Ctx) error {
 		Active:        true,
 	})
 	if err != nil {
-		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 500, err)
 	}
 	return c.Status(201).JSON(tier)
 }
@@ -587,7 +601,7 @@ func (h *Handler) CreateCommissionTier(c *fiber.Ctx) error {
 func (h *Handler) GetRestaurantCommission(c *fiber.Ctx) error {
 	rate, ok, err := h.svc.GetRestaurantCommission(c.Context(), c.Params("restaurantId"))
 	if err != nil {
-		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 500, err)
 	}
 	return c.JSON(fiber.Map{"restaurant_id": c.Params("restaurantId"), "commission_rate": rate, "configured": ok})
 }
@@ -596,7 +610,7 @@ func (h *Handler) GetRestaurantCommission(c *fiber.Ctx) error {
 func (h *Handler) ListPendingDunning(c *fiber.Ctx) error {
 	runs, err := h.svc.ListPendingDunningRuns(c.Context(), c.QueryInt("limit", 100))
 	if err != nil {
-		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 500, err)
 	}
 	if runs == nil {
 		runs = []*payment_domain.DunningRun{}
@@ -614,7 +628,7 @@ func (h *Handler) CreateDunningRun(c *fiber.Ctx) error {
 	}
 	run, err := h.svc.CreateDunningRun(c.Context(), req.PaymentID)
 	if err != nil {
-		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 500, err)
 	}
 	return c.Status(201).JSON(run)
 }
@@ -635,7 +649,7 @@ func (h *Handler) GetWalletTransactionsCursor(c *fiber.Ctx) error {
 	cursor := int64(c.QueryInt("cursor", 0))
 	txs, err := h.svc.GetWalletTransactionsCursor(c.Context(), customerID, cursor, limit)
 	if err != nil {
-		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 500, err)
 	}
 	var nextCursor int64
 	if len(txs) == limit && limit > 0 {
@@ -655,7 +669,7 @@ func (h *Handler) InternalWalletCredit(c *fiber.Ctx) error {
 		return c.Status(400).JSON(fiber.Map{"error": "customer_id and positive amount are required"})
 	}
 	if err := h.svc.CreditWallet(c.Context(), req.CustomerID, req.Amount, req.Reference); err != nil {
-		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 500, err)
 	}
 	return c.JSON(fiber.Map{"message": "wallet credited", "customer_id": req.CustomerID})
 }
@@ -671,7 +685,7 @@ func (h *Handler) InternalWalletDebit(c *fiber.Ctx) error {
 		return c.Status(400).JSON(fiber.Map{"error": "customer_id and positive amount are required"})
 	}
 	if err := h.svc.DebitWallet(c.Context(), req.CustomerID, req.Amount, req.Reference); err != nil {
-		return c.Status(400).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 400, err)
 	}
 	return c.JSON(fiber.Map{"message": "wallet debited", "customer_id": req.CustomerID})
 }
@@ -692,10 +706,10 @@ func (h *Handler) CreateAndProcessSettlement(c *fiber.Ctx) error {
 	}
 	run, err := h.svc.CreateSettlementRun(c.Context(), runDate)
 	if err != nil {
-		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 500, err)
 	}
 	if err := h.svc.ProcessSettlementRun(c.Context(), run.ID); err != nil {
-		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 500, err)
 	}
 	updated, err := h.svc.GetSettlementRun(c.Context(), run.ID)
 	if err != nil {

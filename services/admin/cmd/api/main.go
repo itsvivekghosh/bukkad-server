@@ -3,6 +3,10 @@ package main
 import (
 	"context"
 	"database/sql"
+	platformmetrics "github.com/bhukkad/platform/metrics"
+	pmiddleware "github.com/bhukkad/platform/middleware"
+	"github.com/bhukkad/platform/observability"
+	"github.com/bhukkad/platform/security"
 	"log/slog"
 	"os"
 	"os/signal"
@@ -28,6 +32,9 @@ import (
 	"github.com/bhukkad/platform/kafka"
 	"github.com/bhukkad/platform/observability/tracing"
 	"github.com/bhukkad/platform/outbox"
+	platformratelimit "github.com/bhukkad/platform/ratelimit"
+	platformRuntime "github.com/bhukkad/platform/runtime"
+	oteltracing "github.com/bhukkad/platform/tracing"
 	"github.com/gofiber/fiber/v2"
 	"github.com/gofiber/fiber/v2/middleware/cors"
 	"github.com/gofiber/fiber/v2/middleware/limiter"
@@ -79,6 +86,9 @@ func kafkaBrokers() []string {
 }
 
 func main() {
+	// Initialize GC tuning for 100K TPS
+	platformRuntime.InitGC()
+
 	ctx := context.Background()
 	dsn := os.Getenv("DATABASE_URL")
 	if dsn == "" {
@@ -86,8 +96,17 @@ func main() {
 		os.Exit(1)
 	}
 	var err error
-	maxConns, minConns := platformdb.PoolBudgetFromEnv("ADMIN_DB_MAX_CONNS", 32, false)
-	db, err = platformdb.NewPoolFromDSN(ctx, dsn, maxConns, minConns)
+	maxConns, minConns := platformdb.PoolBudgetFromEnv("ADMIN_DB_MAX_CONNS", 500, false)
+	db, err = platformdb.NewPoolFromDSNWithConfig(ctx, dsn, platformdb.PoolConfig{
+		MaxConns:          maxConns,
+		MinConns:          minConns,
+		MaxConnLifetime:   30 * time.Minute,
+		MaxConnIdleTime:   5 * time.Minute,
+		PrepareThreshold:  5,
+		StmtCacheSize:     1000,
+		ReadReplicaDSNs:   getReadReplicaDSNs(),
+		ReadReplicaWeight: []int{1, 1, 1},
+	})
 	if err != nil {
 		slog.Error("db connect failed", "error", err)
 		os.Exit(1)
@@ -145,8 +164,10 @@ func main() {
 	})
 	defer redisClient.Close()
 
-	// Initialize cache-aside
-	cacheAside := cache.NewCacheAside(redisClient, "admin", 5*time.Minute)
+	// Initialize multi-level cache (L1 local → L2 Redis → L3 compute)
+	localCache := cache.NewLocalCache(10000, time.Minute, nil)
+	redisCache := cache.NewRedisCache(redisClient, "admin", 5*time.Minute)
+	multiLevelCache := cache.NewMultiLevelCache(localCache, redisCache)
 
 	// Initialize services
 	adminService := service.NewAdminService(
@@ -210,6 +231,15 @@ func main() {
 		slog.Warn("failed to initialize JWKS manager at startup; will retry lazily on first authenticated request", "error", err)
 	}
 
+	// Initialize tracer provider (was previously a no-op global tracer).
+	if os.Getenv("OTLP_ENDPOINT") != "" {
+		if tp, terr := oteltracing.InitTracing(ctx, "admin-service"); terr == nil {
+			defer tp.Shutdown(ctx)
+		} else {
+			slog.Warn("tracing init failed, continuing without", "error", terr)
+		}
+	}
+
 	// Initialize tracer
 	otelTracer := tracing.Tracer("admin-service")
 
@@ -217,9 +247,9 @@ func main() {
 	tracerWrapper := &handlerTracer{Tracer: tracing.Tracer("admin-service")}
 
 	// Initialize handlers
-	authHandler := auth.NewAuthHandler(adminService, cacheAside, tracerWrapper)
+	authHandler := auth.NewAuthHandler(adminService, multiLevelCache, tracerWrapper)
 	fraudHandler := fraud.NewFraudHandler(adminService, tracerWrapper)
-	userHandler := user.NewUserHandler(adminService, cacheAside, tracerWrapper)
+	userHandler := user.NewUserHandler(adminService, multiLevelCache, tracerWrapper)
 	operationsHandler := operations.NewOperationsHandler(adminService)
 	growthHandler := growth.NewGrowthHandler(adminService)
 	dashboardHandler := dashboard.NewDashboardHandler(adminService)
@@ -251,11 +281,19 @@ func main() {
 		WriteTimeout: 30 * time.Second,
 		IdleTimeout:  120 * time.Second,
 	})
+	app.Get("/metrics", observability.FiberMetricsHandler())
+	app.Use(pmiddleware.CorrelationMiddleware())
+	app.Use(pmiddleware.ErrorMiddleware())
 
 	// Middleware
+	app.Use(security.SecurityHeadersMiddleware())
 	app.Use(recover.New())
+	corsOrigins := os.Getenv("CORS_ALLOWED_ORIGINS")
+	if corsOrigins == "" {
+		corsOrigins = "http://localhost:3000"
+	}
 	app.Use(cors.New(cors.Config{
-		AllowOrigins: "*",
+		AllowOrigins: corsOrigins,
 		AllowMethods: "GET,POST,PUT,PATCH,DELETE,OPTIONS",
 		AllowHeaders: "Origin,Content-Type,Accept,Authorization",
 	}))
@@ -264,10 +302,36 @@ func main() {
 		Expiration: 1 * time.Minute,
 	}))
 
+	// Distributed Redis-backed rate limiting (Phase 1E)
+	if os.Getenv("DISTRIBUTED_RATELIMIT_ENABLED") == "true" {
+		app.Use(platformratelimit.MiddlewareWithFailClosed(
+			platformratelimit.NewAdaptiveLimiter(platformratelimit.NewRedisSlidingWindowLimiter(redisClient)),
+			1000, time.Minute, 100*time.Millisecond, false,
+		))
+	}
+
+	// OpenTelemetry Fiber tracing middleware (Phase 2E)
+	app.Use(tracing.FiberTracingMiddleware("admin-service"))
+	adminSLO := platformmetrics.NewSLOTracker(platformmetrics.SLOConfig{Service: "admin-service", Endpoint: "*", Target: 0.999, Window: time.Hour})
+	app.Use(platformmetrics.MetricsMiddleware("admin-service", 10000))
+	app.Use(platformmetrics.SLOMiddleware(adminSLO, "admin-service"))
+
+	// Bluemonday input sanitization (Phase 3B)
+	app.Use(pmiddleware.SanitizeRequestBody(
+		pmiddleware.WithPolicy(pmiddleware.UGCPolicy),
+		pmiddleware.SkipPath("/metrics"),
+		pmiddleware.SkipPath("/health"),
+		pmiddleware.SkipPath("/health/live"),
+		pmiddleware.SkipPath("/health/ready"),
+	))
+
 	// Health check
-	app.Get("/health", func(c *fiber.Ctx) error {
+	healthOK := func(c *fiber.Ctx) error {
 		return c.JSON(fiber.Map{"status": "ok"})
-	})
+	}
+	app.Get("/health", healthOK)
+	app.Get("/health/live", healthOK)
+	app.Get("/health/ready", healthOK)
 
 	// Register routes
 	api := app.Group("/api/v1")
@@ -371,4 +435,16 @@ func main() {
 	}
 
 	slog.Info("server exited")
+}
+
+// getReadReplicaDSNs reads read replica DSNs from environment variables
+func getReadReplicaDSNs() []string {
+	var replicas []string
+	for i := 1; i <= 3; i++ {
+		envVar := "REPLICA_DSN" + string(rune('0'+i))
+		if dsn := os.Getenv(envVar); dsn != "" {
+			replicas = append(replicas, dsn)
+		}
+	}
+	return replicas
 }

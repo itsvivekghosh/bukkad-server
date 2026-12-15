@@ -14,13 +14,13 @@ func NewDemandForecaster() *DemandForecaster {
 }
 
 type DemandForecast struct {
-	RestaurantID  string           `json:"restaurant_id"`
-	Horizon       time.Duration    `json:"horizon"`
-	Granularity   time.Duration    `json:"granularity"`
-	Forecasts     []ForecastPoint  `json:"forecasts"`
-	Confidence    float64          `json:"confidence"`
-	ModelMetrics  map[string]float64 `json:"model_metrics"`
-	GeneratedAt   time.Time        `json:"generated_at"`
+	RestaurantID string             `json:"restaurant_id"`
+	Horizon      time.Duration      `json:"horizon"`
+	Granularity  time.Duration      `json:"granularity"`
+	Forecasts    []ForecastPoint    `json:"forecasts"`
+	Confidence   float64            `json:"confidence"`
+	ModelMetrics map[string]float64 `json:"model_metrics"`
+	GeneratedAt  time.Time          `json:"generated_at"`
 }
 
 type DeliveryDemandForecast struct {
@@ -31,10 +31,10 @@ type DeliveryDemandForecast struct {
 }
 
 type ForecastPoint struct {
-	Timestamp   time.Time `json:"timestamp"`
-	Value       float64   `json:"value"`
-	LowerBound  float64   `json:"lower_bound"`
-	UpperBound  float64   `json:"upper_bound"`
+	Timestamp  time.Time `json:"timestamp"`
+	Value      float64   `json:"value"`
+	LowerBound float64   `json:"lower_bound"`
+	UpperBound float64   `json:"upper_bound"`
 }
 
 type PeakHour struct {
@@ -48,11 +48,11 @@ type TimeSeriesPoint struct {
 }
 
 type ModelForecast struct {
-	Name       string         `json:"name"`
-	Points     []ForecastPoint `json:"points"`
-	Weight     float64        `json:"weight"`
-	RMSE       float64        `json:"rmse"`
-	MAE        float64        `json:"mae"`
+	Name   string          `json:"name"`
+	Points []ForecastPoint `json:"points"`
+	Weight float64         `json:"weight"`
+	RMSE   float64         `json:"rmse"`
+	MAE    float64         `json:"mae"`
 }
 
 func (f *DemandForecaster) ForecastDemand(ctx context.Context, restaurantID string, horizon time.Duration, granularity time.Duration) (*DemandForecast, error) {
@@ -72,13 +72,13 @@ func (f *DemandForecaster) ForecastDemand(ctx context.Context, restaurantID stri
 	metrics := f.calculateModelMetrics(models)
 
 	return &DemandForecast{
-		RestaurantID:   "demo-restaurant",
-		Horizon:        horizon,
-		Granularity:    granularity,
-		Forecasts:      ensemble,
-		Confidence:     confidence,
-		ModelMetrics:   metrics,
-		GeneratedAt:    time.Now(),
+		RestaurantID: "demo-restaurant",
+		Horizon:      horizon,
+		Granularity:  granularity,
+		Forecasts:    ensemble,
+		Confidence:   confidence,
+		ModelMetrics: metrics,
+		GeneratedAt:  time.Now(),
 	}, nil
 }
 
@@ -127,7 +127,7 @@ func (f *DemandForecaster) generateMockTimeSeries() []TimeSeriesPoint {
 			value = base * 0.3
 		}
 		// Add some noise
-		value += float64(time.Now().UnixNano()%100) / 100.0 * 2 - 1
+		value += float64(time.Now().UnixNano()%100)/100.0*2 - 1
 		if value < 0 {
 			value = 0
 		}
@@ -156,7 +156,7 @@ func (f *DemandForecaster) generateMockDeliverySeries() []TimeSeriesPoint {
 		} else {
 			value = base * 0.5
 		}
-		value += float64(time.Now().UnixNano()%100) / 100.0 * 2 - 1
+		value += float64(time.Now().UnixNano()%100)/100.0*2 - 1
 		if value < 0 {
 			value = 0
 		}
@@ -247,10 +247,10 @@ func (f *DemandForecaster) ensembleForecasts(models []ModelForecast) []ForecastP
 
 		if weightSum > 0 {
 			ensemble = append(ensemble, ForecastPoint{
-				Timestamp:   time.Unix(ts, 0),
-				Value:       weightedSum / weightSum,
-				LowerBound:  lowerSum / weightSumBounds,
-				UpperBound:  upperSum / weightSumBounds,
+				Timestamp:  time.Unix(ts, 0),
+				Value:      weightedSum / weightSum,
+				LowerBound: lowerSum / weightSumBounds,
+				UpperBound: upperSum / weightSumBounds,
 			})
 		}
 	}
@@ -308,7 +308,7 @@ func (f *DemandForecaster) naiveForecast(series []TimeSeriesPoint, horizon, gran
 	}
 
 	return ModelForecast{
-		Name:  "naive",
+		Name:   "naive",
 		Points: points,
 		RMSE:   0.3,
 		MAE:    0.25,
@@ -347,7 +347,7 @@ func (f *DemandForecaster) seasonalNaiveForecast(series []TimeSeriesPoint, horiz
 	}
 
 	return ModelForecast{
-		Name:  "seasonal_naive",
+		Name:   "seasonal_naive",
 		Points: points,
 		RMSE:   0.25,
 		MAE:    0.2,
@@ -379,7 +379,7 @@ func (f *DemandForecaster) movingAverageForecast(series []TimeSeriesPoint, horiz
 	}
 
 	return ModelForecast{
-		Name:  fmt.Sprintf("moving_avg_%d", window),
+		Name:   fmt.Sprintf("moving_avg_%d", window),
 		Points: points,
 		RMSE:   0.28,
 		MAE:    0.22,
@@ -410,7 +410,7 @@ func (f *DemandForecaster) exponentialSmoothingForecast(series []TimeSeriesPoint
 	}
 
 	return ModelForecast{
-		Name:  fmt.Sprintf("exp_smoothing_%.2f", alpha),
+		Name:   fmt.Sprintf("exp_smoothing_%.2f", alpha),
 		Points: points,
 		RMSE:   0.26,
 		MAE:    0.21,
@@ -455,7 +455,7 @@ func (f *DemandForecaster) linearTrendForecast(series []TimeSeriesPoint, horizon
 	}
 
 	return ModelForecast{
-		Name:  "linear_trend",
+		Name:   "linear_trend",
 		Points: points,
 		RMSE:   0.27,
 		MAE:    0.22,

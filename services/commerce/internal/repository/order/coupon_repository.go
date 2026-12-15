@@ -67,7 +67,7 @@ func (r *Repository) GetCouponByCode(ctx context.Context, code string) (*order_d
 	ctx, cancel := r.withTimeout(ctx)
 	defer cancel()
 
-	query := `SELECT id, code, description, discount_type, discount_value,
+	query := `SELECT id, code, COALESCE(description, '') AS description, discount_type, discount_value,
 		minimum_order_amount, maximum_discount_amount,
 		usage_limit, used_count, per_user_limit,
 		valid_from, valid_until, active,
@@ -157,7 +157,7 @@ func (r *Repository) ListCoupons(ctx context.Context, filter order_domain.Coupon
 	ctx, cancel := r.withTimeout(ctx)
 	defer cancel()
 
-	query := `SELECT id, code, description, discount_type, discount_value,
+	query := `SELECT id, code, COALESCE(description, '') AS description, discount_type, discount_value,
 		minimum_order_amount, maximum_discount_amount,
 		usage_limit, used_count, per_user_limit,
 		valid_from, valid_until, active,

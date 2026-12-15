@@ -62,6 +62,9 @@ func (h *SupportHandler) ListTickets(c *fiber.Ctx) error {
 	if err != nil {
 		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
 	}
+	if tickets == nil {
+		tickets = []*model.SupportTicket{}
+	}
 	return c.Status(http.StatusOK).JSON(fiber.Map{"data": tickets, "total": total, "page": filter.Page, "size": filter.PageSize})
 }
 
