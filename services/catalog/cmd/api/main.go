@@ -5,6 +5,8 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	pmiddleware "github.com/bhukkad/platform/middleware"
+	"github.com/bhukkad/platform/security"
 	"log/slog"
 	"os"
 	"os/signal"
@@ -17,11 +19,17 @@ import (
 	"github.com/bhukkad/catalog/internal/repository"
 	"github.com/bhukkad/catalog/internal/service"
 	"github.com/bhukkad/platform/auth"
+	"github.com/bhukkad/platform/authz"
 	platformaws "github.com/bhukkad/platform/aws"
 	platformdb "github.com/bhukkad/platform/database"
+	"github.com/bhukkad/platform/datasource"
 	"github.com/bhukkad/platform/kafka"
+	platformmetrics "github.com/bhukkad/platform/metrics"
+	platformmiddleware "github.com/bhukkad/platform/middleware"
 	"github.com/bhukkad/platform/observability/tracing"
 	"github.com/bhukkad/platform/outbox"
+	platformratelimit "github.com/bhukkad/platform/ratelimit"
+	platformRuntime "github.com/bhukkad/platform/runtime"
 	"github.com/gofiber/fiber/v2"
 	"github.com/gofiber/fiber/v2/middleware/cors"
 	"github.com/gofiber/fiber/v2/middleware/limiter"
@@ -58,9 +66,12 @@ func kafkaBrokers() []string {
 }
 
 func main() {
+	// Initialize GC tuning for 100K TPS
+	platformRuntime.InitGC()
+
 	ctx := context.Background()
 
-	catalogMaxConns, catalogMinConns := platformdb.PoolBudgetFromEnv("DB_MAX_CONNS", 25, false)
+	catalogMaxConns, catalogMinConns := platformdb.PoolBudgetFromEnv("DB_MAX_CONNS", 500, false)
 	poolConfig := database.Config{
 		Host:            getEnv("DB_HOST", "localhost"),
 		Port:            getEnvInt("DB_PORT", 5432),
@@ -74,9 +85,19 @@ func main() {
 		MaxConnIdleTime: 5 * time.Minute,
 	}
 	var err error
-	db, err = database.NewPool(ctx, poolConfig)
+	// Retry transient connection failures (e.g. Postgres still accepting
+	// connections during a rolling restart / simultaneous stack startup);
+	// exiting on the first failure left the service down for the whole run.
+	for attempt := 1; attempt <= 15; attempt++ {
+		db, err = database.NewPool(ctx, poolConfig)
+		if err == nil {
+			break
+		}
+		slog.Warn("db connect failed, retrying", "attempt", attempt, "error", err)
+		time.Sleep(2 * time.Second)
+	}
 	if err != nil {
-		slog.Error("db connect failed", "error", err)
+		slog.Error("db connect failed after retries", "error", err)
 		os.Exit(1)
 	}
 	defer db.Close()
@@ -108,7 +129,7 @@ func main() {
 	// Optional read replica for search traffic (DB_REPLICA_HOST etc.).
 	searchDB := db
 	if replicaHost := os.Getenv("DB_REPLICA_HOST"); replicaHost != "" {
-		replicaMax, replicaMin := platformdb.PoolBudgetFromEnv("REPLICA_DB_MAX_CONNS", 32, false)
+		replicaMax, replicaMin := platformdb.PoolBudgetFromEnv("REPLICA_DB_MAX_CONNS", 200, false)
 		replicaCfg := poolConfig
 		replicaCfg.Host = replicaHost
 		replicaCfg.Port = getEnvInt("DB_REPLICA_PORT", poolConfig.Port)
@@ -121,6 +142,7 @@ func main() {
 			searchDB = replicaPool
 			defer replicaPool.Close()
 			slog.Info("catalog search using read replica", "host", replicaHost)
+			db.WithReplicaPool(replicaPool)
 		} else {
 			slog.Warn("failed to connect catalog read replica; falling back to primary", "error", err)
 		}
@@ -171,6 +193,8 @@ func main() {
 		StockReservationRepo:    stockReservationRepo,
 		OutboxClient:            outboxClient,
 		RedisClient:             cacheRedisClient(redisClient),
+		BatchRepo:               repository.NewBatchRepository(db.GetPool()),
+		ExtendedRepository:      extendedRepo,
 	}
 	catalogService := service.NewCatalogServiceExtended(
 		restaurantRepo,
@@ -188,13 +212,15 @@ func main() {
 		logger,
 	)
 
-	// Set extended repository for backward compatibility
-	catalogService.SetExtendedRepository(extendedRepo)
-
-	if awsFactory, err := platformaws.NewClientFactoryFromEnv(ctx); err == nil {
-		catalogService.SetImagePresigner(awsFactory.S3(), getEnv("CATALOG_IMAGE_BUCKET", "catalog-images"))
-	} else {
-		slog.Warn("image presigner unavailable", "error", err)
+	// Only wire the presigner when storage is actually configured;
+	// otherwise GetImageUploadURL must surface ErrImageStorageNotConfigured
+	// (503) rather than failing every presign call with credential errors.
+	if os.Getenv("AWS_REGION") != "" || os.Getenv("AWS_ACCESS_KEY_ID") != "" || os.Getenv("AWS_ENDPOINT_URL") != "" {
+		if awsFactory, err := platformaws.NewClientFactoryFromEnv(ctx); err == nil {
+			catalogService.SetImagePresigner(awsFactory.S3(), getEnv("CATALOG_IMAGE_BUCKET", "catalog-images"))
+		} else {
+			slog.Warn("image presigner unavailable", "error", err)
+		}
 	}
 
 	// Initialize JWKS manager for auth middleware
@@ -225,11 +251,24 @@ func main() {
 
 	// Initialize handler
 	catalogHandler := handler.NewCatalogHandler(catalogService, authSvc, nil, tracer)
+	if os.Getenv("AUTHZ_ENABLED") == "true" {
+		catalogHandler.SetAuthzEngine(authz.NewPolicyEngine(authz.NewRedisPolicyStore(cacheRedisClient(redisClient))))
+		slog.Info("catalog ABAC authorization enabled (Redis policy store)")
+	}
 
 	app := fiber.New(fiber.Config{
 		Prefork:     false, // disabled: prefork multiplies pgx pools xN and re-executes main (extra listeners collide)
 		BodyLimit:   4 * 1024 * 1024,
 		ReadTimeout: 30 * time.Second,
+	})
+	app.Use(pmiddleware.CorrelationMiddleware())
+	app.Use(pmiddleware.ErrorMiddleware())
+	app.Use(security.SecurityHeadersMiddleware())
+	app.Use(func(c *fiber.Ctx) error {
+		if c.Method() == fiber.MethodGet || c.Method() == fiber.MethodHead {
+			c.SetUserContext(datasource.WithReadReplica(c.UserContext()))
+		}
+		return c.Next()
 	})
 	app.Use(recover.New())
 	app.Use(limiter.New(limiter.Config{
@@ -237,6 +276,40 @@ func main() {
 		Expiration: 1 * time.Minute,
 	}))
 	app.Use(cors.New())
+
+	// Distributed Redis-backed rate limiting (Phase 1E)
+	if os.Getenv("DISTRIBUTED_RATELIMIT_ENABLED") == "true" {
+		app.Use(platformratelimit.MiddlewareWithFailClosed(
+			platformratelimit.NewAdaptiveLimiter(platformratelimit.NewRedisSlidingWindowLimiter(redisClient)),
+			1000, time.Minute, 100*time.Millisecond, false,
+		))
+	}
+
+	// OpenTelemetry Fiber tracing middleware (Phase 2E)
+	app.Use(tracing.FiberTracingMiddleware("catalog-service"))
+
+	// Request duration + queue-depth metrics (Phase 6.3)
+	app.Use(platformmetrics.MetricsMiddleware("catalog-service", 10000))
+	catalogSLO := platformmetrics.NewSLOTracker(platformmetrics.SLOConfig{Service: "catalog-service", Endpoint: "*", Target: 0.999, Window: time.Hour})
+	app.Use(platformmetrics.SLOMiddleware(catalogSLO, "catalog-service"))
+
+	// Bluemonday input sanitization (Phase 3B)
+	app.Use(platformmiddleware.SanitizeRequestBody(
+		platformmiddleware.WithPolicy(platformmiddleware.UGCPolicy),
+		platformmiddleware.SkipPath("/metrics"),
+		platformmiddleware.SkipPath("/health/live"),
+		platformmiddleware.SkipPath("/health/ready"),
+		platformmiddleware.SkipPath("/health/detailed"),
+	))
+
+	// Cache warming on startup (Phase 2B)
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		if err := warmCatalogCache(ctx, catalogService); err != nil {
+			slog.Warn("cache warming failed", "error", err)
+		}
+	}()
 
 	app.Get("/metrics", func(c *fiber.Ctx) error {
 		mfs, err := prometheus.DefaultGatherer.Gather()
@@ -265,7 +338,7 @@ func main() {
 	api := app.Group("/api/v1")
 	catalogHandler.RegisterRoutes(api)
 	// Java-path alias without /api/v1 prefix (internal service-to-service).
-	app.Get("/internal/menu/snapshot", catalogHandler.GetInternalMenuSnapshot)
+	app.Get("/internal/menu/snapshot", catalogHandler.InternalHandler.GetInternalMenuSnapshot)
 
 	go func() {
 		slog.Info("starting catalog", "port", "8101")
@@ -311,4 +384,19 @@ func getEnvInt(key string, fallback int) int {
 		}
 	}
 	return fallback
+}
+
+// warmCatalogCache preloads frequently accessed data into the multi-level
+// cache to prevent cold-start stampedes at 100K TPS (Phase 2B).
+func warmCatalogCache(ctx context.Context, svc *service.CatalogService) error {
+	// Warm popular cuisines list
+	if _, err := svc.GetAllCuisines(ctx); err != nil {
+		slog.Warn("failed to warm cuisines cache", "error", err)
+	}
+	// Warm feed
+	if _, err := svc.GetFeed(ctx); err != nil {
+		slog.Warn("failed to warm feed cache", "error", err)
+	}
+	slog.Info("catalog cache warming complete")
+	return nil
 }

@@ -1,6 +1,7 @@
 package order
 
 import (
+	pmiddleware "github.com/bhukkad/platform/middleware"
 	"time"
 
 	order_domain "github.com/bhukkad/commerce/internal/domain/order"
@@ -60,7 +61,7 @@ func (h *GroupOrderHandler) CreateGroupOrder(c *fiber.Ctx) error {
 
 	groupOrder, err = h.svc.CreateGroupOrder(c.Context(), groupOrder)
 	if err != nil {
-		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 500, err)
 	}
 
 	return c.Status(201).JSON(groupOrder)
@@ -74,7 +75,7 @@ func (h *GroupOrderHandler) GetGroupOrder(c *fiber.Ctx) error {
 
 	groupOrder, err := h.svc.GetGroupOrder(c.Context(), int64(id))
 	if err != nil {
-		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 500, err)
 	}
 	if groupOrder == nil {
 		return c.Status(404).JSON(fiber.Map{"error": "Group order not found"})
@@ -108,7 +109,7 @@ func (h *GroupOrderHandler) AddMember(c *fiber.Ctx) error {
 
 	member, err = h.svc.AddMember(c.Context(), member)
 	if err != nil {
-		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 500, err)
 	}
 
 	return c.Status(201).JSON(member)
@@ -122,7 +123,7 @@ func (h *GroupOrderHandler) GetMembers(c *fiber.Ctx) error {
 
 	members, err := h.svc.GetMembers(c.Context(), int64(id))
 	if err != nil {
-		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 500, err)
 	}
 
 	return c.JSON(members)
@@ -136,7 +137,7 @@ func (h *GroupOrderHandler) PlaceGroupOrder(c *fiber.Ctx) error {
 
 	err = h.svc.PlaceGroupOrder(c.Context(), int64(id))
 	if err != nil {
-		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 500, err)
 	}
 
 	return c.JSON(fiber.Map{"message": "Group order placed successfully"})

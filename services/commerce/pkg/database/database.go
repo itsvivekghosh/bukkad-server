@@ -61,11 +61,23 @@ func New(cfg DatabaseConfig) (*Pool, error) {
 		return nil, fmt.Errorf("create pool: %w", err)
 	}
 
-	// Test connection
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	if err := pool.Ping(ctx); err != nil {
-		return nil, fmt.Errorf("ping: %w", err)
+	// Test connection. A single 5s ping is too tight for cold starts
+	// under load (many services connecting at once); retry with a
+	// generous deadline instead of failing the process immediately.
+	var pingErr error
+	for attempt := 0; attempt < 6; attempt++ {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		pingErr = pool.Ping(ctx)
+		cancel()
+		if pingErr == nil {
+			break
+		}
+		if attempt < 5 {
+			time.Sleep(time.Duration(attempt+1) * time.Second)
+		}
+	}
+	if pingErr != nil {
+		return nil, fmt.Errorf("ping: %w", pingErr)
 	}
 
 	return &Pool{pool}, nil
@@ -228,6 +240,46 @@ func Migrate(p *Pool, migrationPath string) error {
 		`CREATE INDEX IF NOT EXISTS idx_payments_idempotency ON payments(idempotency_key)`,
 		`CREATE INDEX IF NOT EXISTS idx_order_items_order_id ON order_items(order_id)`,
 		`CREATE INDEX IF NOT EXISTS idx_order_items_menu_item_id ON order_items(menu_item_id)`,
+		`CREATE TABLE IF NOT EXISTS restaurant_settlements (
+			id BIGSERIAL PRIMARY KEY,
+			settlement_run_id BIGINT NOT NULL,
+			restaurant_id BIGINT NOT NULL,
+			restaurant_uuid UUID,
+			order_count INT NOT NULL DEFAULT 0,
+			gross_amount DECIMAL(15,2) NOT NULL DEFAULT 0,
+			commission DECIMAL(15,2) NOT NULL DEFAULT 0,
+			net_amount DECIMAL(15,2) NOT NULL DEFAULT 0,
+			status VARCHAR(50) NOT NULL DEFAULT 'PENDING',
+			created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW()
+		)`,
+		`ALTER TABLE gift_cards ADD COLUMN IF NOT EXISTS redeemed_at TIMESTAMP WITH TIME ZONE`,
+		`ALTER TABLE gift_cards ADD COLUMN IF NOT EXISTS updated_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()`,
+		`CREATE TABLE IF NOT EXISTS disputes (
+			id BIGSERIAL PRIMARY KEY,
+			payment_id BIGINT, customer_id BIGINT, order_id BIGINT,
+			reason TEXT, status VARCHAR(50), amount DECIMAL(15,2),
+			resolution TEXT,
+			created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(),
+			updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW()
+		)`,
+		`ALTER TABLE delivery_zones ADD COLUMN IF NOT EXISTS created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW()`,
+		`ALTER TABLE delivery_zones ADD COLUMN IF NOT EXISTS center_lat DOUBLE PRECISION`,
+		`ALTER TABLE delivery_zones ADD COLUMN IF NOT EXISTS center_lng DOUBLE PRECISION`,
+		`ALTER TABLE delivery_zones ADD COLUMN IF NOT EXISTS radius_km DOUBLE PRECISION`,
+		`ALTER TABLE group_orders ADD COLUMN IF NOT EXISTS host_user_id BIGINT`,
+		`ALTER TABLE group_orders ADD COLUMN IF NOT EXISTS title TEXT`,
+		`ALTER TABLE group_orders ADD COLUMN IF NOT EXISTS placed_at TIMESTAMPTZ`,
+		`ALTER TABLE group_orders ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ DEFAULT NOW()`,
+		`CREATE TABLE IF NOT EXISTS zone_surge_rules (id BIGSERIAL PRIMARY KEY, zone_id BIGINT, day_of_week INT, start_time TIME, end_time TIME, multiplier NUMERIC(5,2), active BOOLEAN DEFAULT TRUE, created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW())`,
+		`CREATE TABLE IF NOT EXISTS order_delivery_proofs (id BIGSERIAL PRIMARY KEY, order_id BIGINT, agent_id BIGINT, proof_type TEXT, status TEXT, otp_code_hash TEXT, otp_issued_at TIMESTAMP WITH TIME ZONE, otp_expires_at TIMESTAMP WITH TIME ZONE, otp_attempts INT DEFAULT 0, verified_at TIMESTAMP WITH TIME ZONE, photo_storage_key TEXT, photo_uploaded_at TIMESTAMP WITH TIME ZONE, recipient_name TEXT, capture_latitude DOUBLE PRECISION, capture_longitude DOUBLE PRECISION, notes TEXT, created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(), updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW())`,
+		`CREATE TABLE IF NOT EXISTS agent_cod_wallets (
+			id BIGSERIAL PRIMARY KEY,
+			agent_id BIGINT NOT NULL,
+			total_cash_collected DECIMAL(15,2) NOT NULL DEFAULT 0,
+			total_cash_deposited DECIMAL(15,2) NOT NULL DEFAULT 0,
+			last_reconciled_at TIMESTAMP WITH TIME ZONE,
+			created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW()
+		)`,
 	}
 
 	for i, migration := range migrations {

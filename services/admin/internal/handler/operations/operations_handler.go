@@ -3,7 +3,6 @@ package operations
 import (
 	"bytes"
 	"encoding/json"
-	"io"
 	"net/http"
 	"os"
 	"strconv"
@@ -12,6 +11,7 @@ import (
 
 	"github.com/bhukkad/admin/internal/model"
 	"github.com/bhukkad/admin/internal/service"
+	platformhttp "github.com/bhukkad/platform/http"
 	"github.com/gofiber/fiber/v2"
 )
 
@@ -36,6 +36,7 @@ func (h *OperationsHandler) RegisterRoutes(router fiber.Router) {
 	router.Get("/admin/revenue", h.GetRevenue)
 	router.Post("/admin/settlements/run", h.RunSettlements)
 	router.Get("/admin/orders", h.GetAdminOrders)
+	router.Put("/admin/reviews/:id/moderate", h.ModerateReview)
 	router.Post("/admin/notifications/test", h.TestNotification)
 	ops := router.Group("/admin/operations")
 	ops.Get("/dashboard", h.GetDashboard)
@@ -65,6 +66,9 @@ func (h *OperationsHandler) GetFraudEvents(c *fiber.Ctx) error {
 	events, total, err := h.service.ListFraudEvents(ctx, filter)
 	if err != nil {
 		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+	}
+	if events == nil {
+		events = []*model.FraudEvent{}
 	}
 
 	return c.Status(http.StatusOK).JSON(fiber.Map{
@@ -107,18 +111,19 @@ func (h *OperationsHandler) RunSettlements(c *fiber.Ctx) error {
 		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
 	}
 	createReq.Header.Set("Content-Type", "application/json")
-	if authz := c.Get("Authorization"); authz != "" {
-		createReq.Header.Set("Authorization", authz)
+	if h := platformhttp.ServiceAuthHeader("COMMERCE_SERVICE_TOKEN", c.Get("Authorization")); h != "" {
+		createReq.Header.Set("Authorization", h)
+		if fp := c.Get("X-Device-Fingerprint"); fp != "" {
+			createReq.Header.Set("X-Device-Fingerprint", fp)
+		}
 	}
-	createResp, err := http.DefaultClient.Do(createReq)
+	createRespBody, createStatus, createHeader, err := platformhttp.DoBounded(ctx, createReq, 10*time.Second, 1<<20)
 	if err != nil {
-		return c.Status(http.StatusBadGateway).JSON(fiber.Map{"error": err.Error()})
+		return c.Status(http.StatusBadGateway).JSON(fiber.Map{"error": "settlement service unavailable"})
 	}
-	defer createResp.Body.Close()
-	createRespBody, _ := io.ReadAll(createResp.Body)
-	if createResp.StatusCode >= 300 {
-		c.Set("Content-Type", createResp.Header.Get("Content-Type"))
-		return c.Status(createResp.StatusCode).Send(createRespBody)
+	if createStatus >= 300 {
+		c.Set("Content-Type", createHeader.Get("Content-Type"))
+		return c.Status(createStatus).Send(createRespBody)
 	}
 	var run struct {
 		ID int64 `json:"id"`
@@ -130,17 +135,18 @@ func (h *OperationsHandler) RunSettlements(c *fiber.Ctx) error {
 	if err != nil {
 		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
 	}
-	if authz := c.Get("Authorization"); authz != "" {
-		processReq.Header.Set("Authorization", authz)
+	if h := platformhttp.ServiceAuthHeader("COMMERCE_SERVICE_TOKEN", c.Get("Authorization")); h != "" {
+		processReq.Header.Set("Authorization", h)
+		if fp := c.Get("X-Device-Fingerprint"); fp != "" {
+			processReq.Header.Set("X-Device-Fingerprint", fp)
+		}
 	}
-	processResp, err := http.DefaultClient.Do(processReq)
+	processBody, processStatus, processHeader, err := platformhttp.DoBounded(ctx, processReq, 30*time.Second, 1<<20)
 	if err != nil {
-		return c.Status(http.StatusBadGateway).JSON(fiber.Map{"error": err.Error()})
+		return c.Status(http.StatusBadGateway).JSON(fiber.Map{"error": "settlement service unavailable"})
 	}
-	defer processResp.Body.Close()
-	processBody, _ := io.ReadAll(processResp.Body)
-	c.Set("Content-Type", processResp.Header.Get("Content-Type"))
-	return c.Status(processResp.StatusCode).Send(processBody)
+	c.Set("Content-Type", processHeader.Get("Content-Type"))
+	return c.Status(processStatus).Send(processBody)
 }
 
 // GetAdminOrders handles GET /admin/orders.
@@ -168,21 +174,54 @@ func (h *OperationsHandler) TestNotification(c *fiber.Ctx) error {
 		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
 	}
 	req.Header.Set("Content-Type", "application/json")
-	if authz := c.Get("Authorization"); authz != "" {
-		req.Header.Set("Authorization", authz)
+	if h := platformhttp.ServiceAuthHeader("ENGAGEMENT_SERVICE_TOKEN", c.Get("Authorization")); h != "" {
+		req.Header.Set("Authorization", h)
+		if fp := c.Get("X-Device-Fingerprint"); fp != "" {
+			req.Header.Set("X-Device-Fingerprint", fp)
+		}
 	}
-	resp, err := http.DefaultClient.Do(req)
+	respBody, status, header, err := platformhttp.DoBounded(c.Context(), req, 10*time.Second, 1<<20)
 	if err != nil {
-		return c.Status(http.StatusBadGateway).JSON(fiber.Map{"error": err.Error()})
+		return c.Status(http.StatusBadGateway).JSON(fiber.Map{"error": "engagement service unavailable"})
 	}
-	defer resp.Body.Close()
-	respBody, _ := io.ReadAll(resp.Body)
-	c.Set("Content-Type", resp.Header.Get("Content-Type"))
-	return c.Status(resp.StatusCode).Send(respBody)
+	c.Set("Content-Type", header.Get("Content-Type"))
+	return c.Status(status).Send(respBody)
 }
 
 // ProxyCities delegates city management to the identity platform cities
 // API (Java AdminUserOpsController parity via mesh).
+// ModerateReview proxies PUT /admin/reviews/:id/moderate to the catalog
+// service, which owns review moderation (PUT /api/v1/admin/reviews/:id/moderate).
+// The admin service previously 404'd this route, breaking the moderation
+// workflow for any client calling the admin API.
+func (h *OperationsHandler) ModerateReview(c *fiber.Ctx) error {
+	base := os.Getenv("CATALOG_SERVICE_URL")
+	if base == "" {
+		base = "http://catalog-service:8080"
+	}
+	path := "/api/v1/admin/reviews/" + c.Params("id") + "/moderate"
+	if q := c.Context().URI().QueryString(); len(q) > 0 {
+		path += "?" + string(q)
+	}
+	req, err := http.NewRequestWithContext(c.Context(), http.MethodPut, strings.TrimRight(base, "/")+path, bytes.NewReader(c.Body()))
+	if err != nil {
+		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if h := platformhttp.ServiceAuthHeader("CATALOG_SERVICE_TOKEN", c.Get("Authorization")); h != "" {
+		req.Header.Set("Authorization", h)
+		if fp := c.Get("X-Device-Fingerprint"); fp != "" {
+			req.Header.Set("X-Device-Fingerprint", fp)
+		}
+	}
+	body, status, header, err := platformhttp.DoBounded(c.Context(), req, 10*time.Second, 1<<20)
+	if err != nil {
+		return c.Status(http.StatusBadGateway).JSON(fiber.Map{"error": "catalog service unavailable"})
+	}
+	c.Set("Content-Type", header.Get("Content-Type"))
+	return c.Status(status).Send(body)
+}
+
 func (h *OperationsHandler) ProxyCities(c *fiber.Ctx) error {
 	base := os.Getenv("IDENTITY_SERVICE_URL")
 	if base == "" {
@@ -197,15 +236,16 @@ func (h *OperationsHandler) ProxyCities(c *fiber.Ctx) error {
 		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
 	}
 	req.Header.Set("Content-Type", "application/json")
-	if authz := c.Get("Authorization"); authz != "" {
-		req.Header.Set("Authorization", authz)
+	if h := platformhttp.ServiceAuthHeader("IDENTITY_SERVICE_TOKEN", c.Get("Authorization")); h != "" {
+		req.Header.Set("Authorization", h)
+		if fp := c.Get("X-Device-Fingerprint"); fp != "" {
+			req.Header.Set("X-Device-Fingerprint", fp)
+		}
 	}
-	resp, err := http.DefaultClient.Do(req)
+	body, status, header, err := platformhttp.DoBounded(c.Context(), req, 10*time.Second, 1<<20)
 	if err != nil {
-		return c.Status(http.StatusBadGateway).JSON(fiber.Map{"error": err.Error()})
+		return c.Status(http.StatusBadGateway).JSON(fiber.Map{"error": "identity service unavailable"})
 	}
-	defer resp.Body.Close()
-	body, _ := io.ReadAll(resp.Body)
-	c.Set("Content-Type", resp.Header.Get("Content-Type"))
-	return c.Status(resp.StatusCode).Send(body)
+	c.Set("Content-Type", header.Get("Content-Type"))
+	return c.Status(status).Send(body)
 }

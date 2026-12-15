@@ -3,11 +3,26 @@ package redis
 import (
 	"context"
 	"fmt"
+	"os"
 	"sync"
 	"time"
 
 	"github.com/redis/go-redis/v9"
 )
+
+// IdempotencyLuaScript atomically checks for existing key and sets new value if not exists.
+// Returns: (cached_value, hit, error)
+// - hit=true, cached_value != nil: cache hit, return cached value
+// - hit=false, cached_value = nil: cache miss, caller should proceed
+// - error: Redis error
+const IdempotencyLuaScript = `
+local existing = redis.call('GET', KEYS[1])
+if existing then
+    return {1, existing}
+end
+redis.call('SET', KEYS[1], ARGV[1], 'EX', ARGV[2])
+return {0, nil}
+`
 
 // ClientInterface defines the interface for Redis client
 type ClientInterface interface {
@@ -15,6 +30,7 @@ type ClientInterface interface {
 	Set(ctx context.Context, key string, value interface{}, expiration time.Duration) *redis.StatusCmd
 	GetWithCircuitBreaker(ctx context.Context, key string) (*redis.StringCmd, error)
 	SetWithCircuitBreaker(ctx context.Context, key string, value interface{}, expiration time.Duration) (*redis.StatusCmd, error)
+	CheckAndSetIdempotency(ctx context.Context, key string, value []byte, ttl time.Duration) ([]byte, bool, error)
 	Del(ctx context.Context, keys ...string) *redis.IntCmd
 	Exists(ctx context.Context, keys ...string) *redis.IntCmd
 	Expire(ctx context.Context, key string, expiration time.Duration) *redis.BoolCmd
@@ -47,9 +63,9 @@ type CircuitBreaker struct {
 // NewCircuitBreaker creates a new circuit breaker
 func NewCircuitBreaker(maxFailures int, timeout time.Duration) *CircuitBreaker {
 	return &CircuitBreaker{
-		state:     CircuitBreakerClosed,
+		state:       CircuitBreakerClosed,
 		maxFailures: maxFailures,
-		timeout:   timeout,
+		timeout:     timeout,
 	}
 }
 
@@ -121,8 +137,8 @@ func New(cfg RedisConfig) (*Client, error) {
 		Addr:         fmt.Sprintf("%s:%d", cfg.Host, cfg.Port),
 		Password:     cfg.Password,
 		DB:           cfg.DB,
-		PoolSize:     10,
-		MinIdleConns: 2,
+		PoolSize:     envIntOr("REDIS_POOL_SIZE", 200),
+		MinIdleConns: envIntOr("REDIS_MIN_IDLE_CONNS", 50),
 		DialTimeout:  5 * time.Second,
 		ReadTimeout:  3 * time.Second,
 		WriteTimeout: 3 * time.Second,
@@ -135,8 +151,8 @@ func New(cfg RedisConfig) (*Client, error) {
 	}
 
 	return &Client{
-		Client:           client,
-		circuitBreaker:   NewCircuitBreaker(5, 30*time.Second),
+		Client:         client,
+		circuitBreaker: NewCircuitBreaker(5, 30*time.Second),
 	}, nil
 }
 
@@ -187,4 +203,56 @@ func (c *Client) PingError(ctx context.Context) error {
 
 func (c *Client) GetUnderlyingClient() interface{} {
 	return c.Client
+}
+
+// CheckAndSetIdempotency atomically checks for existing key and sets new value if not exists.
+// Returns: (cached_value, hit, error)
+// - hit=true, cached_value != nil: cache hit, return cached value
+// - hit=false, cached_value = nil: cache miss, caller should proceed
+// - error: Redis error
+func (c *Client) CheckAndSetIdempotency(ctx context.Context, key string, value []byte, ttl time.Duration) ([]byte, bool, error) {
+	if !c.circuitBreaker.Allow() {
+		return nil, false, fmt.Errorf("circuit breaker open: redis writes rejected")
+	}
+
+	script := redis.NewScript(IdempotencyLuaScript)
+	ttlSeconds := int(ttl.Seconds())
+	if ttlSeconds <= 0 {
+		ttlSeconds = 86400 // 24 hours default
+	}
+
+	// Execute Lua script
+	result, err := script.Run(ctx, c.Client, []string{key}, value, ttlSeconds).Slice()
+	if err != nil {
+		if err == redis.Nil {
+			return nil, false, nil // Cache miss
+		}
+		c.circuitBreaker.RecordFailure()
+		return nil, false, err
+	}
+	c.circuitBreaker.RecordSuccess()
+
+	// Result is [hit, value] where hit is int64 (0 or 1)
+	if len(result) >= 2 {
+		hitVal, ok := result[0].(int64)
+		if ok && hitVal == 1 {
+			// Cache hit - return existing value
+			if cachedVal, ok := result[1].(string); ok {
+				return []byte(cachedVal), true, nil
+			}
+		}
+	}
+
+	// Cache miss - caller should proceed with creation
+	return nil, false, nil
+}
+
+func envIntOr(key string, def int) int {
+	if v := os.Getenv(key); v != "" {
+		var n int
+		if _, err := fmt.Sscanf(v, "%d", &n); err == nil && n > 0 {
+			return n
+		}
+	}
+	return def
 }

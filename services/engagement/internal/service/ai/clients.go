@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	platformhttp "github.com/bhukkad/platform/http"
 	"io"
 	"net/http"
 	"net/url"
@@ -46,7 +47,7 @@ func (c *httpToolClient) do(ctx context.Context, method, path string, body inter
 	}
 	client := c.client
 	if client == nil {
-		client = &http.Client{Timeout: 10 * time.Second}
+		client = &http.Client{Timeout: 10 * time.Second, Transport: platformhttp.GetSharedTransport()}
 	}
 	resp, err := client.Do(req)
 	if err != nil {

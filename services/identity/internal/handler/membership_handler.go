@@ -2,6 +2,7 @@ package handler
 
 import (
 	"github.com/bhukkad/identity/internal/service"
+	pmiddleware "github.com/bhukkad/platform/middleware"
 	"github.com/gofiber/fiber/v2"
 	"github.com/google/uuid"
 )
@@ -24,7 +25,7 @@ func (h *MembershipHandler) RegisterRoutes(router fiber.Router) {
 func (h *MembershipHandler) GetMembershipPlans(c *fiber.Ctx) error {
 	plans, err := h.platformService.GetMembershipPlans(c.Context())
 	if err != nil {
-		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, fiber.StatusInternalServerError, err)
 	}
 	return c.JSON(fiber.Map{"plans": plans})
 }
@@ -47,7 +48,7 @@ func (h *MembershipHandler) SubscribeMembership(c *fiber.Ctx) error {
 	}
 	sub, err := h.platformService.SubscribeMembership(c.Context(), userID, req.PlanID)
 	if err != nil {
-		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, fiber.StatusBadRequest, err)
 	}
 	return c.Status(fiber.StatusCreated).JSON(sub)
 }

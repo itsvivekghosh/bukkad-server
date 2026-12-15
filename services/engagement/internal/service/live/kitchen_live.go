@@ -170,6 +170,7 @@ func (b *KitchenLiveSseBridge) SSEHandler() fiber.Handler {
 		ch := b.Subscribe(restaurantID, clientID)
 		defer b.Unsubscribe(restaurantID, clientID)
 		
+		done := c.Context().Done()
 		c.Context().SetBodyStreamWriter(func(w *bufio.Writer) {
 			for {
 				select {
@@ -180,7 +181,7 @@ func (b *KitchenLiveSseBridge) SSEHandler() fiber.Handler {
 					if err := w.Flush(); err != nil {
 						return
 					}
-				case <-c.Context().Done():
+				case <-done:
 					return
 				}
 			}

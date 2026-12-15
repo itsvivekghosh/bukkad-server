@@ -39,6 +39,15 @@ func (r *Repository) CreatePayment(ctx context.Context, p *payment.Payment) (*pa
 	return p, nil
 }
 
+// OrderExists reports whether an order row exists (used to reject payments
+// against non-existent orders instead of relying on a legacy FK that most
+// deployments' payments table does not have).
+func (r *Repository) OrderExists(ctx context.Context, orderID int64) (bool, error) {
+	var exists bool
+	err := r.db.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM orders WHERE id = $1)`, orderID).Scan(&exists)
+	return exists, err
+}
+
 func (r *Repository) GetPaymentByID(ctx context.Context, id int64) (*payment.Payment, error) {
 	query := `SELECT id, order_id, customer_id, amount, COALESCE(currency,''), COALESCE(status,''), COALESCE(provider,''), COALESCE(provider_ref,''), created_at, updated_at, COALESCE(purpose,''), COALESCE(payment_method,''), wallet_amount, gateway_amount, COALESCE(transaction_id,''), COALESCE(gateway_order_id,''), COALESCE(gateway_payment_id,''), COALESCE(idempotency_key,''), COALESCE(payment_gateway_response,''), completed_at FROM payments WHERE id = $1`
 	var p payment.Payment
@@ -163,7 +172,7 @@ func (r *Repository) CreateWalletTransaction(ctx context.Context, tx *payment.Wa
 }
 
 func (r *Repository) GetWalletTransactions(ctx context.Context, customerID int64, limit, offset int) ([]*payment.WalletTransaction, error) {
-	query := `SELECT * FROM wallet_transactions WHERE customer_id = $1 ORDER BY created_at DESC LIMIT $2 OFFSET $3`
+	query := `SELECT id, customer_id, type, amount, balance_after, reference, created_at FROM wallet_transactions WHERE customer_id = $1 ORDER BY created_at DESC LIMIT $2 OFFSET $3`
 	rows, err := r.db.Query(ctx, query, customerID, limit, offset)
 	if err != nil {
 		return nil, err
@@ -306,7 +315,7 @@ func (r *Repository) CreateSettlementRun(ctx context.Context, s *payment.Settlem
 }
 
 func (r *Repository) GetSettlementRun(ctx context.Context, id int64) (*payment.SettlementRun, error) {
-	query := `SELECT * FROM settlement_runs WHERE id = $1`
+	query := `SELECT id, run_date, status, total_amount, created_at, updated_at FROM settlement_runs WHERE id = $1`
 	var s payment.SettlementRun
 	err := r.db.QueryRow(ctx, query, id).Scan(&s.ID, &s.RunDate, &s.Status, &s.TotalAmount, &s.CreatedAt, &s.UpdatedAt)
 	if err == pgx.ErrNoRows {
@@ -322,7 +331,7 @@ func (r *Repository) UpdateSettlementRun(ctx context.Context, s *payment.Settlem
 }
 
 func (r *Repository) ListSettlementRuns(ctx context.Context, limit, offset int) ([]*payment.SettlementRun, error) {
-	query := `SELECT * FROM settlement_runs ORDER BY run_date DESC LIMIT $1 OFFSET $2`
+	query := `SELECT id, run_date, status, total_amount, created_at, updated_at FROM settlement_runs ORDER BY run_date DESC LIMIT $1 OFFSET $2`
 	rows, err := r.db.Query(ctx, query, limit, offset)
 	if err != nil {
 		return nil, err
@@ -380,7 +389,7 @@ func (r *Repository) AggregateOrdersByRestaurant(ctx context.Context, runDate ti
 }
 
 func (r *Repository) GetRestaurantSettlements(ctx context.Context, runID int64) ([]*payment.RestaurantSettlement, error) {
-	query := `SELECT * FROM restaurant_settlements WHERE settlement_run_id = $1`
+	query := `SELECT id, settlement_run_id, restaurant_id, restaurant_uuid, order_count, gross_amount, commission, net_amount, status, created_at FROM restaurant_settlements WHERE settlement_run_id = $1`
 	rows, err := r.db.Query(ctx, query, runID)
 	if err != nil {
 		return nil, err
@@ -390,7 +399,7 @@ func (r *Repository) GetRestaurantSettlements(ctx context.Context, runID int64) 
 	var settlements []*payment.RestaurantSettlement
 	for rows.Next() {
 		var s payment.RestaurantSettlement
-		if err := rows.Scan(&s.ID, &s.SettlementRunID, &s.RestaurantID, &s.OrderCount, &s.GrossAmount, &s.Commission, &s.NetAmount, &s.Status, &s.CreatedAt); err != nil {
+		if err := rows.Scan(&s.ID, &s.SettlementRunID, &s.RestaurantID, &s.RestaurantUUID, &s.OrderCount, &s.GrossAmount, &s.Commission, &s.NetAmount, &s.Status, &s.CreatedAt); err != nil {
 			return nil, err
 		}
 		settlements = append(settlements, &s)
@@ -458,15 +467,18 @@ func (r *Repository) GetRiderEarningsSummary(ctx context.Context, agentID int64)
 }
 
 func (r *Repository) CreateCommissionTier(ctx context.Context, c *payment.CommissionTier) (*payment.CommissionTier, error) {
-	query := `INSERT INTO commission_tiers (min_order_count, max_order_count, commission_pct, active, created_at) VALUES ($1,$2,$3,$4,NOW()) RETURNING id, created_at`
-	err := r.db.QueryRow(ctx, query, c.MinOrderCount, c.MaxOrderCount, c.CommissionPct, c.Active).Scan(&c.ID, &c.CreatedAt)
+	query := `INSERT INTO commission_tiers (min_orders, max_orders, commission_rate, is_active) VALUES ($1,$2,$3,$4) RETURNING id`
+	err := r.db.QueryRow(ctx, query, c.MinOrderCount, c.MaxOrderCount, c.CommissionPct, c.Active).Scan(&c.ID)
+	if err == nil && c.CreatedAt.IsZero() {
+		c.CreatedAt = time.Now()
+	}
 	return c, err
 }
 
 // ListWalletTransactionsCursor returns wallet transactions with id < cursor
 // (cursor <= 0 means start from newest), newest first.
 func (r *Repository) ListWalletTransactionsCursor(ctx context.Context, customerID, cursorID int64, limit int) ([]*payment.WalletTransaction, error) {
-	query := `SELECT * FROM wallet_transactions WHERE customer_id = $1 AND ($2 <= 0 OR id < $2) ORDER BY id DESC LIMIT $3`
+	query := `SELECT id, customer_id, type, amount, balance_after, reference, created_at FROM wallet_transactions WHERE customer_id = $1 AND ($2 <= 0 OR id < $2) ORDER BY id DESC LIMIT $3`
 	rows, err := r.db.Query(ctx, query, customerID, cursorID, limit)
 	if err != nil {
 		return nil, err
@@ -525,7 +537,7 @@ func (r *Repository) GetRestaurantCommission(ctx context.Context, restaurantUUID
 }
 
 func (r *Repository) GetCommissionTiers(ctx context.Context) ([]*payment.CommissionTier, error) {
-	query := `SELECT * FROM commission_tiers WHERE active = true ORDER BY min_order_count`
+	query := `SELECT id, min_orders, max_orders, commission_rate, is_active FROM commission_tiers WHERE is_active = true ORDER BY min_orders`
 	rows, err := r.db.Query(ctx, query)
 	if err != nil {
 		return nil, err
@@ -535,7 +547,7 @@ func (r *Repository) GetCommissionTiers(ctx context.Context) ([]*payment.Commiss
 	var tiers []*payment.CommissionTier
 	for rows.Next() {
 		var c payment.CommissionTier
-		if err := rows.Scan(&c.ID, &c.MinOrderCount, &c.MaxOrderCount, &c.CommissionPct, &c.Active, &c.CreatedAt); err != nil {
+		if err := rows.Scan(&c.ID, &c.MinOrderCount, &c.MaxOrderCount, &c.CommissionPct, &c.Active); err != nil {
 			return nil, err
 		}
 		tiers = append(tiers, &c)

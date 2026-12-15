@@ -174,6 +174,12 @@ func (s *EngagementService) ApplyReferral(ctx context.Context, userID, code stri
 }
 
 func (s *EngagementService) GenerateReferralCode(ctx context.Context, userID string) (string, error) {
+	// Idempotent: a user has at most one referral code (user_id is the
+	// PK). Previously a second generate blindly INSERTed and failed with
+	// a raw duplicate-key 500 leaking SQLSTATE text to the client.
+	if existing, err := s.loyaltyRepo.GetReferralCode(ctx, userID); err == nil && existing != nil {
+		return existing.Code, nil
+	}
 	code := generateReferralCode()
 	rc := &repository.ReferralCode{
 		UserID:         userID,

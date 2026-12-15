@@ -7,8 +7,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
+	pmiddleware "github.com/bhukkad/platform/middleware"
 	"net/http"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -18,6 +19,7 @@ import (
 	payment_domain "github.com/bhukkad/commerce/internal/domain/payment"
 	order_service "github.com/bhukkad/commerce/internal/service/order"
 	payment_service "github.com/bhukkad/commerce/internal/service/payment"
+	platformhttp "github.com/bhukkad/platform/http"
 	"github.com/gofiber/fiber/v2"
 	"github.com/jackc/pgx/v5"
 	"github.com/shopspring/decimal"
@@ -240,7 +242,7 @@ func (h *ExtraHandler) CreateTrackingToken(c *fiber.Ctx) error {
 	oid, _ := c.ParamsInt("orderId")
 	token, err := h.svc.GenerateTrackingToken(c.Context(), int64(oid))
 	if err != nil {
-		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 500, err)
 	}
 	return c.JSON(fiber.Map{"token": token, "expiresIn": 3600, "order_id": oid})
 }
@@ -250,7 +252,7 @@ func (h *ExtraHandler) GetRiderLocation(c *fiber.Ctx) error {
 	oid, _ := c.ParamsInt("orderId")
 	location, err := h.svc.GetRiderLocation(c.Context(), int64(oid))
 	if err != nil {
-		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 500, err)
 	}
 	if location == nil {
 		return c.Status(404).JSON(fiber.Map{"error": "Rider location not available"})
@@ -265,7 +267,7 @@ func (h *ExtraHandler) GetInvoice(c *fiber.Ctx) error {
 		if errors.Is(err, pgx.ErrNoRows) || errors.Is(err, sql.ErrNoRows) || strings.Contains(err.Error(), "no rows") {
 			return c.Status(404).JSON(fiber.Map{"error": "invoice not found"})
 		}
-		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 500, err)
 	}
 	return c.JSON(inv)
 }
@@ -287,7 +289,7 @@ func (h *ExtraHandler) GetOrdersByRestaurant(c *fiber.Ctx) error {
 	}
 	orders, err := h.svc.ListOrders(c.Context(), filter)
 	if err != nil {
-		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 500, err)
 	}
 	return c.JSON(orders)
 }
@@ -302,7 +304,7 @@ func (h *ExtraHandler) TrackOrder(c *fiber.Ctx) error {
 		if errors.Is(err, pgx.ErrNoRows) || errors.Is(err, sql.ErrNoRows) || strings.Contains(err.Error(), "not found") {
 			return c.Status(404).JSON(fiber.Map{"error": "order not found"})
 		}
-		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 500, err)
 	}
 	return c.JSON(fiber.Map{"order_id": oid, "status": o.Status, "fulfillment": o.FulfillmentType})
 }
@@ -314,7 +316,7 @@ func (h *ExtraHandler) DeliveryTruthETA(c *fiber.Ctx) error {
 		if errors.Is(err, pgx.ErrNoRows) || errors.Is(err, sql.ErrNoRows) || strings.Contains(err.Error(), "no rows") {
 			return c.Status(404).JSON(fiber.Map{"error": "eta not found"})
 		}
-		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 500, err)
 	}
 	return c.JSON(eta)
 }
@@ -323,7 +325,7 @@ func (h *ExtraHandler) SubmitProofOTP(c *fiber.Ctx) error {
 	oid, _ := c.ParamsInt("orderId")
 	expiresIn, err := h.svc.IssueDeliveryOTP(c.Context(), int64(oid))
 	if err != nil {
-		return c.Status(400).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 400, err)
 	}
 	return c.JSON(fiber.Map{"orderId": oid, "expiresIn": expiresIn})
 }
@@ -336,7 +338,7 @@ func (h *ExtraHandler) ProofPhotoUploadURL(c *fiber.Ctx) error {
 	_ = c.BodyParser(&req)
 	url, err := h.svc.DeliveryProofPhotoUploadPath(c.Context(), int64(oid), req.ContentType)
 	if err != nil {
-		return c.Status(400).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 400, err)
 	}
 	return c.JSON(fiber.Map{"uploadUrl": url, "expiresIn": 900, "contentType": req.ContentType})
 }
@@ -352,7 +354,7 @@ func (h *ExtraHandler) VerifyProof(c *fiber.Ctx) error {
 		otp = req.OTP
 	}
 	if err := h.svc.VerifyDeliveryOTP(c.Context(), int64(oid), otp); err != nil {
-		return c.Status(400).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 400, err)
 	}
 	return c.JSON(fiber.Map{"orderId": oid, "verified": true})
 }
@@ -362,7 +364,7 @@ func (h *ExtraHandler) GetTimeline(c *fiber.Ctx) error {
 	oid, _ := c.ParamsInt("orderId")
 	events, err := h.svc.GetOrderTimeline(c.Context(), int64(oid))
 	if err != nil {
-		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 500, err)
 	}
 	return c.JSON(events)
 }
@@ -371,7 +373,7 @@ func (h *ExtraHandler) SetStatus(c *fiber.Ctx) error {
 	oid, _ := c.ParamsInt("orderId")
 	status := c.Params("status")
 	if err := h.svc.UpdateOrderStatus(c.Context(), int64(oid), order_domain.OrderStatus(status)); err != nil {
-		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 500, err)
 	}
 	return c.JSON(fiber.Map{"message": "status updated", "status": status})
 }
@@ -382,7 +384,7 @@ func (h *ExtraHandler) Reorder(c *fiber.Ctx) error {
 	cid, _ := c.ParamsInt("customerId")
 	resp, err := h.svc.Reorder(c.Context(), int64(past), int64(cid), "reorder:"+strconv.Itoa(past))
 	if err != nil {
-		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 500, err)
 	}
 	return c.Status(201).JSON(resp)
 }
@@ -395,14 +397,14 @@ func (h *ExtraHandler) InternalCharge(c *fiber.Ctx) error {
 		Currency   string `json:"currency"`
 	}
 	if err := c.BodyParser(&req); err != nil {
-		return c.Status(400).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 400, err)
 	}
 	amt, _ := strconv.ParseFloat(req.Amount, 64)
 	p, err := h.paySvc.CreatePayment(c.Context(), &payment_domain.PaymentCreateRequest{
 		CustomerID: req.CustomerID, Amount: decimal.NewFromFloat(amt), Currency: req.Currency,
 	})
 	if err != nil {
-		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 500, err)
 	}
 	return c.Status(201).JSON(p)
 }
@@ -417,7 +419,7 @@ func (h *ExtraHandler) InternalRefund(c *fiber.Ctx) error {
 	amt, _ := decimal.NewFromString(req.Amount)
 	resp, err := h.paySvc.RefundPayment(c.Context(), int64(pid), amt, req.Reason)
 	if err != nil {
-		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 500, err)
 	}
 	return c.JSON(resp)
 }
@@ -427,7 +429,7 @@ func (h *ExtraHandler) ItemFrequencies(c *fiber.Ctx) error {
 	cid, _ := c.ParamsInt("customerId")
 	frequencies, err := h.svc.ItemFrequencies(c.Context(), int64(cid), c.QueryInt("limit", 10))
 	if err != nil {
-		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 500, err)
 	}
 	return c.JSON(frequencies)
 }
@@ -436,7 +438,7 @@ func (h *ExtraHandler) RestaurantAffinities(c *fiber.Ctx) error {
 	cid, _ := c.ParamsInt("customerId")
 	affinities, err := h.svc.RestaurantAffinities(c.Context(), int64(cid), c.QueryInt("limit", 10))
 	if err != nil {
-		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 500, err)
 	}
 	return c.JSON(affinities)
 }
@@ -454,7 +456,7 @@ func (h *ExtraHandler) CoOrdered(c *fiber.Ctx) error {
 	}
 	items, err := h.svc.CoOrdered(c.Context(), int64(cid), itemIDs, c.QueryInt("limit", 10))
 	if err != nil {
-		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 500, err)
 	}
 	return c.JSON(fiber.Map{"items": items})
 }
@@ -467,12 +469,12 @@ func (h *ExtraHandler) LegacyAddToCart(c *fiber.Ctx) error {
 		Quantity   int   `json:"quantity"`
 	}
 	if err := c.BodyParser(&req); err != nil {
-		return c.Status(400).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 400, err)
 	}
 	if _, err := h.svc.AddToCart(c.Context(), resolveCustomerID(c, h.svc, req.CustomerID), &order_domain.CartItem{
 		MenuItemID: req.MenuItemID, Quantity: req.Quantity,
 	}); err != nil {
-		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 500, err)
 	}
 	return c.Status(201).JSON(fiber.Map{"message": "item added", "menu_item_id": req.MenuItemID})
 }
@@ -481,7 +483,7 @@ func (h *ExtraHandler) LegacyGetCart(c *fiber.Ctx) error {
 	cid := resolveCustomerID(c, h.svc, int64(c.QueryInt("customer_id")))
 	cart, err := h.svc.GetCart(c.Context(), cid)
 	if err != nil {
-		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 500, err)
 	}
 	return c.JSON(cart)
 }
@@ -489,7 +491,10 @@ func (h *ExtraHandler) LegacyGetCart(c *fiber.Ctx) error {
 func (h *ExtraHandler) LegacyClearCart(c *fiber.Ctx) error {
 	cid := resolveCustomerID(c, h.svc, int64(c.QueryInt("customer_id")))
 	if err := h.svc.ClearCart(c.Context(), cid); err != nil {
-		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+		if errors.Is(err, order_domain.ErrCartNotFound) {
+			return c.Status(404).JSON(fiber.Map{"error": "cart not found"})
+		}
+		return pmiddleware.RespondError(c, 500, err)
 	}
 	return c.JSON(fiber.Map{"message": "cart cleared"})
 }
@@ -500,10 +505,10 @@ func (h *ExtraHandler) LegacyApplyCoupon(c *fiber.Ctx) error {
 		CouponCode string `json:"coupon_code"`
 	}
 	if err := c.BodyParser(&req); err != nil {
-		return c.Status(400).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 400, err)
 	}
 	if err := h.svc.ApplyCoupon(c.Context(), req.CouponCode, resolveCustomerID(c, h.svc, req.CustomerID), nil); err != nil {
-		return c.Status(400).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 400, err)
 	}
 	return c.JSON(fiber.Map{"message": "coupon applied"})
 }
@@ -517,7 +522,7 @@ func (h *ExtraHandler) LegacyCreateOrder(c *fiber.Ctx) error {
 		IdempotencyKey string         `json:"idempotency_key"`
 	}
 	if err := c.BodyParser(&req); err != nil {
-		return c.Status(400).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 400, err)
 	}
 	resp, err := h.svc.CreateOrder(c.Context(), &order_domain.OrderCreateRequest{
 		CustomerID: resolveCustomerID(c, h.svc, req.CustomerID), RestaurantID: req.RestaurantID,
@@ -525,9 +530,9 @@ func (h *ExtraHandler) LegacyCreateOrder(c *fiber.Ctx) error {
 	})
 	if err != nil {
 		if errors.Is(err, order_service.ErrInvalidOrderRequest) {
-			return c.Status(400).JSON(fiber.Map{"error": err.Error()})
+			return pmiddleware.RespondError(c, 400, err)
 		}
-		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 500, err)
 	}
 	return c.Status(201).JSON(resp)
 }
@@ -536,7 +541,7 @@ func (h *ExtraHandler) MyOrders(c *fiber.Ctx) error {
 	cid := resolveCustomerID(c, h.svc, int64(c.QueryInt("customer_id")))
 	orders, err := h.svc.ListOrders(c.Context(), order_domain.OrderFilter{CustomerID: int64Ptr(cid), Limit: 20})
 	if err != nil {
-		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 500, err)
 	}
 	return c.JSON(orders)
 }
@@ -551,7 +556,7 @@ func (h *ExtraHandler) LegacyGetOrder(c *fiber.Ctx) error {
 		if errors.Is(err, pgx.ErrNoRows) || errors.Is(err, sql.ErrNoRows) || strings.Contains(err.Error(), "not found") {
 			return c.Status(404).JSON(fiber.Map{"error": "order not found"})
 		}
-		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 500, err)
 	}
 	return c.JSON(o)
 }
@@ -563,9 +568,9 @@ func (h *ExtraHandler) LegacyCancelOrder(c *fiber.Ctx) error {
 			return c.Status(404).JSON(fiber.Map{"error": "order not found"})
 		}
 		if errors.Is(err, order_service.ErrOrderNotCancellable) {
-			return c.Status(409).JSON(fiber.Map{"error": err.Error()})
+			return pmiddleware.RespondError(c, 409, err)
 		}
-		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 500, err)
 	}
 	return c.JSON(fiber.Map{"message": "order cancelled"})
 }
@@ -580,12 +585,12 @@ func (h *ExtraHandler) PurchaseGiftCard(c *fiber.Ctx) error {
 		Message        string `json:"message"`
 	}
 	if err := c.BodyParser(&req); err != nil {
-		return c.Status(400).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 400, err)
 	}
 	amt, _ := strconv.ParseFloat(req.Amount, 64)
 	out, err := h.svc.IssueGiftCard(c.Context(), req.CustomerID, amt, req.RecipientEmail, req.RecipientName, req.Message)
 	if err != nil {
-		return c.Status(400).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 400, err)
 	}
 	return c.Status(201).JSON(out)
 }
@@ -597,7 +602,7 @@ func (h *ExtraHandler) MyGiftCards(c *fiber.Ctx) error {
 	}
 	cards, err := h.svc.ListGiftCards(c.Context(), int64(cid))
 	if err != nil {
-		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 500, err)
 	}
 	return c.JSON(cards)
 }
@@ -614,12 +619,12 @@ func (h *ExtraHandler) CreateGroupOrder(c *fiber.Ctx) error {
 		RestaurantID int64 `json:"restaurant_id"`
 	}
 	if err := c.BodyParser(&req); err != nil {
-		return c.Status(400).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 400, err)
 	}
 	go_ := &order_domain.GroupOrder{HostUserID: req.InitiatorID, RestaurantID: req.RestaurantID, Status: "OPEN", CreatedAt: time.Now(), UpdatedAt: time.Now()}
 	out, err := h.svc.CreateGroupOrder(c.Context(), go_)
 	if err != nil {
-		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 500, err)
 	}
 	return c.Status(201).JSON(out)
 }
@@ -628,7 +633,7 @@ func (h *ExtraHandler) GetGroupOrder(c *fiber.Ctx) error {
 	id, _ := c.ParamsInt("groupOrderId")
 	g, err := h.svc.GetGroupOrder(c.Context(), int64(id))
 	if err != nil {
-		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 500, err)
 	}
 	return c.JSON(g)
 }
@@ -641,7 +646,10 @@ func (h *ExtraHandler) InviteGroupOrder(c *fiber.Ctx) error {
 	_ = c.BodyParser(&req)
 	member, err := h.svc.InviteGroupMember(c.Context(), int64(id), req.Phone)
 	if err != nil {
-		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+		if strings.Contains(err.Error(), "no rows") {
+			return c.Status(404).JSON(fiber.Map{"error": "group order not found"})
+		}
+		return pmiddleware.RespondError(c, 500, err)
 	}
 	return c.JSON(member)
 }
@@ -649,7 +657,7 @@ func (h *ExtraHandler) InviteGroupOrder(c *fiber.Ctx) error {
 func (h *ExtraHandler) PlaceGroupOrder(c *fiber.Ctx) error {
 	id, _ := c.ParamsInt("groupOrderId")
 	if err := h.svc.PlaceGroupOrder(c.Context(), int64(id)); err != nil {
-		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 500, err)
 	}
 	return c.JSON(fiber.Map{"message": "group order placed"})
 }
@@ -671,7 +679,7 @@ func (h *ExtraHandler) ListScheduledOrders(c *fiber.Ctx) error {
 	}
 	orders, err := h.svc.ListScheduledOrders(c.Context(), customerID)
 	if err != nil {
-		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 500, err)
 	}
 	if orders == nil {
 		orders = []*order_domain.Order{}
@@ -699,23 +707,24 @@ func (h *ExtraHandler) ExportOrdersProxy(c *fiber.Ctx) error {
 	if base == "" {
 		base = "http://admin-service:8102"
 	}
-	url := strings.TrimRight(base, "/") + "/api/v1/admin/export/orders?customer_id=" + c.Params("customerId")
-	req, err := http.NewRequestWithContext(c.Context(), http.MethodGet, url, nil)
+	u := strings.TrimRight(base, "/") + "/api/v1/admin/export/orders?" + url.Values{"customer_id": {c.Params("customerId")}}.Encode()
+	req, err := http.NewRequestWithContext(c.Context(), http.MethodGet, u, nil)
 	if err != nil {
-		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 500, err)
 	}
-	if authz := c.Get("Authorization"); authz != "" {
-		req.Header.Set("Authorization", authz)
+	if h := platformhttp.ServiceAuthHeader("ADMIN_SERVICE_TOKEN", c.Get("Authorization")); h != "" {
+		req.Header.Set("Authorization", h)
+		if fp := c.Get("X-Device-Fingerprint"); fp != "" {
+			req.Header.Set("X-Device-Fingerprint", fp)
+		}
 	}
-	resp, err := http.DefaultClient.Do(req)
+	body, status, header, err := platformhttp.DoBounded(c.Context(), req, 30*time.Second, 16<<20)
 	if err != nil {
-		return c.Status(502).JSON(fiber.Map{"error": err.Error()})
+		return c.Status(502).JSON(fiber.Map{"error": "export service unavailable"})
 	}
-	defer resp.Body.Close()
-	body, _ := io.ReadAll(resp.Body)
-	c.Set("Content-Type", resp.Header.Get("Content-Type"))
-	c.Set("Content-Disposition", resp.Header.Get("Content-Disposition"))
-	return c.Status(resp.StatusCode).Send(body)
+	c.Set("Content-Type", header.Get("Content-Type"))
+	c.Set("Content-Disposition", header.Get("Content-Disposition"))
+	return c.Status(status).Send(body)
 }
 
 // GetCartSubtotal handles GET /customers/:customerId/cart/subtotal.
@@ -733,7 +742,7 @@ func (h *ExtraHandler) GetCartSubtotal(c *fiber.Ctx) error {
 	}
 	items, err := h.svc.GetCartItems(c.Context(), cart.ID)
 	if err != nil {
-		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 500, err)
 	}
 	if items == nil {
 		items = []*order_domain.CartItem{}
@@ -772,7 +781,7 @@ func (h *ExtraHandler) CancelScheduledOrder(c *fiber.Ctx) error {
 		return c.Status(400).JSON(fiber.Map{"error": "order is not scheduled"})
 	}
 	if err := h.svc.CancelOrder(c.Context(), int64(id), "", "customer"); err != nil {
-		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 500, err)
 	}
 	return c.JSON(fiber.Map{"message": "scheduled order cancelled", "order_id": id})
 }
@@ -792,7 +801,7 @@ func (h *ExtraHandler) ListCustomerDisputes(c *fiber.Ctx) error {
 	}
 	disputes, err := h.paySvc.ListDisputes(c.Context(), customerID, c.QueryInt("limit", 20), c.QueryInt("offset", 0))
 	if err != nil {
-		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 500, err)
 	}
 	if disputes == nil {
 		return c.JSON([]interface{}{})

@@ -1,29 +1,36 @@
 package user
 
 import (
-	"errors"
 	"context"
+	"errors"
 	"net/http"
 	"strconv"
 
 	"github.com/bhukkad/admin/internal/model"
 	"github.com/bhukkad/admin/internal/service"
+	"github.com/bhukkad/platform/audit"
 	"github.com/bhukkad/platform/cache"
 	"github.com/gofiber/fiber/v2"
 	"github.com/google/uuid"
 )
 
 type UserHandler struct {
-	svc    *service.AdminService
-	cache    *cache.CacheAside
-	tracer   interface{ StartSpan(context.Context, string) (interface{}, interface{ End() }) }
+	svc         *service.AdminService
+	cache       *cache.MultiLevelCache
+	auditLogger *audit.Logger
+	tracer      interface {
+		StartSpan(context.Context, string) (interface{}, interface{ End() })
+	}
 }
 
-func NewUserHandler(svc *service.AdminService, cache *cache.CacheAside, tracer interface{ StartSpan(context.Context, string) (interface{}, interface{ End() }) }) *UserHandler {
+func NewUserHandler(svc *service.AdminService, cache *cache.MultiLevelCache, tracer interface {
+	StartSpan(context.Context, string) (interface{}, interface{ End() })
+}) *UserHandler {
 	return &UserHandler{
-		svc:    svc,
-		cache:   cache,
-		tracer:  tracer,
+		svc:         svc,
+		cache:       cache,
+		auditLogger: audit.NewLogger(),
+		tracer:      tracer,
 	}
 }
 
@@ -68,6 +75,7 @@ func (h *UserHandler) CreateAdminUser(c *fiber.Ctx) error {
 		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": err.Error()})
 	}
 
+	h.auditLogger.Log(ctx, "admin_user_created", user.ID.String(), map[string]interface{}{"email": req.Email, "role": req.Role, "ip": c.IP()})
 	return c.Status(http.StatusCreated).JSON(user)
 }
 
@@ -160,6 +168,7 @@ func (h *UserHandler) UpdateAdminUser(c *fiber.Ctx) error {
 		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
 	}
 
+	h.auditLogger.Log(ctx, "admin_user_updated", id.String(), map[string]interface{}{"role": req.Role, "ip": c.IP()})
 	return c.Status(http.StatusOK).JSON(user)
 }
 
@@ -176,6 +185,7 @@ func (h *UserHandler) DeleteAdminUser(c *fiber.Ctx) error {
 		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
 	}
 
+	h.auditLogger.Log(ctx, "admin_user_deleted", id.String(), map[string]interface{}{"ip": c.IP()})
 	return c.Status(http.StatusOK).JSON(fiber.Map{"message": "User deleted"})
 }
 

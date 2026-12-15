@@ -15,12 +15,12 @@ func NewFraudDetector() *FraudDetector {
 }
 
 type FraudAnalysis struct {
-	OrderID              string        `json:"order_id"`
-	RiskScore            float64       `json:"risk_score"`
-	RiskLevel            string        `json:"risk_level"`
-	Signals              []FraudSignal `json:"signals"`
-	RecommendedAction    string        `json:"recommended_action"`
-	AnalyzedAt           time.Time     `json:"analyzed_at"`
+	OrderID           string        `json:"order_id"`
+	RiskScore         float64       `json:"risk_score"`
+	RiskLevel         string        `json:"risk_level"`
+	Signals           []FraudSignal `json:"signals"`
+	RecommendedAction string        `json:"recommended_action"`
+	AnalyzedAt        time.Time     `json:"analyzed_at"`
 }
 
 type FraudSignal struct {
@@ -45,52 +45,52 @@ type CustomerFraudProfile struct {
 }
 
 type FraudDetectorConfig struct {
-	VelocityThreshold       int           `json:"velocity_threshold"`
-	VelocityWindow          time.Duration `json:"velocity_window"`
-	AmountAnomalyThreshold  float64       `json:"amount_anomaly_threshold"`
-	EnableLocationCheck     bool          `json:"enable_location_check"`
-	EnableDeviceCheck       bool          `json:"enable_device_check"`
-	EnablePaymentCheck      bool          `json:"enable_payment_check"`
-	EnableBehaviorCheck     bool          `json:"enable_behavior_check"`
+	VelocityThreshold      int           `json:"velocity_threshold"`
+	VelocityWindow         time.Duration `json:"velocity_window"`
+	AmountAnomalyThreshold float64       `json:"amount_anomaly_threshold"`
+	EnableLocationCheck    bool          `json:"enable_location_check"`
+	EnableDeviceCheck      bool          `json:"enable_device_check"`
+	EnablePaymentCheck     bool          `json:"enable_payment_check"`
+	EnableBehaviorCheck    bool          `json:"enable_behavior_check"`
 }
 
 type Order struct {
-	ID             string    `json:"id"`
-	CustomerID     string    `json:"customer_id"`
-	TotalAmount    float64   `json:"total_amount"`
-	Location       string    `json:"location"`
-	PaymentMethod  string    `json:"payment_method"`
-	DeviceID       string    `json:"device_id"`
-	CreatedAt      time.Time `json:"created_at"`
-	Status         string    `json:"status"`
-	Chargeback     bool      `json:"chargeback"`
+	ID            string    `json:"id"`
+	CustomerID    string    `json:"customer_id"`
+	TotalAmount   float64   `json:"total_amount"`
+	Location      string    `json:"location"`
+	PaymentMethod string    `json:"payment_method"`
+	DeviceID      string    `json:"device_id"`
+	CreatedAt     time.Time `json:"created_at"`
+	Status        string    `json:"status"`
+	Chargeback    bool      `json:"chargeback"`
 }
 
 type Customer struct {
-	ID                string     `json:"id"`
-	AvgOrderValue     float64    `json:"avg_order_value"`
-	KnownLocations    []string   `json:"known_locations"`
-	KnownDevices      []string   `json:"known_devices"`
-	PaymentMethods    []string   `json:"payment_methods"`
+	ID             string   `json:"id"`
+	AvgOrderValue  float64  `json:"avg_order_value"`
+	KnownLocations []string `json:"known_locations"`
+	KnownDevices   []string `json:"known_devices"`
+	PaymentMethods []string `json:"payment_methods"`
 }
 
 func (f *FraudDetector) AnalyzeOrder(ctx context.Context, orderID string) (*FraudAnalysis, error) {
 	order := &Order{
-		ID:             orderID,
-		CustomerID:     "customer-123",
-		TotalAmount:    85.50,
-		Location:       "New York, NY",
-		PaymentMethod:  "credit_card",
-		DeviceID:       "device-456",
-		CreatedAt:      time.Now(),
+		ID:            orderID,
+		CustomerID:    "customer-123",
+		TotalAmount:   85.50,
+		Location:      "New York, NY",
+		PaymentMethod: "credit_card",
+		DeviceID:      "device-456",
+		CreatedAt:     time.Now(),
 	}
 
 	customer := &Customer{
-		ID:                "customer-123",
-		AvgOrderValue:     35.00,
-		KnownLocations:    []string{"New York, NY", "Brooklyn, NY"},
-		KnownDevices:      []string{"device-123", "device-789"},
-		PaymentMethods:    []string{"credit_card", "apple_pay"},
+		ID:             "customer-123",
+		AvgOrderValue:  35.00,
+		KnownLocations: []string{"New York, NY", "Brooklyn, NY"},
+		KnownDevices:   []string{"device-123", "device-789"},
+		PaymentMethods: []string{"credit_card", "apple_pay"},
 	}
 
 	var signals []FraudSignal
@@ -159,12 +159,12 @@ func (f *FraudDetector) AnalyzeOrder(ctx context.Context, orderID string) (*Frau
 	}
 
 	return &FraudAnalysis{
-		OrderID:             orderID,
-		RiskScore:           riskScore,
-		RiskLevel:           riskLevel,
-		Signals:             signals,
-		RecommendedAction:   action,
-		AnalyzedAt:          time.Now(),
+		OrderID:           orderID,
+		RiskScore:         riskScore,
+		RiskLevel:         riskLevel,
+		Signals:           signals,
+		RecommendedAction: action,
+		AnalyzedAt:        time.Now(),
 	}, nil
 }
 
@@ -177,9 +177,9 @@ func (f *FraudDetector) AnalyzeCustomer(ctx context.Context, customerID string) 
 	}
 
 	profile := &CustomerFraudProfile{
-		CustomerID:      customerID,
-		TotalOrders:     len(orders),
-		AnalyzedAt:      time.Now(),
+		CustomerID:  customerID,
+		TotalOrders: len(orders),
+		AnalyzedAt:  time.Now(),
 	}
 
 	if len(orders) == 0 {

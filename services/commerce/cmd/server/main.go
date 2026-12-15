@@ -1,6 +1,7 @@
 package main
 
 import (
+	platformRuntime "github.com/bhukkad/platform/runtime"
 	"context"
 	"fmt"
 	"os"
@@ -19,6 +20,9 @@ import (
 	"github.com/rs/zerolog/log"
 )
 func main() {
+	// Initialize GC tuning for 100K TPS
+	platformRuntime.InitGC()
+
 	fmt.Println("DEBUG: main starting")
 	zerolog.TimeFieldFormat = zerolog.TimeFormatUnix
 	log.Logger = log.Output(zerolog.ConsoleWriter{Out: os.Stderr, TimeFormat: time.RFC3339})

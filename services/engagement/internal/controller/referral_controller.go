@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"strings"
 	"github.com/bhukkad/engagement/internal/service"
 	"github.com/gofiber/fiber/v2"
 )
@@ -58,7 +59,7 @@ func (c *ReferralController) GenerateReferralCode(ctx *fiber.Ctx) error {
 	customerID := ctx.Params("customerId")
 	code, err := c.service.GenerateReferralCode(ctx.Context(), customerID)
 	if err != nil {
-		return ctx.Status(500).JSON(fiber.Map{"error": err.Error()})
+		return ctx.Status(500).JSON(fiber.Map{"error": "failed to generate referral code"})
 	}
 	return ctx.JSON(fiber.Map{"code": code})
 }
@@ -146,8 +147,14 @@ func (c *ReferralController) CreateAffiliate(ctx *fiber.Ctx) error {
 		return ctx.Status(400).JSON(fiber.Map{"error": err.Error()})
 	}
 
+	if req.UserID == "" {
+		return ctx.Status(400).JSON(fiber.Map{"error": "user_id is required"})
+	}
 	rc, err := c.service.CreateAffiliate(ctx.Context(), req.UserID)
 	if err != nil {
+		if strings.Contains(err.Error(), "duplicate key") {
+			return ctx.Status(409).JSON(fiber.Map{"error": "affiliate already exists for user"})
+		}
 		return ctx.Status(500).JSON(fiber.Map{"error": err.Error()})
 	}
 	return ctx.Status(201).JSON(rc)
@@ -171,6 +178,12 @@ func (c *ReferralController) UpdateAffiliate(ctx *fiber.Ctx) error {
 
 	err := c.service.UpdateAffiliate(ctx.Context(), affiliateID, req)
 	if err != nil {
+		if strings.Contains(err.Error(), "no rows") {
+			return ctx.Status(404).JSON(fiber.Map{"error": "affiliate not found"})
+		}
+		if strings.Contains(err.Error(), "only code updates") {
+			return ctx.Status(400).JSON(fiber.Map{"error": err.Error()})
+		}
 		return ctx.Status(500).JSON(fiber.Map{"error": err.Error()})
 	}
 	return ctx.JSON(fiber.Map{"message": "affiliate updated"})
@@ -180,6 +193,9 @@ func (c *ReferralController) DeleteAffiliate(ctx *fiber.Ctx) error {
 	affiliateID := ctx.Params("affiliateId")
 	err := c.service.DeleteAffiliate(ctx.Context(), affiliateID)
 	if err != nil {
+		if strings.Contains(err.Error(), "no rows") {
+			return ctx.Status(404).JSON(fiber.Map{"error": "affiliate not found"})
+		}
 		return ctx.Status(500).JSON(fiber.Map{"error": err.Error()})
 	}
 	return ctx.JSON(fiber.Map{"message": "affiliate deleted"})
@@ -189,6 +205,9 @@ func (c *ReferralController) GetAffiliateStats(ctx *fiber.Ctx) error {
 	affiliateID := ctx.Params("affiliateId")
 	stats, err := c.service.GetAffiliateStats(ctx.Context(), affiliateID)
 	if err != nil {
+		if strings.Contains(err.Error(), "no rows") {
+			return ctx.Status(404).JSON(fiber.Map{"error": "affiliate not found"})
+		}
 		return ctx.Status(500).JSON(fiber.Map{"error": err.Error()})
 	}
 	return ctx.JSON(stats)

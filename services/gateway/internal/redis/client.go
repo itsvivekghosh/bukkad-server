@@ -3,6 +3,7 @@ package redis
 import (
 	"context"
 	"crypto/tls"
+	"crypto/x509"
 	"fmt"
 	"os"
 	"time"
@@ -47,7 +48,7 @@ func DefaultConfig() Config {
 		Port:            getEnvAsInt("REDIS_PORT", 6379),
 		Password:        getEnv("REDIS_PASSWORD", ""),
 		DB:              getEnvAsInt("REDIS_DB", 0),
-		PoolSize:        getEnvAsInt("REDIS_POOL_SIZE", 100),
+		PoolSize:        getEnvAsInt("REDIS_POOL_SIZE", 200),
 		MinIdleConns:    getEnvAsInt("REDIS_MIN_IDLE_CONNS", 25),
 		UseCluster:      getEnv("REDIS_USE_CLUSTER", "false") == "true",
 		ClusterNodes:    getEnv("REDIS_CLUSTER_NODES", ""),
@@ -75,6 +76,27 @@ func NewClient(cfg Config) (*Client, error) {
 
 // newStandaloneClient creates a standalone Redis client
 func newStandaloneClient(cfg Config) (*Client, error) {
+	var tlsConfig *tls.Config
+	if cfg.TLSEnabled {
+		tlsConfig = &tls.Config{
+			MinVersion: tls.VersionTLS12,
+		}
+		if cfg.TLSCAFile != "" {
+			caCert, err := os.ReadFile(cfg.TLSCAFile)
+			if err == nil {
+				caPool := x509.NewCertPool()
+				caPool.AppendCertsFromPEM(caCert)
+				tlsConfig.RootCAs = caPool
+			}
+		}
+		if cfg.TLSCertFile != "" && cfg.TLSKeyFile != "" {
+			cert, err := tls.LoadX509KeyPair(cfg.TLSCertFile, cfg.TLSKeyFile)
+			if err == nil {
+				tlsConfig.Certificates = []tls.Certificate{cert}
+			}
+		}
+	}
+
 	client := redis.NewClient(&redis.Options{
 		Addr:            fmt.Sprintf("%s:%d", cfg.Host, cfg.Port),
 		Password:        cfg.Password,
@@ -87,6 +109,7 @@ func newStandaloneClient(cfg Config) (*Client, error) {
 		MaxRetries:      cfg.MaxRetries,
 		MinRetryBackoff: cfg.MinRetryBackoff,
 		MaxRetryBackoff: cfg.MaxRetryBackoff,
+		TLSConfig:       tlsConfig,
 	})
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -118,8 +141,7 @@ func newClusterClient(cfg Config) (*Client, error) {
 
 	if cfg.TLSEnabled {
 		opts.TLSConfig = &tls.Config{
-			InsecureSkipVerify: cfg.TLSSkipVerify,
-			MinVersion:         tls.VersionTLS12,
+			MinVersion: tls.VersionTLS12,
 		}
 	}
 

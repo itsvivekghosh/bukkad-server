@@ -1,6 +1,8 @@
 package controller
 
 import (
+	"strconv"
+
 	"github.com/bhukkad/engagement/internal/service"
 	"github.com/gofiber/fiber/v2"
 )
@@ -43,6 +45,9 @@ func (c *NotificationController) TestNotification(ctx *fiber.Ctx) error {
 	}
 	if req.UserID == "" || req.Template == "" {
 		return ctx.Status(400).JSON(fiber.Map{"error": "user_id and template are required"})
+	}
+	if _, err := strconv.ParseInt(req.UserID, 10, 64); err != nil {
+		return ctx.Status(400).JSON(fiber.Map{"error": "user_id must be numeric"})
 	}
 
 	if err := c.service.TestNotification(ctx.Context(), req.UserID, req.Channel, req.Template); err != nil {

@@ -2,6 +2,7 @@ package handler
 
 import (
 	"github.com/bhukkad/identity/internal/service"
+	pmiddleware "github.com/bhukkad/platform/middleware"
 	"github.com/gofiber/fiber/v2"
 )
 
@@ -22,7 +23,7 @@ func (h *JwksHandler) RegisterRoutes(router fiber.Router) {
 func (h *JwksHandler) GetJWKS(c *fiber.Ctx) error {
 	jwks, err := h.jwtService.GetJWKS(c.Context())
 	if err != nil {
-		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, fiber.StatusInternalServerError, err)
 	}
 	c.Set("Content-Type", "application/json")
 	c.Set("Cache-Control", "public, max-age=3600")

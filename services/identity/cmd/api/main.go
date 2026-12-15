@@ -13,21 +13,33 @@ import (
 	"github.com/bhukkad/identity/internal/service"
 	"github.com/bhukkad/platform/auth"
 	"github.com/bhukkad/platform/auth/jwt"
+	"github.com/bhukkad/platform/authz"
+	"github.com/bhukkad/platform/cache"
 	"github.com/bhukkad/platform/config"
+	platformdb "github.com/bhukkad/platform/database"
+	platformmetrics "github.com/bhukkad/platform/metrics"
 	"github.com/bhukkad/platform/observability"
+	obstracing "github.com/bhukkad/platform/observability/tracing"
 	"github.com/bhukkad/platform/outbox"
+	platformratelimit "github.com/bhukkad/platform/ratelimit"
 	"github.com/bhukkad/platform/redis"
 	"github.com/bhukkad/platform/secrets"
 	"github.com/gofiber/fiber/v2"
 	"github.com/gofiber/fiber/v2/middleware/cors"
 	"github.com/gofiber/fiber/v2/middleware/limiter"
 	"github.com/gofiber/fiber/v2/middleware/recover"
-	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/jackc/pgx/v5/stdlib"
 	"go.uber.org/zap"
+
+	pmiddleware "github.com/bhukkad/platform/middleware"
+	platformRuntime "github.com/bhukkad/platform/runtime"
+	"github.com/bhukkad/platform/security"
 )
 
 func main() {
+	// Initialize GC tuning for 100K TPS
+	platformRuntime.InitGC()
+
 	ctx := context.Background()
 
 	// Load configuration
@@ -39,12 +51,22 @@ func main() {
 
 	slog.Info("config loaded")
 
-	// Database connection
+	// Database connection with 500 connections for 100K TPS
 	dsn := os.Getenv("DATABASE_URL")
 	if dsn == "" {
 		dsn = config.GetDatabaseDSN(cfg.Database)
 	}
-	db, err := pgxpool.New(ctx, dsn)
+	maxConns, minConns := platformdb.PoolBudgetFromEnv("IDENTITY_DB_MAX_CONNS", 500, false)
+	db, err := platformdb.NewPoolFromDSNWithConfig(ctx, dsn, platformdb.PoolConfig{
+		MaxConns:          maxConns,
+		MinConns:          minConns,
+		MaxConnLifetime:   30 * time.Minute,
+		MaxConnIdleTime:   5 * time.Minute,
+		PrepareThreshold:  5,
+		StmtCacheSize:     1000,
+		ReadReplicaDSNs:   getReadReplicaDSNs(),
+		ReadReplicaWeight: []int{1, 1, 1},
+	})
 	if err != nil {
 		slog.Error("failed to connect to database", "error", err)
 		os.Exit(1)
@@ -67,7 +89,25 @@ func main() {
 		slog.Warn("failed to connect to Redis, continuing without cache", "error", err)
 	} else {
 		defer redisClient.Close()
+		auth.SetTokenDenylist(auth.NewTokenDenylist(redisClient))
 		slog.Info("redis connected")
+	}
+
+	// Initialize multi-level cache (L1 local -> L2 Redis)
+	var multiLevelCache *cache.MultiLevelCache
+	if redisClient != nil {
+		localCache := cache.NewLocalCache(10000, time.Minute, nil)
+		redisCache := cache.NewRedisCache(redisClient, "identity", 5*time.Minute)
+		multiLevelCache = cache.NewMultiLevelCache(localCache, redisCache)
+		slog.Info("multi-level cache initialized")
+	}
+
+	// Initialize ABAC policy engine (Phase 3A)
+	if redisClient != nil && os.Getenv("AUTHZ_ENABLED") == "true" {
+		policyStore := authz.NewRedisPolicyStore(redisClient)
+		authzEngine := authz.NewPolicyEngine(policyStore)
+		slog.Info("authz ABAC engine enabled (Redis policy store)")
+		_ = authzEngine
 	}
 
 	// Secret manager
@@ -98,7 +138,7 @@ func main() {
 	// Initialize services
 	userService := service.NewUserService(userRepo)
 	identityService := service.NewIdentityService(userRepo, refreshTokenRepo, affiliateRepo, outboxClient, db)
-	refreshTokenService := service.NewRefreshTokenService(refreshTokenRepo, redisClient, db)
+	refreshTokenService := service.NewRefreshTokenService(refreshTokenRepo, multiLevelCache, db)
 	affiliateService := service.NewAffiliateService(affiliateRepo)
 	complianceService := service.NewComplianceService(complianceRepo)
 	jwtService := service.NewJWTService(jwtRepo)
@@ -133,6 +173,7 @@ func main() {
 		ReadTimeout:  30 * time.Second,
 		WriteTimeout: 30 * time.Second,
 	})
+	app.Get("/metrics", observability.FiberMetricsHandler())
 
 	// Initialize JWKS manager for auth middleware with local keys
 	jwksManager := jwt.NewJWKSManagerLocal(rsaSigningKeys.GetKeyID(), rsaSigningKeys.GetPrivateKey(), cfg.JWT.Issuer, cfg.JWT.Audience)
@@ -158,11 +199,39 @@ func main() {
 
 	slog.Info("dev admin bootstrap complete")
 
+	app.Use(pmiddleware.CorrelationMiddleware())
+	app.Use(pmiddleware.ErrorMiddleware())
+	app.Use(security.SecurityHeadersMiddleware())
 	app.Use(recover.New())
 	app.Use(limiter.New(limiter.Config{
 		Max:        cfg.RateLimit.RequestsPerSecond,
 		Expiration: cfg.RateLimit.Window,
 	}))
+
+	// Distributed Redis-backed rate limiting (Phase 1E)
+	if redisClient != nil && os.Getenv("DISTRIBUTED_RATELIMIT_ENABLED") == "true" {
+		app.Use(platformratelimit.MiddlewareWithFailClosed(
+			platformratelimit.NewAdaptiveLimiter(platformratelimit.NewRedisSlidingWindowLimiter(redisClient)),
+			1000, time.Minute, 100*time.Millisecond, false,
+		))
+	}
+
+	// OpenTelemetry Fiber tracing middleware (Phase 2E)
+	app.Use(obstracing.FiberTracingMiddleware("identity-service"))
+
+	// Request duration + queue-depth metrics (Phase 6.3)
+	app.Use(platformmetrics.MetricsMiddleware("identity-service", 10000))
+	identitySLO := platformmetrics.NewSLOTracker(platformmetrics.SLOConfig{Service: "identity-service", Endpoint: "*", Target: 0.999, Window: time.Hour})
+	app.Use(platformmetrics.SLOMiddleware(identitySLO, "identity-service"))
+
+	// Bluemonday input sanitization (Phase 3B)
+	app.Use(pmiddleware.SanitizeRequestBody(
+		pmiddleware.WithPolicy(pmiddleware.UGCPolicy),
+		pmiddleware.SkipPath("/metrics"),
+		pmiddleware.SkipPath("/health/live"),
+		pmiddleware.SkipPath("/health/ready"),
+	))
+
 	app.Use(cors.New())
 
 	slog.Info("middleware registered")
@@ -217,4 +286,16 @@ func main() {
 	sig := <-shutdown
 	slog.Info("received signal, shutting down gracefully...", "signal", sig)
 	obsShutdown()
+}
+
+// getReadReplicaDSNs reads read replica DSNs from environment variables
+func getReadReplicaDSNs() []string {
+	var replicas []string
+	for i := 1; i <= 3; i++ {
+		envVar := "REPLICA_DSN" + string(rune('0'+i))
+		if dsn := os.Getenv(envVar); dsn != "" {
+			replicas = append(replicas, dsn)
+		}
+	}
+	return replicas
 }

@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	platformhttp "github.com/bhukkad/platform/http"
 	"io"
 	"net/http"
 	"strings"
@@ -179,7 +180,7 @@ func (w *Watcher) pollRemote(ctx context.Context, endpoints []string) {
 	if interval <= 0 {
 		interval = 30 * time.Second
 	}
-	client := &http.Client{Timeout: 10 * time.Second}
+	client := &http.Client{Timeout: 10 * time.Second, Transport: platformhttp.GetSharedTransport()}
 	lastHash := ""
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()

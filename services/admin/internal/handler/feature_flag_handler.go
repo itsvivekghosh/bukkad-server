@@ -53,6 +53,9 @@ func (h *FeatureFlagHandler) ListFeatureFlags(c *fiber.Ctx) error {
 	if err != nil {
 		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
 	}
+	if flags == nil {
+		flags = []*model.FeatureFlag{}
+	}
 
 	return c.Status(http.StatusOK).JSON(fiber.Map{"data": flags})
 }

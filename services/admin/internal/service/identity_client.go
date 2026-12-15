@@ -9,8 +9,8 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
-	"time"
 
+	platformhttp "github.com/bhukkad/platform/http"
 	"github.com/google/uuid"
 )
 
@@ -29,14 +29,13 @@ func (e *StatusError) Error() string {
 type IdentityMeshClient struct {
 	BaseURL string
 	Token   string
-	Client  *http.Client
 }
 
 func NewIdentityMeshClient(baseURL, token string) *IdentityMeshClient {
 	if strings.TrimSpace(baseURL) == "" {
 		baseURL = "http://identity:8080"
 	}
-	return &IdentityMeshClient{BaseURL: strings.TrimRight(baseURL, "/"), Token: token, Client: &http.Client{Timeout: 10 * time.Second}}
+	return &IdentityMeshClient{BaseURL: strings.TrimRight(baseURL, "/"), Token: token}
 }
 
 func (c *IdentityMeshClient) do(ctx context.Context, method, path string, body interface{}) (map[string]interface{}, error) {
@@ -62,10 +61,8 @@ func (c *IdentityMeshClient) do(ctx context.Context, method, path string, body i
 		req.Header.Set("X-Service-Token", c.Token)
 		req.Header.Set("Authorization", "Bearer "+c.Token)
 	}
-	client := c.Client
-	if client == nil {
-		client = &http.Client{Timeout: 10 * time.Second}
-	}
+	client := platformhttp.GetHTTPClient()
+	defer platformhttp.PutHTTPClient(client)
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, err

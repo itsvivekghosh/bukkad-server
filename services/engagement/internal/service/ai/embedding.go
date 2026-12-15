@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	platformhttp "github.com/bhukkad/platform/http"
 	"io"
 	"math/rand"
 	"net/http"
@@ -26,19 +27,19 @@ func (m *MockEmbeddingProvider) Embed(ctx context.Context, text string) ([]float
 	if text == "" {
 		return nil, errors.New("empty text")
 	}
-	
+
 	// Generate deterministic pseudo-random embedding based on text hash
 	hash := 0
 	for _, c := range text {
 		hash = hash*31 + int(c)
 	}
-	
+
 	r := rand.New(rand.NewSource(int64(hash)))
 	embedding := make([]float32, m.dimension)
 	for i := 0; i < m.dimension; i++ {
 		embedding[i] = r.Float32()*2 - 1 // -1 to 1
 	}
-	
+
 	// Normalize
 	var norm float32
 	for _, v := range embedding {
@@ -50,7 +51,7 @@ func (m *MockEmbeddingProvider) Embed(ctx context.Context, text string) ([]float
 			embedding[i] *= norm
 		}
 	}
-	
+
 	return embedding, nil
 }
 
@@ -72,10 +73,10 @@ func (m *MockEmbeddingProvider) Dimension() int {
 
 // OpenAIEmbeddingProvider calls the OpenAI embeddings API.
 type OpenAIEmbeddingProvider struct {
-	apiKey  string
-	model   string
-	apiURL  string
-	client  *http.Client
+	apiKey string
+	model  string
+	apiURL string
+	client *http.Client
 }
 
 func NewOpenAIEmbeddingProvider(apiKey, model string) *OpenAIEmbeddingProvider {
@@ -86,7 +87,7 @@ func NewOpenAIEmbeddingProvider(apiKey, model string) *OpenAIEmbeddingProvider {
 		apiKey: apiKey,
 		model:  model,
 		apiURL: "https://api.openai.com/v1/embeddings",
-		client: &http.Client{Timeout: 30 * time.Second},
+		client: &http.Client{Timeout: 30 * time.Second, Transport: platformhttp.GetSharedTransport()},
 	}
 }
 
@@ -134,7 +135,7 @@ func (o *OpenAIEmbeddingProvider) EmbedBatch(ctx context.Context, texts []string
 	req.Header.Set("Content-Type", "application/json")
 	client := o.client
 	if client == nil {
-		client = &http.Client{Timeout: 30 * time.Second}
+		client = &http.Client{Timeout: 30 * time.Second, Transport: platformhttp.GetSharedTransport()}
 	}
 	resp, err := client.Do(req)
 	if err != nil {
