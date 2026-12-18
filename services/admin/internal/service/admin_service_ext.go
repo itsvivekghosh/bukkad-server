@@ -95,15 +95,6 @@ func (s *AdminService) EvaluateFeatureFlag(ctx context.Context, key string, user
 	return EvaluateFeatureFlag(flag, userID, role, email), nil
 }
 
-// GetSystemHealthSummary aggregates the latest system health samples.
-func (s *AdminService) GetSystemHealthSummary(ctx context.Context) (*model.SystemHealthSummary, error) {
-	samples, err := s.analyticsRepo.GetSystemHealth(ctx)
-	if err != nil {
-		return nil, err
-	}
-	return AggregateSystemHealth(samples), nil
-}
-
 // GetRestaurantPerformances returns paginated restaurant performance records.
 func (s *AdminService) GetRestaurantPerformances(ctx context.Context, filter model.RestaurantPerformanceFilter) ([]*model.RestaurantPerformance, int64, error) {
 	return s.analyticsRepo.GetRestaurantPerformances(ctx, filter)

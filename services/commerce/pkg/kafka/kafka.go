@@ -113,11 +113,14 @@ func NewProducer(cfg KafkaConfig) (*Producer, error) {
 	writer := &kafka.Writer{
 		Addr:         kafka.TCP(cfg.Brokers...),
 		Topic:        cfg.Topic,
-		Balancer:     &kafka.LeastBytes{},
-		BatchSize:    100,
-		BatchTimeout: 10 * time.Millisecond,
-		RequiredAcks: kafka.RequireOne,
-		Async:        false,
+		Balancer:     &kafka.Murmur2Balancer{},      // Key-based partitioning for ordering
+		BatchSize:    1000,                           // 10x larger batches for throughput
+		BatchBytes:   1024 * 1024,                    // 1MB max batch size
+		BatchTimeout: 5 * time.Millisecond,           // Lower latency
+		RequiredAcks: kafka.RequireAll,               // All in-sync replicas (durable)
+		Async:        true,                           // ASYNC - fire and forget for throughput
+		Compression:  kafka.Snappy,                   // Compression for network efficiency
+		MaxAttempts:  3,
 	}
 
 	// Test connection - skip for local development if using localhost
@@ -166,6 +169,7 @@ func (p *Producer) WriteBatch(ctx context.Context, messages ...Message) error {
 }
 
 func (p *Producer) Close() error {
+	// Close() will block until all buffered messages are flushed or the context is cancelled
 	return p.writer.Close()
 }
 

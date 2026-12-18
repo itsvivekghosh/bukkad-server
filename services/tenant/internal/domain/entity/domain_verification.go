@@ -28,7 +28,7 @@ const (
 type DomainVerification struct {
 	gormx.BaseModel
 	Domain               string             `gorm:"type:varchar(255);uniqueIndex:idx_domain_verification_domain;not null" json:"domain"`
-	TenantID             uuid.UUID          `gorm:"type:uuid;not null;index:idx_domain_verification_tenant" json:"tenant_id"`
+	TenantID             *uuid.UUID         `gorm:"type:uuid;index:idx_domain_verification_tenant" json:"tenant_id,omitempty"`
 	Status               VerificationStatus `gorm:"type:varchar(20);default:'pending';not null;index:idx_domain_verification_status" json:"status"`
 	VerificationMethod   VerificationMethod `gorm:"type:varchar(20);not null" json:"verification_method"`
 	VerificationToken    string             `gorm:"type:varchar(64);not null;uniqueIndex:idx_domain_verification_token" json:"verification_token"`

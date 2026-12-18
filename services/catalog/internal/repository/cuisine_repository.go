@@ -5,6 +5,7 @@ import (
 
 	"github.com/bhukkad/catalog/internal/model"
 	"github.com/bhukkad/catalog/internal/infrastructure/database"
+	"github.com/google/uuid"
 )
 
 // CuisineRepository handles cuisine operations
@@ -48,6 +49,16 @@ func (r *CuisineRepository) GetCuisineByName(ctx context.Context, name string) (
 	
 	var cuisine model.Cuisine
 	err := r.db.GetPool().QueryRow(ctx, query, name).Scan(&cuisine.ID, &cuisine.Name, &cuisine.ImageURL, &cuisine.IsActive, &cuisine.CreatedAt, &cuisine.UpdatedAt)
+	if err != nil {
+		return nil, err
+	}
+	return &cuisine, nil
+}
+
+func (r *CuisineRepository) GetCuisineByID(ctx context.Context, id uuid.UUID) (*model.Cuisine, error) {
+	query := `SELECT id, name, image_url, is_active, created_at, updated_at FROM cuisines WHERE id = $1`
+	var cuisine model.Cuisine
+	err := r.db.GetPool().QueryRow(ctx, query, id).Scan(&cuisine.ID, &cuisine.Name, &cuisine.ImageURL, &cuisine.IsActive, &cuisine.CreatedAt, &cuisine.UpdatedAt)
 	if err != nil {
 		return nil, err
 	}

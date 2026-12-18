@@ -56,7 +56,7 @@ type SocialPost struct {
 	UserID        string
 	Content       string
 	RestaurantID  string
-	MediaURLs     JSONB
+	MediaURLs     []string
 	LikesCount    int
 	CommentsCount int
 	CreatedAt     time.Time
@@ -129,6 +129,22 @@ type LoyaltyPoints struct {
 	UpdatedAt time.Time
 }
 
+type LoyaltyTransaction struct {
+	ID          string
+	UserID      string
+	Type        string
+	Points      int
+	ReferenceID *string
+	CreatedAt   time.Time
+}
+
+type ReferralLeaderboardEntry struct {
+	ReferrerUserID string
+	ReferralCode   string
+	ReferralsCount int
+	BonusAwarded   int
+}
+
 type ReferralCode struct {
 	UserID         string
 	Code           string
@@ -147,19 +163,19 @@ type SurveyResponse struct {
 }
 
 type OrderFromPost struct {
-	ID          string
-	PostID      string
-	UserID      string
-	OrderID     string
+	ID             string
+	PostID         string
+	UserID         string
+	OrderID        string
 	IdempotencyKey string
-	Status      string
-	CreatedAt   time.Time
-	UpdatedAt   time.Time
+	Status         string
+	CreatedAt      time.Time
+	UpdatedAt      time.Time
 }
 
 type LoyaltyReconciliation struct {
-	ID            string
-	UserID        string
+	ID             string
+	UserID         string
 	ExpectedPoints int
 	ActualPoints   int
 	Difference     int
@@ -169,50 +185,50 @@ type LoyaltyReconciliation struct {
 }
 
 type ReferralTracking struct {
-	ID              string
-	ReferrerUserID  string
-	ReferredUserID  string
-	ReferralCode    string
-	Status          string
-	BonusAwarded    int
-	CreatedAt       time.Time
-	CompletedAt     *time.Time
+	ID             string
+	ReferrerUserID string
+	ReferredUserID string
+	ReferralCode   string
+	Status         string
+	BonusAwarded   int
+	CreatedAt      time.Time
+	CompletedAt    *time.Time
 }
 
 type TrendingDish struct {
-	ID              string
-	RestaurantID    string
-	MenuItemID      string
-	DishName        string
-	Score           float64
-	OrderCount      int
-	ViewCount       int
-	PeriodStart     time.Time
-	PeriodEnd       time.Time
-	CreatedAt       time.Time
-	UpdatedAt       time.Time
+	ID           string
+	RestaurantID string
+	MenuItemID   string
+	DishName     string
+	Score        float64
+	OrderCount   int
+	ViewCount    int
+	PeriodStart  time.Time
+	PeriodEnd    time.Time
+	CreatedAt    time.Time
+	UpdatedAt    time.Time
 }
 
 type Attachment struct {
-	ID            string
-	EntityType    string
-	EntityID      string
-	URL           string
-	FileName      string
-	FileSize      int64
-	MimeType      string
-	UploadedBy    string
-	CreatedAt     time.Time
+	ID         string
+	EntityType string
+	EntityID   string
+	URL        string
+	FileName   string
+	FileSize   int64
+	MimeType   string
+	UploadedBy string
+	CreatedAt  time.Time
 }
 
 type SupportTicket struct {
-	ID          int64
-	UserID      *int64
-	Subject     string
-	Status      string
-	Priority    string
-	AssignedTo  *string
-	CreatedAt   time.Time
-	UpdatedAt   time.Time
-	ClosedAt    *time.Time
+	ID         int64
+	UserID     *int64
+	Subject    string
+	Status     string
+	Priority   string
+	AssignedTo *string
+	CreatedAt  time.Time
+	UpdatedAt  time.Time
+	ClosedAt   *time.Time
 }

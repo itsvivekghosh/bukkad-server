@@ -117,8 +117,7 @@ func NewRedisClient(cfg config.RedisConfig) (RedisClient, error) {
 	var tlsConfig *tls.Config
 	if cfg.TLSEnabled {
 		tlsConfig = &tls.Config{
-			MinVersion:         tls.VersionTLS12,
-			InsecureSkipVerify: cfg.TLSSkipVerify,
+			MinVersion: tls.VersionTLS12,
 		}
 	}
 

@@ -1,18 +1,23 @@
 package channel
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
+	"net/http"
 
 	"github.com/bhukkad/notification/internal/domain"
 )
 
 type PushChannel struct {
-	fcmServerKey   string
-	apnsKeyID      string
-	apnsTeamID     string
+	fcmServerKey string
+	apnsKeyID    string
+	apnsTeamID   string
 	apnsPrivateKey string
-	apnsTopic      string
+	apnsTopic    string
+	client       *http.Client
+	channelType  domain.ChannelType
 }
 
 func NewPushChannel(fcmServerKey, apnsKeyID, apnsTeamID, apnsPrivateKey, apnsTopic string) *PushChannel {
@@ -22,35 +27,80 @@ func NewPushChannel(fcmServerKey, apnsKeyID, apnsTeamID, apnsPrivateKey, apnsTop
 		apnsTeamID:     apnsTeamID,
 		apnsPrivateKey: apnsPrivateKey,
 		apnsTopic:      apnsTopic,
+		client:         &http.Client{},
+		channelType:    domain.ChannelPush,
 	}
 }
 
 func (c *PushChannel) Send(ctx context.Context, notification *domain.Notification) error {
 	if notification.Recipient.DeviceToken == "" {
-		return fmt.Errorf("device token required for push notification")
+		return fmt.Errorf("recipient device token is required")
 	}
 
-	// Determine platform (FCM for Android, APNs for iOS)
-	if notification.Recipient.Platform == "android" || notification.Recipient.Platform == "" {
+	switch notification.Recipient.Platform {
+	case "android", "Android":
+		return c.sendFCM(ctx, notification)
+	case "ios", "iOS":
+		return c.sendAPNS(ctx, notification)
+	case "web", "Web":
+		return c.sendWebPush(ctx, notification)
+	default:
 		return c.sendFCM(ctx, notification)
 	}
-	return c.sendAPNs(ctx, notification)
 }
 
 func (c *PushChannel) sendFCM(ctx context.Context, notification *domain.Notification) error {
-	// In production, use FCM HTTP v1 API
-	// For now, return success
+	if c.fcmServerKey == "" {
+		return fmt.Errorf("FCM server key not configured")
+	}
+
+	payload := map[string]interface{}{
+		"to": notification.Recipient.DeviceToken,
+		"notification": map[string]string{
+			"title": notification.Subject,
+			"body":  notification.Body,
+		},
+		"data": notification.Data,
+	}
+
+	body, err := json.Marshal(payload)
+	if err != nil {
+		return fmt.Errorf("failed to marshal FCM payload: %w", err)
+	}
+
+	req, err := http.NewRequestWithContext(ctx, "POST", "https://fcm.googleapis.com/fcm/send", bytes.NewReader(body))
+	if err != nil {
+		return fmt.Errorf("failed to create FCM request: %w", err)
+	}
+
+	req.Header.Set("Authorization", "key="+c.fcmServerKey)
+	req.Header.Set("Content-Type", "application/json")
+
+	resp, err := c.client.Do(req)
+	if err != nil {
+		return fmt.Errorf("failed to send FCM request: %w", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode >= http.StatusBadRequest {
+		return fmt.Errorf("FCM error: status=%d", resp.StatusCode)
+	}
+
 	return nil
 }
 
-func (c *PushChannel) sendAPNs(ctx context.Context, notification *domain.Notification) error {
-	// APNs implementation would use the APNs HTTP/2 API
-	// For now, return success
-	return nil
+func (c *PushChannel) sendAPNS(ctx context.Context, notification *domain.Notification) error {
+	// APNS implementation would require JWT token generation with the private key
+	// This is a simplified version - in production you'd use a proper APNS library
+	return fmt.Errorf("APNS not fully implemented")
+}
+
+func (c *PushChannel) sendWebPush(ctx context.Context, notification *domain.Notification) error {
+	// Web Push implementation would require VAPID keys
+	return fmt.Errorf("Web Push not fully implemented")
 }
 
 func (c *PushChannel) SendBatch(ctx context.Context, notifications []*domain.Notification) error {
-	// Batch send would use FCM multicast or APNs batch
 	for _, n := range notifications {
 		if err := c.Send(ctx, n); err != nil {
 			return err
@@ -60,10 +110,10 @@ func (c *PushChannel) SendBatch(ctx context.Context, notifications []*domain.Not
 }
 
 func (c *PushChannel) ChannelType() domain.ChannelType {
-	return domain.ChannelPush
+	return c.channelType
 }
 
 func (c *PushChannel) HealthCheck(ctx context.Context) error {
-	// Check FCM/APNs connectivity
+	// Health check for push channels
 	return nil
 }

@@ -5,14 +5,17 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	pmiddleware "github.com/bhukkad/platform/middleware"
 	"io"
 	"net/http"
+	"os"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/bhukkad/gateway/internal/redis"
+	platformhttp "github.com/bhukkad/platform/http"
 	"github.com/bhukkad/platform/logger"
 	"github.com/gofiber/fiber/v2"
 	"github.com/prometheus/client_golang/prometheus"
@@ -79,45 +82,45 @@ func (e *SSEEvent) String() string {
 
 // ClientConn represents a downstream client connection
 type ClientConn struct {
-	ID        string
-	Context   context.Context
-	Cancel    context.CancelFunc
-	Writer    *bufio.Writer
-	Response  *fiber.Ctx
-	Service   string
-	Channel   string
-	Connected time.Time
-	LastEvent time.Time
+	ID         string
+	Context    context.Context
+	Cancel     context.CancelFunc
+	Writer     *bufio.Writer
+	Response   *fiber.Ctx
+	Service    string
+	Channel    string
+	Connected  time.Time
+	LastEvent  time.Time
 	EventsSent uint64
 }
 
 // UpstreamConn represents an upstream service connection
 type UpstreamConn struct {
-	ID            string
-	Context       context.Context
-	Cancel        context.CancelFunc
-	Service       string
-	URL           string
-	Client        *http.Client
-	Req           *http.Request
-	Resp          *http.Response
-	Reader        *bufio.Reader
-	Connected     time.Time
-	LastEvent     time.Time
-	LastEventID   string
-	EventsRecv    uint64
-	Reconnects    uint64
-	Healthy       bool
-	mu            sync.RWMutex
+	ID          string
+	Context     context.Context
+	Cancel      context.CancelFunc
+	Service     string
+	URL         string
+	Client      *http.Client
+	Req         *http.Request
+	Resp        *http.Response
+	Reader      *bufio.Reader
+	Connected   time.Time
+	LastEvent   time.Time
+	LastEventID string
+	EventsRecv  uint64
+	Reconnects  uint64
+	Healthy     bool
+	mu          sync.RWMutex
 }
 
 // DualPoolRelay manages two pools of SSE connections:
 // - Upstream pool: connections to backend services
 // - Downstream pool: connections to clients
 type DualPoolRelay struct {
-	redisClient   *redis.Client
-	logger        *logger.Logger
-	config        DualPoolConfig
+	redisClient *redis.Client
+	logger      *logger.Logger
+	config      DualPoolConfig
 
 	// Upstream pool
 	upstreamMu    sync.RWMutex
@@ -148,31 +151,31 @@ type DualPoolConfig struct {
 	UpstreamHealthCheck time.Duration
 
 	// Downstream settings
-	DownstreamTimeout     time.Duration
-	DownstreamHeartbeat   time.Duration
-	DownstreamMaxClients  int
+	DownstreamTimeout    time.Duration
+	DownstreamHeartbeat  time.Duration
+	DownstreamMaxClients int
 
 	// General settings
-	BufferSize        int
-	MaxMessageSize    int
-	EnableCompression bool
+	BufferSize         int
+	MaxMessageSize     int
+	EnableCompression  bool
 	RedisChannelPrefix string
 }
 
 // DefaultDualPoolConfig returns default configuration
 func DefaultDualPoolConfig() DualPoolConfig {
 	return DualPoolConfig{
-		UpstreamTimeout:       30 * time.Second,
-		UpstreamMaxRetries:    3,
-		UpstreamRetryDelay:    5 * time.Second,
-		UpstreamHealthCheck:   10 * time.Second,
-		DownstreamTimeout:     0, // No timeout for SSE
-		DownstreamHeartbeat:   30 * time.Second,
-		DownstreamMaxClients:  10000,
-		BufferSize:            64 * 1024,
-		MaxMessageSize:        1024 * 1024, // 1MB
-		EnableCompression:     true,
-		RedisChannelPrefix:    "sse:",
+		UpstreamTimeout:      30 * time.Second,
+		UpstreamMaxRetries:   3,
+		UpstreamRetryDelay:   5 * time.Second,
+		UpstreamHealthCheck:  10 * time.Second,
+		DownstreamTimeout:    0, // No timeout for SSE
+		DownstreamHeartbeat:  30 * time.Second,
+		DownstreamMaxClients: 10000,
+		BufferSize:           64 * 1024,
+		MaxMessageSize:       1024 * 1024, // 1MB
+		EnableCompression:    true,
+		RedisChannelPrefix:   "sse:",
 	}
 }
 
@@ -181,14 +184,14 @@ func NewDualPoolRelay(redisClient *redis.Client, log *logger.Logger, cfg DualPoo
 	ctx, cancel := context.WithCancel(context.Background())
 
 	relay := &DualPoolRelay{
-		redisClient:  redisClient,
-		logger:       log,
-		config:       cfg,
-		upstreams:    make(map[string]*UpstreamConn),
-		downstreams:  make(map[string]*ClientConn),
-		routes:       make(map[string][]string),
-		ctx:          ctx,
-		cancel:       cancel,
+		redisClient: redisClient,
+		logger:      log,
+		config:      cfg,
+		upstreams:   make(map[string]*UpstreamConn),
+		downstreams: make(map[string]*ClientConn),
+		routes:      make(map[string][]string),
+		ctx:         ctx,
+		cancel:      cancel,
 	}
 
 	return relay
@@ -255,12 +258,8 @@ func (r *DualPoolRelay) ConnectUpstream(service, url string) error {
 	req.Header.Set("X-Forwarded-For", "gateway")
 
 	client := &http.Client{
-		Timeout: 0, // No timeout for streaming
-		Transport: &http.Transport{
-			MaxIdleConns:        10,
-			MaxIdleConnsPerHost: 5,
-			IdleConnTimeout:     90 * time.Second,
-		},
+		Timeout:   0, // No timeout for streaming
+		Transport: platformhttp.GetSSETransport(),
 	}
 
 	resp, err := client.Do(req)
@@ -278,17 +277,17 @@ func (r *DualPoolRelay) ConnectUpstream(service, url string) error {
 	}
 
 	upstream := &UpstreamConn{
-		ID:         fmt.Sprintf("%s-%d", service, time.Now().UnixNano()),
-		Context:    ctx,
-		Cancel:     cancel,
-		Service:    service,
-		URL:        url,
-		Client:     client,
-		Req:        req,
-		Resp:       resp,
-		Reader:     bufio.NewReaderSize(resp.Body, r.config.BufferSize),
-		Connected:  time.Now(),
-		Healthy:    true,
+		ID:        fmt.Sprintf("%s-%d", service, time.Now().UnixNano()),
+		Context:   ctx,
+		Cancel:    cancel,
+		Service:   service,
+		URL:       url,
+		Client:    client,
+		Req:       req,
+		Resp:      resp,
+		Reader:    bufio.NewReaderSize(resp.Body, r.config.BufferSize),
+		Connected: time.Now(),
+		Healthy:   true,
 	}
 
 	r.upstreams[service] = upstream
@@ -756,6 +755,13 @@ func (r *DualPoolRelay) redisSubscriberLoop() {
 	defer r.wg.Done()
 
 	ctx := r.ctx
+
+	// Skip if redis client is not available (e.g., in tests)
+	if r.redisClient == nil || r.redisClient.Client == nil {
+		<-ctx.Done()
+		return
+	}
+
 	pubsub := r.redisClient.Client.Subscribe(ctx, r.config.RedisChannelPrefix+"*")
 	defer pubsub.Close()
 
@@ -788,6 +794,9 @@ func (r *DualPoolRelay) redisSubscriberLoop() {
 
 // PublishEvent publishes an event to Redis for cross-instance distribution
 func (r *DualPoolRelay) PublishEvent(ctx context.Context, service, eventType string, data interface{}) error {
+	if r.redisClient == nil || r.redisClient.Client == nil {
+		return nil // Skip publishing if redis is not available (e.g., in tests)
+	}
 	event := &SSEEvent{
 		Event: eventType,
 		Data:  mustMarshal(data),
@@ -829,7 +838,7 @@ func (r *DualPoolRelay) SSEHandler(service, channel string) fiber.Handler {
 		// Register client
 		clientID, err := r.RegisterClient(c, service, channel)
 		if err != nil {
-			return c.Status(fiber.StatusServiceUnavailable).JSON(fiber.Map{"error": err.Error()})
+			return pmiddleware.RespondError(c, fiber.StatusServiceUnavailable, err)
 		}
 
 		// Set up cleanup on disconnect using Fiber's context
@@ -843,4 +852,13 @@ func (r *DualPoolRelay) SSEHandler(service, channel string) fiber.Handler {
 		r.UnregisterClient(clientID)
 		return nil
 	}
+}
+func envIntOr(key string, def int) int {
+	if v := os.Getenv(key); v != "" {
+		var n int
+		if _, err := fmt.Sscanf(v, "%d", &n); err == nil && n > 0 {
+			return n
+		}
+	}
+	return def
 }

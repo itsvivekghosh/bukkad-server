@@ -4,6 +4,7 @@ use (
 	./gen/go
 	./platform
 	./services/admin
+	./services/admin/integration_test
 	./services/auth
 	./services/catalog
 	./services/commerce

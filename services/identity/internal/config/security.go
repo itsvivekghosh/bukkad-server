@@ -105,7 +105,7 @@ func SetupRateLimiter(secCfg *SecurityConfig, redisClient *redis.Client) fiber.H
 	}
 }
 
-func InitializeRsaSigningKeys(secCfg *SecurityConfig, secretManager secrets.SecretManager) (*service.RsaSigningKeys, error) {
+func InitializeRsaSigningKeys(secCfg *SecurityConfig, secretManager *secrets.SecretsManager) (*service.RsaSigningKeys, error) {
 	// This would be initialized in main.go with proper dependencies
 	return nil, nil
 }

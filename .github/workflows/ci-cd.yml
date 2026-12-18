@@ -1,0 +1,180 @@
+name: CI/CD Pipeline with SonarQube
+
+on:
+  push:
+    branches: [main, develop]
+  pull_request:
+    branches: [main, develop]
+
+# Cancel superseded runs on the same ref.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  GO_VERSION_FILE: gen/go/go.mod
+  TESTCONTAINERS_RYUK_DISABLED: "true"
+
+permissions:
+  contents: read
+
+jobs:
+  unit-coverage:
+    name: Unit tests + coverage (all modules)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # shallow clones cannot be analysed by SonarQube
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: ${{ env.GO_VERSION_FILE }}
+          cache: true
+
+      - name: Unit tests with merged coverage
+        env:
+          RUN_JUNIT: "1"
+          # Hard gates. COVERAGE_MIN applies to product code (generated
+          # protobuf modules are excluded, matching the SonarQube
+          # denominator). COVERAGE_MIN_PER_MODULE additionally requires every
+          # individual module to meet the bar, so one module cannot hide
+          # behind another's surplus.
+          COVERAGE_MIN: ${{ vars.COVERAGE_MIN || '100' }}
+          COVERAGE_MIN_PER_MODULE: ${{ vars.COVERAGE_MIN_PER_MODULE || '100' }}
+        run: ./scripts/test-coverage.sh
+
+      - name: Upload coverage + JUnit reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage-reports
+          path: |
+            coverage.out
+            coverage-product.out
+            reports/
+          if-no-files-found: warn
+          retention-days: 14
+
+  integration:
+    name: Integration tests (testcontainers)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: ${{ env.GO_VERSION_FILE }}
+          cache: true
+
+      # Tests spin up their own PostgreSQL/Redis/Kafka via testcontainers
+      # (platform/testcontainers). No `services:` block needed — and a
+      # Kafka service block cannot express its Zookeeper dependency, which
+      # is why the previous workflow definition was invalid.
+      - name: Integration tests
+        run: ./scripts/test-integration.sh
+
+      - name: Upload integration coverage
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: integration-coverage
+          path: coverage-integration.out
+          if-no-files-found: warn
+          retention-days: 14
+
+  lint:
+    name: Lint (${{ matrix.module }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        module: [platform, services/identity, services/auth, services/gateway, services/catalog, services/commerce, services/engagement, services/admin, services/notification, services/tenant, services/platform-lib]
+    continue-on-error: true # advisory until the tree is lint-clean; tighten per-module as fixed
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: ${{ env.GO_VERSION_FILE }}
+          cache: true
+      - uses: golangci/golangci-lint-action@v6
+        with:
+          working-directory: ${{ matrix.module }}
+          version: latest
+          args: --timeout=10m
+
+  sonarqube:
+    name: SonarQube analysis
+    needs: [unit-coverage, integration]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    if: ${{ secrets.SONAR_TOKEN != '' && secrets.SONAR_HOST_URL != '' }}
+    env:
+      SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+      SONAR_HOST_URL: ${{ secrets.SONAR_HOST_URL }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Download unit coverage + JUnit reports
+        uses: actions/download-artifact@v4
+        with:
+          name: coverage-reports
+
+      - name: Download integration coverage
+        continue-on-error: true # integration coverage is best-effort
+        uses: actions/download-artifact@v4
+        with:
+          name: integration-coverage
+
+      - name: SonarQube Scan
+        uses: SonarSource/sonarqube-scan-action@v5
+        with:
+          args: >
+            -Dsonar.projectKey=bhukkad-backend
+            -Dsonar.projectName=Bhukkad Backend
+            -Dsonar.sources=.
+            -Dsonar.tests=.
+            -Dsonar.test.inclusions=**/*_test.go
+            -Dsonar.go.coverage.reportPaths=coverage.out,coverage-integration.out
+            -Dsonar.go.tests.reportPaths=reports/test-report-*.xml
+            -Dsonar.qualitygate.wait=true
+
+  quality-gate:
+    name: Quality Gate
+    needs: sonarqube
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    if: ${{ secrets.SONAR_TOKEN != '' && secrets.SONAR_HOST_URL != '' }}
+    env:
+      SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+      SONAR_HOST_URL: ${{ secrets.SONAR_HOST_URL }}
+    steps:
+      - name: Check Quality Gate
+        uses: sonarsource/sonarqube-quality-gate-action@v1
+        timeout-minutes: 10
+
+  build:
+    name: Build check (all modules)
+    needs: [unit-coverage]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: ${{ env.GO_VERSION_FILE }}
+          cache: true
+      - name: Build all modules
+        run: |
+          set -e
+          for d in platform gen/go services/*/; do
+            echo "Building $d"
+            (cd "$d" && go build ./...)
+          done

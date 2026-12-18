@@ -1,6 +1,7 @@
 package delivery
 
 import (
+	pmiddleware "github.com/bhukkad/platform/middleware"
 	"net/http"
 	"time"
 
@@ -47,7 +48,7 @@ func (h *Controller) RegisterRoutes(router fiber.Router) {
 	batches.Post("/:id/orders", h.AddOrderToBatch)
 	batches.Patch("/:id/status", h.UpdateBatchStatus)
 
-shifts := router.Group("/delivery/shifts")
+	shifts := router.Group("/delivery/shifts")
 	shifts.Post("/", h.StartShift)
 	shifts.Post("/:id/end", h.EndShift)
 	shifts.Get("/:id", h.GetShift)
@@ -88,7 +89,7 @@ func (h *Controller) CreateAgent(ctx *fiber.Ctx) error {
 		Phone: req.Phone,
 	})
 	if err != nil {
-		return ctx.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(ctx, http.StatusInternalServerError, err)
 	}
 
 	return ctx.Status(http.StatusCreated).JSON(agent)
@@ -102,7 +103,7 @@ func (h *Controller) GetAgent(ctx *fiber.Ctx) error {
 
 	agent, err := h.svc.GetAgent(ctx.Context(), int64(id))
 	if err != nil {
-		return ctx.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(ctx, http.StatusInternalServerError, err)
 	}
 	if agent == nil {
 		return ctx.Status(http.StatusNotFound).JSON(fiber.Map{"error": "Agent not found"})
@@ -115,7 +116,7 @@ func (h *Controller) ListAgents(ctx *fiber.Ctx) error {
 	activeOnly := ctx.QueryBool("active_only", true)
 	agents, err := h.svc.ListAgents(ctx.Context(), activeOnly)
 	if err != nil {
-		return ctx.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(ctx, http.StatusInternalServerError, err)
 	}
 
 	return ctx.JSON(agents)
@@ -139,7 +140,7 @@ func (h *Controller) UpdateAgent(ctx *fiber.Ctx) error {
 		Name:  req.Name,
 		Phone: req.Phone,
 	}); err != nil {
-		return ctx.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(ctx, http.StatusInternalServerError, err)
 	}
 
 	return ctx.JSON(fiber.Map{"message": "Agent updated"})
@@ -163,7 +164,7 @@ func (h *Controller) CreateAssignment(ctx *fiber.Ctx) error {
 		AgentID: req.AgentID,
 	})
 	if err != nil {
-		return ctx.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(ctx, http.StatusInternalServerError, err)
 	}
 
 	return ctx.Status(http.StatusCreated).JSON(assignment)
@@ -177,7 +178,7 @@ func (h *Controller) GetAssignment(ctx *fiber.Ctx) error {
 
 	assignment, err := h.svc.GetAssignment(ctx.Context(), int64(id))
 	if err != nil {
-		return ctx.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(ctx, http.StatusInternalServerError, err)
 	}
 	if assignment == nil {
 		return ctx.Status(http.StatusNotFound).JSON(fiber.Map{"error": "Assignment not found"})
@@ -203,7 +204,7 @@ func (h *Controller) UpdateAssignmentStatus(ctx *fiber.Ctx) error {
 	}
 
 	if err := h.svc.UpdateAssignmentStatus(ctx.Context(), int64(id), delivery_domain.AssignmentStatus(req.Status)); err != nil {
-		return ctx.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(ctx, http.StatusInternalServerError, err)
 	}
 
 	return ctx.JSON(fiber.Map{"message": "Status updated"})
@@ -217,7 +218,7 @@ func (h *Controller) GetAssignmentsByOrder(ctx *fiber.Ctx) error {
 
 	assignments, err := h.svc.GetAssignmentsByOrder(ctx.Context(), int64(orderID))
 	if err != nil {
-		return ctx.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(ctx, http.StatusInternalServerError, err)
 	}
 
 	return ctx.JSON(assignments)
@@ -232,7 +233,7 @@ func (h *Controller) GetAgentAssignments(ctx *fiber.Ctx) error {
 	status := ctx.Query("status", "")
 	assignments, err := h.svc.GetAgentAssignments(ctx.Context(), int64(id), status)
 	if err != nil {
-		return ctx.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(ctx, http.StatusInternalServerError, err)
 	}
 
 	return ctx.JSON(assignments)
@@ -253,7 +254,7 @@ func (h *Controller) CreateZone(ctx *fiber.Ctx) error {
 
 	zone, err := h.svc.CreateZone(ctx.Context(), req.Name)
 	if err != nil {
-		return ctx.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(ctx, http.StatusInternalServerError, err)
 	}
 
 	return ctx.Status(http.StatusCreated).JSON(zone)
@@ -267,7 +268,7 @@ func (h *Controller) GetZone(ctx *fiber.Ctx) error {
 
 	zone, err := h.svc.GetZone(ctx.Context(), int64(id))
 	if err != nil {
-		return ctx.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(ctx, http.StatusInternalServerError, err)
 	}
 	if zone == nil {
 		return ctx.Status(http.StatusNotFound).JSON(fiber.Map{"error": "Zone not found"})
@@ -280,7 +281,10 @@ func (h *Controller) ListZones(ctx *fiber.Ctx) error {
 	activeOnly := ctx.QueryBool("active_only", true)
 	zones, err := h.svc.ListZones(ctx.Context(), activeOnly)
 	if err != nil {
-		return ctx.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(ctx, http.StatusInternalServerError, err)
+	}
+	if zones == nil {
+		return ctx.JSON([]interface{}{})
 	}
 
 	return ctx.JSON(zones)
@@ -299,7 +303,7 @@ func (h *Controller) CreateBatch(ctx *fiber.Ctx) error {
 
 	batch, err := h.svc.CreateBatch(ctx.Context(), int64(req.AgentID))
 	if err != nil {
-		return ctx.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(ctx, http.StatusInternalServerError, err)
 	}
 
 	return ctx.Status(http.StatusCreated).JSON(batch)
@@ -322,7 +326,7 @@ func (h *Controller) AddOrderToBatch(ctx *fiber.Ctx) error {
 	}
 
 	if err := h.svc.AddOrderToBatch(ctx.Context(), int64(batchID), req.OrderID); err != nil {
-		return ctx.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(ctx, http.StatusInternalServerError, err)
 	}
 
 	return ctx.JSON(fiber.Map{"message": "Order added to batch"})
@@ -345,7 +349,7 @@ func (h *Controller) UpdateBatchStatus(ctx *fiber.Ctx) error {
 	}
 
 	if err := h.svc.UpdateBatchStatus(ctx.Context(), int64(id), delivery_domain.BatchStatus(req.Status)); err != nil {
-		return ctx.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(ctx, http.StatusInternalServerError, err)
 	}
 
 	return ctx.JSON(fiber.Map{"message": "Batch status updated"})
@@ -364,7 +368,7 @@ func (h *Controller) StartShift(ctx *fiber.Ctx) error {
 
 	shift, err := h.svc.StartShift(ctx.Context(), int64(req.AgentID))
 	if err != nil {
-		return ctx.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(ctx, http.StatusInternalServerError, err)
 	}
 
 	return ctx.Status(http.StatusCreated).JSON(shift)
@@ -377,7 +381,7 @@ func (h *Controller) EndShift(ctx *fiber.Ctx) error {
 	}
 
 	if err := h.svc.EndShift(ctx.Context(), int64(id)); err != nil {
-		return ctx.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(ctx, http.StatusInternalServerError, err)
 	}
 
 	return ctx.JSON(fiber.Map{"message": "Shift ended"})
@@ -391,7 +395,7 @@ func (h *Controller) GetShift(ctx *fiber.Ctx) error {
 
 	shift, err := h.svc.GetShift(ctx.Context(), int64(id))
 	if err != nil {
-		return ctx.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(ctx, http.StatusInternalServerError, err)
 	}
 
 	return ctx.JSON(shift)
@@ -408,7 +412,7 @@ func (h *Controller) GetAgentShifts(ctx *fiber.Ctx) error {
 
 	shifts, err := h.svc.GetAgentShifts(ctx.Context(), int64(agentID), limit, offset)
 	if err != nil {
-		return ctx.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(ctx, http.StatusInternalServerError, err)
 	}
 
 	return ctx.JSON(shifts)
@@ -422,7 +426,7 @@ func (h *Controller) GetAgentActiveShift(ctx *fiber.Ctx) error {
 
 	shift, err := h.svc.GetAgentActiveShift(ctx.Context(), int64(agentID))
 	if err != nil {
-		return ctx.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(ctx, http.StatusInternalServerError, err)
 	}
 
 	return ctx.JSON(shift)
@@ -430,14 +434,14 @@ func (h *Controller) GetAgentActiveShift(ctx *fiber.Ctx) error {
 
 func (h *Controller) CreateCityConfig(ctx *fiber.Ctx) error {
 	type CityRequest struct {
-		CityName  string `json:"city_name" validate:"required"`
-		Currency  string `json:"currency" validate:"required"`
-		Timezone  string `json:"timezone" validate:"required"`
+		CityName string `json:"city_name" validate:"required"`
+		Currency string `json:"currency" validate:"required"`
+		Timezone string `json:"timezone" validate:"required"`
 	}
 	var req struct {
-		CityName  string `json:"city_name" validate:"required"`
-		Currency  string `json:"currency" validate:"required"`
-		Timezone  string `json:"timezone" validate:"required"`
+		CityName string `json:"city_name" validate:"required"`
+		Currency string `json:"currency" validate:"required"`
+		Timezone string `json:"timezone" validate:"required"`
 	}
 	if err := ctx.BodyParser(&req); err != nil {
 		return ctx.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "Invalid request"})
@@ -445,7 +449,7 @@ func (h *Controller) CreateCityConfig(ctx *fiber.Ctx) error {
 
 	city, err := h.svc.CreateCityConfig(ctx.Context(), req.CityName, req.Currency, req.Timezone)
 	if err != nil {
-		return ctx.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(ctx, http.StatusInternalServerError, err)
 	}
 
 	return ctx.Status(http.StatusCreated).JSON(city)
@@ -454,7 +458,7 @@ func (h *Controller) CreateCityConfig(ctx *fiber.Ctx) error {
 func (h *Controller) ListCityConfigs(ctx *fiber.Ctx) error {
 	cities, err := h.svc.ListCityConfigs(ctx.Context())
 	if err != nil {
-		return ctx.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(ctx, http.StatusInternalServerError, err)
 	}
 
 	return ctx.JSON(cities)
@@ -468,7 +472,7 @@ func (h *Controller) GetCityConfig(ctx *fiber.Ctx) error {
 
 	city, err := h.svc.GetCityConfig(ctx.Context(), int64(id))
 	if err != nil {
-		return ctx.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(ctx, http.StatusInternalServerError, err)
 	}
 
 	return ctx.JSON(city)
@@ -501,7 +505,7 @@ func (h *Controller) CreateZoneSurgeRule(ctx *fiber.Ctx) error {
 
 	created, err := h.svc.CreateZoneSurgeRule(ctx.Context(), rule)
 	if err != nil {
-		return ctx.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(ctx, http.StatusInternalServerError, err)
 	}
 
 	return ctx.Status(http.StatusCreated).JSON(created)
@@ -515,7 +519,7 @@ func (h *Controller) GetZoneSurgeRules(ctx *fiber.Ctx) error {
 
 	rules, err := h.svc.GetZoneSurgeRules(ctx.Context(), int64(zoneID))
 	if err != nil {
-		return ctx.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(ctx, http.StatusInternalServerError, err)
 	}
 
 	return ctx.JSON(rules)
@@ -551,7 +555,7 @@ func (h *Controller) UpdateZoneSurgeRule(ctx *fiber.Ctx) error {
 	}
 
 	if err := h.svc.UpdateZoneSurgeRule(ctx.Context(), rule); err != nil {
-		return ctx.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(ctx, http.StatusInternalServerError, err)
 	}
 
 	return ctx.JSON(fiber.Map{"message": "Surge rule updated"})
@@ -568,7 +572,7 @@ func (h *Controller) GetAgentEarnings(ctx *fiber.Ctx) error {
 
 	earnings, err := h.svc.GetAgentEarnings(ctx.Context(), int64(id), limit, offset)
 	if err != nil {
-		return ctx.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(ctx, http.StatusInternalServerError, err)
 	}
 
 	return ctx.JSON(earnings)
@@ -582,7 +586,7 @@ func (h *Controller) GetAgentEarningsSummary(ctx *fiber.Ctx) error {
 
 	summary, err := h.svc.GetAgentEarningsSummary(ctx.Context(), int64(id))
 	if err != nil {
-		return ctx.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(ctx, http.StatusInternalServerError, err)
 	}
 
 	return ctx.JSON(summary)
@@ -597,7 +601,7 @@ func (h *Controller) GetAgentLocationHistory(ctx *fiber.Ctx) error {
 	limit := ctx.QueryInt("limit", 100)
 	history, err := h.svc.GetAgentLocationHistory(ctx.Context(), int64(id), limit)
 	if err != nil {
-		return ctx.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(ctx, http.StatusInternalServerError, err)
 	}
 
 	return ctx.JSON(history)
@@ -622,7 +626,7 @@ func (h *Controller) UpdateLocation(ctx *fiber.Ctx) error {
 	}
 
 	if err := h.svc.UpdateLocation(ctx.Context(), int64(id), req.Latitude, req.Longitude); err != nil {
-		return ctx.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(ctx, http.StatusInternalServerError, err)
 	}
 
 	return ctx.JSON(fiber.Map{"message": "Location updated"})
@@ -636,7 +640,7 @@ func (h *Controller) GetCODWallet(ctx *fiber.Ctx) error {
 
 	wallet, err := h.svc.GetCODWallet(ctx.Context(), int64(id))
 	if err != nil {
-		return ctx.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(ctx, http.StatusInternalServerError, err)
 	}
 
 	return ctx.JSON(wallet)
@@ -649,14 +653,14 @@ func (h *Controller) UpdateCODWallet(ctx *fiber.Ctx) error {
 	}
 
 	type WalletRequest struct {
-		TotalCashCollected  float64 `json:"total_cash_collected"`
-		TotalCashDeposited  float64 `json:"total_cash_deposited"`
-		LastReconciledAt    string  `json:"last_reconciled_at"`
+		TotalCashCollected float64 `json:"total_cash_collected"`
+		TotalCashDeposited float64 `json:"total_cash_deposited"`
+		LastReconciledAt   string  `json:"last_reconciled_at"`
 	}
 	var req struct {
-		TotalCashCollected  float64 `json:"total_cash_collected"`
-		TotalCashDeposited  float64 `json:"total_cash_deposited"`
-		LastReconciledAt    string  `json:"last_reconciled_at"`
+		TotalCashCollected float64 `json:"total_cash_collected"`
+		TotalCashDeposited float64 `json:"total_cash_deposited"`
+		LastReconciledAt   string  `json:"last_reconciled_at"`
 	}
 	if err := ctx.BodyParser(&req); err != nil {
 		return ctx.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "Invalid request"})
@@ -664,7 +668,7 @@ func (h *Controller) UpdateCODWallet(ctx *fiber.Ctx) error {
 
 	wallet, err := h.svc.GetCODWallet(ctx.Context(), int64(id))
 	if err != nil {
-		return ctx.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(ctx, http.StatusInternalServerError, err)
 	}
 
 	wallet.TotalCashCollected = req.TotalCashCollected
@@ -675,7 +679,7 @@ func (h *Controller) UpdateCODWallet(ctx *fiber.Ctx) error {
 	}
 
 	if err := h.svc.UpdateCODWallet(ctx.Context(), wallet); err != nil {
-		return ctx.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(ctx, http.StatusInternalServerError, err)
 	}
 
 	return ctx.JSON(wallet)
@@ -689,7 +693,7 @@ func (h *Controller) GetDeliveryProof(ctx *fiber.Ctx) error {
 
 	proof, err := h.svc.GetDeliveryProof(ctx.Context(), int64(orderID))
 	if err != nil {
-		return ctx.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(ctx, http.StatusInternalServerError, err)
 	}
 
 	return ctx.JSON(proof)
@@ -697,45 +701,45 @@ func (h *Controller) GetDeliveryProof(ctx *fiber.Ctx) error {
 
 func (h *Controller) CreateDeliveryProof(ctx *fiber.Ctx) error {
 	var req struct {
-		OrderID         int64   `json:"order_id" validate:"required"`
-		AgentID         *int64   `json:"agent_id"`
-		ProofType       string  `json:"proof_type" validate:"required"`
-		OTPCodeHash     string  `json:"otp_code_hash"`
-		OTPIssuedAt     string  `json:"otp_issued_at"`
-		OTPExpiresAt    string  `json:"otp_expires_at"`
-		OTPAttempts     int     `json:"otp_attempts"`
-		VerifiedAt      string  `json:"verified_at"`
-		PhotoStorageKey string  `json:"photo_storage_key"`
-		PhotoUploadedAt string  `json:"photo_uploaded_at"`
-		RecipientName   string  `json:"recipient_name"`
-		CaptureLatitude float64  `json:"capture_latitude"`
-		CaptureLongitude float64  `json:"capture_longitude"`
-		Notes           string  `json:"notes"`
+		OrderID          int64   `json:"order_id" validate:"required"`
+		AgentID          *int64  `json:"agent_id"`
+		ProofType        string  `json:"proof_type" validate:"required"`
+		OTPCodeHash      string  `json:"otp_code_hash"`
+		OTPIssuedAt      string  `json:"otp_issued_at"`
+		OTPExpiresAt     string  `json:"otp_expires_at"`
+		OTPAttempts      int     `json:"otp_attempts"`
+		VerifiedAt       string  `json:"verified_at"`
+		PhotoStorageKey  string  `json:"photo_storage_key"`
+		PhotoUploadedAt  string  `json:"photo_uploaded_at"`
+		RecipientName    string  `json:"recipient_name"`
+		CaptureLatitude  float64 `json:"capture_latitude"`
+		CaptureLongitude float64 `json:"capture_longitude"`
+		Notes            string  `json:"notes"`
 	}
 	if err := ctx.BodyParser(&req); err != nil {
 		return ctx.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "Invalid request"})
 	}
 
 	proof := &delivery_domain.OrderDeliveryProof{
-		OrderID:         req.OrderID,
-		AgentID:         req.AgentID,
-		ProofType:       req.ProofType,
-		OTPCodeHash:     req.OTPCodeHash,
-		OTPIssuedAt:     parseTimePtr(req.OTPIssuedAt),
-		OTPExpiresAt:    parseTimePtr(req.OTPExpiresAt),
-		OTPAttempts:     req.OTPAttempts,
-		VerifiedAt:      parseTimePtr(req.VerifiedAt),
-		PhotoStorageKey: req.PhotoStorageKey,
-		PhotoUploadedAt: parseTimePtr(req.PhotoUploadedAt),
-		RecipientName:   req.RecipientName,
-		CaptureLatitude: &req.CaptureLatitude,
+		OrderID:          req.OrderID,
+		AgentID:          req.AgentID,
+		ProofType:        req.ProofType,
+		OTPCodeHash:      req.OTPCodeHash,
+		OTPIssuedAt:      parseTimePtr(req.OTPIssuedAt),
+		OTPExpiresAt:     parseTimePtr(req.OTPExpiresAt),
+		OTPAttempts:      req.OTPAttempts,
+		VerifiedAt:       parseTimePtr(req.VerifiedAt),
+		PhotoStorageKey:  req.PhotoStorageKey,
+		PhotoUploadedAt:  parseTimePtr(req.PhotoUploadedAt),
+		RecipientName:    req.RecipientName,
+		CaptureLatitude:  &req.CaptureLatitude,
 		CaptureLongitude: &req.CaptureLongitude,
-		Notes:           req.Notes,
+		Notes:            req.Notes,
 	}
 
 	created, err := h.svc.CreateDeliveryProof(ctx.Context(), proof)
 	if err != nil {
-		return ctx.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(ctx, http.StatusInternalServerError, err)
 	}
 
 	return ctx.Status(http.StatusCreated).JSON(created)
@@ -748,18 +752,18 @@ func (h *Controller) UpdateDeliveryProof(ctx *fiber.Ctx) error {
 	}
 
 	var req struct {
-		Status          *string  `json:"status"`
-		OTPCodeHash     *string  `json:"otp_code_hash"`
-		OTPIssuedAt     *string  `json:"otp_issued_at"`
-		OTPExpiresAt    *string  `json:"otp_expires_at"`
-		OTPAttempts     *int     `json:"otp_attempts"`
-		VerifiedAt      *string  `json:"verified_at"`
-		PhotoStorageKey *string  `json:"photo_storage_key"`
-		PhotoUploadedAt *string  `json:"photo_uploaded_at"`
-		RecipientName   *string  `json:"recipient_name"`
-		CaptureLatitude float64  `json:"capture_latitude"`
-		CaptureLongitude float64  `json:"capture_longitude"`
-		Notes           *string  `json:"notes"`
+		Status           *string `json:"status"`
+		OTPCodeHash      *string `json:"otp_code_hash"`
+		OTPIssuedAt      *string `json:"otp_issued_at"`
+		OTPExpiresAt     *string `json:"otp_expires_at"`
+		OTPAttempts      *int    `json:"otp_attempts"`
+		VerifiedAt       *string `json:"verified_at"`
+		PhotoStorageKey  *string `json:"photo_storage_key"`
+		PhotoUploadedAt  *string `json:"photo_uploaded_at"`
+		RecipientName    *string `json:"recipient_name"`
+		CaptureLatitude  float64 `json:"capture_latitude"`
+		CaptureLongitude float64 `json:"capture_longitude"`
+		Notes            *string `json:"notes"`
 	}
 	if err := ctx.BodyParser(&req); err != nil {
 		return ctx.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "Invalid request"})
@@ -767,7 +771,7 @@ func (h *Controller) UpdateDeliveryProof(ctx *fiber.Ctx) error {
 
 	proof, err := h.svc.GetDeliveryProof(ctx.Context(), int64(id))
 	if err != nil {
-		return ctx.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(ctx, http.StatusInternalServerError, err)
 	}
 	if proof == nil {
 		return ctx.Status(http.StatusNotFound).JSON(fiber.Map{"error": "Proof not found"})
@@ -817,7 +821,7 @@ func (h *Controller) UpdateDeliveryProof(ctx *fiber.Ctx) error {
 	}
 
 	if err := h.svc.UpdateDeliveryProof(ctx.Context(), proof); err != nil {
-		return ctx.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(ctx, http.StatusInternalServerError, err)
 	}
 
 	return ctx.JSON(fiber.Map{"message": "Delivery proof updated"})

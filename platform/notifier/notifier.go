@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	platformhttp "github.com/bhukkad/platform/http"
 	"net/http"
 	"net/url"
 	"strings"
@@ -27,13 +28,13 @@ type NotificationChannel interface {
 
 // Notification represents a notification to be sent
 type Notification struct {
-	ID        string
-	To        string
-	Subject   string
-	Body      string
-	Channel   string
-	Metadata  map[string]string
-	Priority  Priority
+	ID          string
+	To          string
+	Subject     string
+	Body        string
+	Channel     string
+	Metadata    map[string]string
+	Priority    Priority
 	ScheduledAt *time.Time
 }
 
@@ -133,11 +134,11 @@ func (n *Notifier) SendMulti(ctx context.Context, notification *Notification, ch
 
 // TwilioConfig holds Twilio SMS configuration
 type TwilioConfig struct {
-	AccountSID string
-	AuthToken  string
-	FromNumber string
+	AccountSID          string
+	AuthToken           string
+	FromNumber          string
 	MessagingServiceSID string
-	BaseURL    string
+	BaseURL             string
 }
 
 // TwilioSmsSender sends SMS notifications via Twilio
@@ -158,7 +159,7 @@ func NewTwilioSmsSender(config TwilioConfig, logger *zap.Logger) *TwilioSmsSende
 
 	return &TwilioSmsSender{
 		config: config,
-		client: &http.Client{Timeout: 30 * time.Second},
+		client: &http.Client{Timeout: 30 * time.Second, Transport: platformhttp.GetSharedTransport()},
 		logger: logger,
 	}
 }
@@ -218,13 +219,13 @@ func (t *TwilioSmsSender) Send(ctx context.Context, notification *Notification) 
 
 // EmailConfig holds email configuration
 type EmailConfig struct {
-	SMTPHost     string
-	SMTPPort     int
-	Username     string
-	Password     string
-	FromEmail    string
-	FromName     string
-	UseTLS       bool
+	SMTPHost  string
+	SMTPPort  int
+	Username  string
+	Password  string
+	FromEmail string
+	FromName  string
+	UseTLS    bool
 }
 
 // EmailSender sends email notifications
@@ -263,11 +264,11 @@ func (e *EmailSender) Send(ctx context.Context, notification *Notification) erro
 
 // WebhookConfig holds webhook configuration
 type WebhookConfig struct {
-	URL         string
-	Method      string
-	Headers     map[string]string
-	Timeout     time.Duration
-	RetryConfig resilience.RetryConfig
+	URL                  string
+	Method               string
+	Headers              map[string]string
+	Timeout              time.Duration
+	RetryConfig          resilience.RetryConfig
 	CircuitBreakerConfig resilience.CircuitBreakerConfig
 }
 
@@ -302,7 +303,7 @@ func NewWebhookSender(config WebhookConfig, logger *zap.Logger) *WebhookSender {
 
 	return &WebhookSender{
 		config: config,
-		client: &http.Client{Timeout: config.Timeout},
+		client: &http.Client{Timeout: config.Timeout, Transport: platformhttp.GetSharedTransport()},
 		cb:     cb,
 		logger: logger,
 	}
@@ -316,12 +317,12 @@ func (w *WebhookSender) ChannelType() string {
 // Send sends a webhook notification
 func (w *WebhookSender) Send(ctx context.Context, notification *Notification) error {
 	body, err := json.Marshal(map[string]interface{}{
-		"id":        notification.ID,
-		"to":        notification.To,
-		"subject":   notification.Subject,
-		"body":      notification.Body,
-		"metadata":  notification.Metadata,
-		"priority":  notification.Priority,
+		"id":       notification.ID,
+		"to":       notification.To,
+		"subject":  notification.Subject,
+		"body":     notification.Body,
+		"metadata": notification.Metadata,
+		"priority": notification.Priority,
 	})
 	if err != nil {
 		return fmt.Errorf("failed to marshal payload: %w", err)
@@ -361,20 +362,20 @@ func (w *WebhookSender) Send(ctx context.Context, notification *Notification) er
 
 // ResilientNotificationChannel wraps a channel with circuit breaker and retry
 type ResilientNotificationChannel struct {
-	channel           NotificationChannel
-	circuitBreaker    *gobreaker.CircuitBreaker
-	retryConfig       resilience.RetryConfig
-	fallbackChannel   NotificationChannel
-	logger            *zap.Logger
+	channel         NotificationChannel
+	circuitBreaker  *gobreaker.CircuitBreaker
+	retryConfig     resilience.RetryConfig
+	fallbackChannel NotificationChannel
+	logger          *zap.Logger
 }
 
 // ResilientNotificationChannelConfig holds configuration for resilient channel
 type ResilientNotificationChannelConfig struct {
-	Channel             NotificationChannel
+	Channel              NotificationChannel
 	CircuitBreakerConfig resilience.CircuitBreakerConfig
-	RetryConfig         resilience.RetryConfig
-	FallbackChannel     NotificationChannel
-	Logger              *zap.Logger
+	RetryConfig          resilience.RetryConfig
+	FallbackChannel      NotificationChannel
+	Logger               *zap.Logger
 }
 
 // NewResilientNotificationChannel creates a new resilient notification channel
@@ -438,12 +439,12 @@ func (r *ResilientNotificationChannel) Send(ctx context.Context, notification *N
 
 // NotificationQueue provides a queue for notifications
 type NotificationQueue struct {
-	queue   chan *Notification
-	workers int
+	queue    chan *Notification
+	workers  int
 	notifier *Notifier
-	logger  *zap.Logger
-	stopCh  chan struct{}
-	wg      sync.WaitGroup
+	logger   *zap.Logger
+	stopCh   chan struct{}
+	wg       sync.WaitGroup
 }
 
 // NewNotificationQueue creates a new notification queue

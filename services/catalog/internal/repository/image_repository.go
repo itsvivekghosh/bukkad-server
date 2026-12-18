@@ -24,7 +24,7 @@ func (r *ImageRepository) CreateImage(ctx context.Context, image *model.Image) e
 }
 
 func (r *ImageRepository) GetImagesByEntity(ctx context.Context, entityType string, entityID uuid.UUID) ([]*model.Image, error) {
-	query := `SELECT id, entity_type, entity_id, url, alt_text, sort_order, is_primary, created_at, updated_at FROM images WHERE entity_type = $1 AND entity_id = $2 ORDER BY sort_order`
+	query := `SELECT id, entity_type, entity_id, url, alt_text, COALESCE(sort_order, 0) AS sort_order, is_primary, created_at, updated_at FROM images WHERE entity_type = $1 AND entity_id = $2 ORDER BY sort_order`
 	
 	rows, err := r.db.GetPool().Query(ctx, query, entityType, entityID)
 	if err != nil {

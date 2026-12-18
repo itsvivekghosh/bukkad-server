@@ -26,7 +26,7 @@ type FeatureFlagService struct {
 	db            *database.Pool
 	flagRepo      *repository.FeatureFlagRepository
 	redisClient   *redis.Client
-	cache         *cache.CacheAside
+	cache         *cache.MultiLevelCache
 	logger        *zap.Logger
 	mu            sync.RWMutex
 	localCache    map[string]*model.FeatureFlag
@@ -37,7 +37,7 @@ func NewFeatureFlagService(
 	db *database.Pool,
 	flagRepo *repository.FeatureFlagRepository,
 	redisClient *redis.Client,
-	cache *cache.CacheAside,
+	cache *cache.MultiLevelCache,
 	logger *zap.Logger,
 ) *FeatureFlagService {
 	svc := &FeatureFlagService{

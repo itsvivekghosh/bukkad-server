@@ -63,7 +63,7 @@ CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_onboarding_step_session ON onboardin
 CREATE TABLE IF NOT EXISTS domain_verifications (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     domain VARCHAR(255) NOT NULL,
-    tenant_id UUID NOT NULL REFERENCES tenants(id),
+    tenant_id UUID REFERENCES tenants(id),
     status VARCHAR(20) DEFAULT 'pending' NOT NULL,
     verification_method VARCHAR(20) NOT NULL,
     verification_token VARCHAR(64) NOT NULL UNIQUE,
@@ -247,3 +247,15 @@ CREATE POLICY platform_admin_access ON sessions
 
 CREATE POLICY platform_admin_access ON mfa_devices
     USING (current_setting('app.is_platform_admin')::boolean = true);
+
+-- gormx.BaseModel (platform/database/gormx) always inserts a Version column
+-- (optimistic locking); tables created without it fail every INSERT.
+ALTER TABLE IF EXISTS tenants ADD COLUMN IF NOT EXISTS version BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE IF EXISTS onboarding_sessions ADD COLUMN IF NOT EXISTS version BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE IF EXISTS onboarding_steps ADD COLUMN IF NOT EXISTS version BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE IF EXISTS domain_verifications ADD COLUMN IF NOT EXISTS version BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE IF EXISTS feature_flags ADD COLUMN IF NOT EXISTS version BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE IF EXISTS usage_metrics ADD COLUMN IF NOT EXISTS version BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE IF EXISTS users ADD COLUMN IF NOT EXISTS version BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE IF EXISTS sessions ADD COLUMN IF NOT EXISTS version BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE IF EXISTS mfa_devices ADD COLUMN IF NOT EXISTS version BIGINT NOT NULL DEFAULT 0;

@@ -1,6 +1,7 @@
 package order
 
 import (
+	pmiddleware "github.com/bhukkad/platform/middleware"
 	"time"
 
 	order_domain "github.com/bhukkad/commerce/internal/domain/order"
@@ -23,13 +24,18 @@ func (h *GroupOrderHandler) RegisterRoutes(router fiber.Router) {
 	groupOrders.Post("/:id/members", h.AddMember)
 	groupOrders.Get("/:id/members", h.GetMembers)
 	groupOrders.Post("/:id/place", h.PlaceGroupOrder)
+
+	// Java-path aliases: /customers/{customerId}/group-orders/{id}/...
+	customers := router.Group("/customers/:customerId/group-orders")
+	customers.Get("/:id/members", h.GetMembers)
+	customers.Post("/:id/join", h.AddMember)
 }
 
 type CreateGroupOrderRequest struct {
-	HostUserID   int64  `json:"host_user_id" validate:"required"`
-	RestaurantID int64  `json:"restaurant_id" validate:"required"`
-	Title        string `json:"title" validate:"required"`
-	ExpiresAt    string `json:"expires_at" validate:"required"`
+	HostUserID     int64  `json:"host_user_id" validate:"required"`
+	RestaurantID   int64  `json:"restaurant_id" validate:"required"`
+	Title          string `json:"title" validate:"required"`
+	ExpiresAt      string `json:"expires_at" validate:"required"`
 	IdempotencyKey string `json:"idempotency_key" validate:"required"`
 }
 
@@ -45,17 +51,17 @@ func (h *GroupOrderHandler) CreateGroupOrder(c *fiber.Ctx) error {
 	}
 
 	groupOrder := &order_domain.GroupOrder{
-		HostUserID:  req.HostUserID,
+		HostUserID:   req.HostUserID,
 		RestaurantID: req.RestaurantID,
-		Title:       req.Title,
-		Status:      "OPEN",
-		CreatedAt:   time.Now(),
-		UpdatedAt:   time.Now(),
+		Title:        req.Title,
+		Status:       "OPEN",
+		CreatedAt:    time.Now(),
+		UpdatedAt:    time.Now(),
 	}
 
 	groupOrder, err = h.svc.CreateGroupOrder(c.Context(), groupOrder)
 	if err != nil {
-		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 500, err)
 	}
 
 	return c.Status(201).JSON(groupOrder)
@@ -69,7 +75,7 @@ func (h *GroupOrderHandler) GetGroupOrder(c *fiber.Ctx) error {
 
 	groupOrder, err := h.svc.GetGroupOrder(c.Context(), int64(id))
 	if err != nil {
-		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 500, err)
 	}
 	if groupOrder == nil {
 		return c.Status(404).JSON(fiber.Map{"error": "Group order not found"})
@@ -79,7 +85,7 @@ func (h *GroupOrderHandler) GetGroupOrder(c *fiber.Ctx) error {
 }
 
 type AddMemberRequest struct {
-	CustomerID   int64  `json:"customer_id" validate:"required"`
+	CustomerID     int64  `json:"customer_id" validate:"required"`
 	IdempotencyKey string `json:"idempotency_key" validate:"required"`
 }
 
@@ -103,7 +109,7 @@ func (h *GroupOrderHandler) AddMember(c *fiber.Ctx) error {
 
 	member, err = h.svc.AddMember(c.Context(), member)
 	if err != nil {
-		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 500, err)
 	}
 
 	return c.Status(201).JSON(member)
@@ -117,7 +123,7 @@ func (h *GroupOrderHandler) GetMembers(c *fiber.Ctx) error {
 
 	members, err := h.svc.GetMembers(c.Context(), int64(id))
 	if err != nil {
-		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 500, err)
 	}
 
 	return c.JSON(members)
@@ -131,7 +137,7 @@ func (h *GroupOrderHandler) PlaceGroupOrder(c *fiber.Ctx) error {
 
 	err = h.svc.PlaceGroupOrder(c.Context(), int64(id))
 	if err != nil {
-		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 500, err)
 	}
 
 	return c.JSON(fiber.Map{"message": "Group order placed successfully"})

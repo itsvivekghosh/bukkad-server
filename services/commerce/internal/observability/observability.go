@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/gofiber/fiber/v2"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promauto"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
@@ -34,22 +35,29 @@ type Metrics struct {
 	OrdersCancelledTotal *prometheus.CounterVec
 	OrderValue           *prometheus.HistogramVec
 
-	PaymentsTotal        *prometheus.CounterVec
-	PaymentAmount        *prometheus.HistogramVec
-	PaymentDuration      *prometheus.HistogramVec
+	PaymentsTotal   *prometheus.CounterVec
+	PaymentAmount   *prometheus.HistogramVec
+	PaymentDuration *prometheus.HistogramVec
 
-	DeliveriesAssignedTotal *prometheus.CounterVec
+	DeliveriesAssignedTotal  *prometheus.CounterVec
 	DeliveriesCompletedTotal *prometheus.CounterVec
-	DeliveryDuration        *prometheus.HistogramVec
+	DeliveryDuration         *prometheus.HistogramVec
 
 	// System metrics
-	ActiveConnections prometheus.Gauge
-		DatabaseConnections prometheus.Gauge
-		RedisConnections  prometheus.Gauge
-		KafkaLag          *prometheus.GaugeVec
+	ActiveConnections   prometheus.Gauge
+	DatabaseConnections prometheus.Gauge
+	RedisConnections    prometheus.Gauge
+	KafkaLag            *prometheus.GaugeVec
 
 		// Connection pool metrics
-		DBConnectionPoolActive prometheus.Gauge
+		DBConnectionPoolActive       prometheus.Gauge
+		DBConnectionPoolMax          prometheus.Gauge
+		DBConnectionPoolIdle         prometheus.Gauge
+		DBConnectionPoolSaturation   prometheus.Gauge // active/max ratio
+		DBReadReplicaPoolActive      *prometheus.GaugeVec
+		DBReadReplicaPoolMax         *prometheus.GaugeVec
+		DBReadReplicaPoolIdle        *prometheus.GaugeVec
+		DBReadReplicaPoolSaturation  *prometheus.GaugeVec
 
 		// Database query metrics
 		DBQueryDuration *prometheus.HistogramVec
@@ -58,18 +66,27 @@ type Metrics struct {
 		KafkaMessagesSentTotal *prometheus.CounterVec
 
 		// Circuit breaker metrics
-		CircuitBreakerState     *prometheus.GaugeVec
+		CircuitBreakerState      *prometheus.GaugeVec
 		CircuitBreakerTripsTotal *prometheus.CounterVec
 
-	// Error metrics
-	ErrorsTotal *prometheus.CounterVec
+		// Error metrics
+		ErrorsTotal *prometheus.CounterVec
 
-	// Cache metrics
-	CacheHits   *prometheus.CounterVec
-	CacheMisses *prometheus.CounterVec
+		// Cache metrics
+		CacheHits   *prometheus.CounterVec
+		CacheMisses *prometheus.CounterVec
 
-	registry *prometheus.Registry
-}
+		// Dead letter queue metrics
+		DLQEventsTotal     *prometheus.CounterVec
+		DLQEventsByReason  *prometheus.CounterVec
+		DLQEventsAge       *prometheus.HistogramVec
+
+		// Distributed tracing metrics
+		TraceSamplingRate prometheus.Gauge
+		TraceSpansTotal   *prometheus.CounterVec
+
+		registry *prometheus.Registry
+	}
 
 func NewMetrics() *Metrics {
 	registry := prometheus.NewRegistry()
@@ -172,6 +189,41 @@ func NewMetrics() *Metrics {
 			Help: "Number of active database connections in the pool",
 		}),
 
+		DBConnectionPoolMax: promauto.With(registry).NewGauge(prometheus.GaugeOpts{
+			Name: "db_connection_pool_max",
+			Help: "Maximum database connections in the pool",
+		}),
+
+		DBConnectionPoolIdle: promauto.With(registry).NewGauge(prometheus.GaugeOpts{
+			Name: "db_connection_pool_idle",
+			Help: "Number of idle database connections in the pool",
+		}),
+
+		DBConnectionPoolSaturation: promauto.With(registry).NewGauge(prometheus.GaugeOpts{
+			Name: "db_connection_pool_saturation",
+			Help: "Database connection pool saturation ratio (active/max)",
+		}),
+
+		DBReadReplicaPoolActive: promauto.With(registry).NewGaugeVec(prometheus.GaugeOpts{
+			Name: "db_read_replica_pool_active",
+			Help: "Number of active connections in read replica pools",
+		}, []string{"replica"}),
+
+		DBReadReplicaPoolMax: promauto.With(registry).NewGaugeVec(prometheus.GaugeOpts{
+			Name: "db_read_replica_pool_max",
+			Help: "Maximum connections in read replica pools",
+		}, []string{"replica"}),
+
+		DBReadReplicaPoolIdle: promauto.With(registry).NewGaugeVec(prometheus.GaugeOpts{
+			Name: "db_read_replica_pool_idle",
+			Help: "Number of idle connections in read replica pools",
+		}, []string{"replica"}),
+
+		DBReadReplicaPoolSaturation: promauto.With(registry).NewGaugeVec(prometheus.GaugeOpts{
+			Name: "db_read_replica_pool_saturation",
+			Help: "Read replica pool saturation ratio (active/max)",
+		}, []string{"replica"}),
+
 		DBQueryDuration: promauto.With(registry).NewHistogramVec(prometheus.HistogramOpts{
 			Name:    "db_query_duration_seconds",
 			Help:    "Database query latency in seconds",
@@ -207,6 +259,35 @@ func NewMetrics() *Metrics {
 			Name: "cache_misses_total",
 			Help: "Total number of cache misses",
 		}, []string{"cache_type"}),
+
+		// Dead letter queue metrics
+		DLQEventsTotal: promauto.With(registry).NewCounterVec(prometheus.CounterOpts{
+			Name: "dlq_events_total",
+			Help: "Total number of events in dead letter queue",
+		}, []string{"topic"}),
+
+		DLQEventsByReason: promauto.With(registry).NewCounterVec(prometheus.CounterOpts{
+			Name: "dlq_events_by_reason",
+			Help: "Dead letter queue events grouped by failure reason",
+		}, []string{"topic", "reason"}),
+
+		DLQEventsAge: promauto.With(registry).NewHistogramVec(prometheus.HistogramOpts{
+			Name:    "dlq_events_age_seconds",
+			Help:    "Age of events in dead letter queue",
+			Buckets: []float64{60, 300, 900, 3600, 86400, 604800},
+		}, []string{"topic"}),
+
+		// Distributed tracing metrics
+		TraceSamplingRate: promauto.With(registry).NewGauge(prometheus.GaugeOpts{
+			Name: "trace_sampling_rate",
+			Help: "Current distributed trace sampling rate (0-1)",
+		}),
+
+		TraceSpansTotal: promauto.With(registry).NewCounterVec(prometheus.CounterOpts{
+			Name: "trace_spans_total",
+			Help: "Total number of trace spans exported",
+		}, []string{"service", "status"}),
+
 	}
 
 	return m
@@ -216,12 +297,98 @@ func (m *Metrics) Registry() *prometheus.Registry {
 	return m.registry
 }
 
+// UpdateDBPoolMetrics updates database connection pool metrics from pgxpool stats.
+func (m *Metrics) UpdateDBPoolMetrics(stat *pgxpool.Stat) {
+	if stat == nil {
+		return
+	}
+	m.DBConnectionPoolActive.Set(float64(stat.AcquiredConns()))
+	m.DBConnectionPoolMax.Set(float64(stat.MaxConns()))
+	m.DBConnectionPoolIdle.Set(float64(stat.IdleConns()))
+	if stat.MaxConns() > 0 {
+		m.DBConnectionPoolSaturation.Set(float64(stat.AcquiredConns()) / float64(stat.MaxConns()))
+	}
+}
+
+// UpdateReadReplicaPoolMetrics updates read replica pool metrics.
+func (m *Metrics) UpdateReadReplicaPoolMetrics(replicaName string, stat *pgxpool.Stat) {
+	if stat == nil {
+		return
+	}
+	m.DBReadReplicaPoolActive.WithLabelValues(replicaName).Set(float64(stat.AcquiredConns()))
+	m.DBReadReplicaPoolMax.WithLabelValues(replicaName).Set(float64(stat.MaxConns()))
+	m.DBReadReplicaPoolIdle.WithLabelValues(replicaName).Set(float64(stat.IdleConns()))
+	if stat.MaxConns() > 0 {
+		m.DBReadReplicaPoolSaturation.WithLabelValues(replicaName).Set(float64(stat.AcquiredConns()) / float64(stat.MaxConns()))
+	}
+}
+
+// UpdateCircuitBreakerMetrics updates circuit breaker state metrics.
+func (m *Metrics) UpdateCircuitBreakerMetrics(dependency string, state string) {
+	var stateVal float64
+	switch state {
+	case "closed":
+		stateVal = 0
+	case "open":
+		stateVal = 1
+	case "half_open":
+		stateVal = 2
+	default:
+		stateVal = -1
+	}
+	m.CircuitBreakerState.WithLabelValues(dependency).Set(stateVal)
+}
+
+// RecordCircuitBreakerTrip records a circuit breaker trip.
+func (m *Metrics) RecordCircuitBreakerTrip(dependency string) {
+	m.CircuitBreakerTripsTotal.WithLabelValues(dependency).Inc()
+}
+
+// RecordDLQEvent records a dead letter queue event.
+func (m *Metrics) RecordDLQEvent(topic, reason string) {
+	m.DLQEventsTotal.WithLabelValues(topic).Inc()
+	m.DLQEventsByReason.WithLabelValues(topic, reason).Inc()
+}
+
+// RecordDLQEventAge records the age of a DLQ event.
+func (m *Metrics) RecordDLQEventAge(topic string, ageSeconds float64) {
+	m.DLQEventsAge.WithLabelValues(topic).Observe(ageSeconds)
+}
+
+// SetTraceSamplingRate sets the current trace sampling rate.
+func (m *Metrics) SetTraceSamplingRate(rate float64) {
+	m.TraceSamplingRate.Set(rate)
+}
+
+// RecordTraceSpan records a trace span export.
+func (m *Metrics) RecordTraceSpan(service, status string) {
+	m.TraceSpansTotal.WithLabelValues(service, status).Inc()
+}
+
+// RecordError records an error.
+func (m *Metrics) RecordError(component, errorType string) {
+	m.ErrorsTotal.WithLabelValues(component, errorType).Inc()
+}
+
+// RecordCacheHit records a cache hit.
+func (m *Metrics) RecordCacheHit(cacheType string) {
+	m.CacheHits.WithLabelValues(cacheType).Inc()
+}
+
+// RecordCacheMiss records a cache miss.
+func (m *Metrics) RecordCacheMiss(cacheType string) {
+	m.CacheMisses.WithLabelValues(cacheType).Inc()
+}
+
 // HTTP middleware for metrics
 func (m *Metrics) HTTPMetricsMiddleware() fiber.Handler {
 	return func(c *fiber.Ctx) error {
 		start := time.Now()
 		method := c.Method()
 		path := c.Path()
+		if route := c.Route(); route != nil && route.Path != "" {
+			path = route.Path
+		}
 
 		m.HTTPRequestsInFlight.WithLabelValues(method, path).Inc()
 		defer m.HTTPRequestsInFlight.WithLabelValues(method, path).Dec()
@@ -249,7 +416,7 @@ func (m *Metrics) PrometheusHandler() fiber.Handler {
 
 		// Create a custom response writer that wraps fasthttp response
 		rw := &fasthttpResponseWriter{Response: resp}
-		
+
 		// Convert fasthttp request to http.Request
 		httpReq, err := convertRequest(ctx, req)
 		if err != nil {
@@ -468,11 +635,6 @@ func (m *Metrics) SetCircuitBreakerState(dependency string, state float64) {
 	m.CircuitBreakerState.WithLabelValues(dependency).Set(state)
 }
 
-// RecordCircuitBreakerTrip increments the circuit breaker trips counter for a dependency.
-func (m *Metrics) RecordCircuitBreakerTrip(dependency string) {
-	m.CircuitBreakerTripsTotal.WithLabelValues(dependency).Inc()
-}
-
 // circuitBreakerStateValue converts a kafka/redis CircuitBreakerState to a gauge value.
 func circuitBreakerStateValue(state interface{}) float64 {
 	switch s := state.(type) {
@@ -513,9 +675,9 @@ func DatabaseHealthCheckPool(db *database.Pool) HealthCheckFunc {
 		if err := db.Ping(ctx); err != nil {
 			return HealthCheck{Status: "unhealthy", Message: err.Error()}
 		}
-		stats := db.Stat()
+		stats := db.Stats()
 		return HealthCheck{
-			Status:  "healthy",
+			Status: "healthy",
 			Message: fmt.Sprintf("pool max=%d active=%d idle=%d constructing=%d",
 				stats.MaxConns(), stats.AcquiredConns(), stats.IdleConns(), stats.ConstructingConns()),
 		}

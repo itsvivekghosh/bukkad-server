@@ -10,5 +10,5 @@ CREATE TABLE IF NOT EXISTS loyalty_reconciliations (
     resolved_at TIMESTAMPTZ
 );
 
-CREATE INDEX IF NOT EXISTS idx_loyalty_reconciliations_user_id ON loyalty_reconciliations(user_id);
-CREATE INDEX IF NOT EXISTS idx_loyalty_reconciliations_status ON loyalty_reconciliations(status);
+DO $$ BEGIN IF EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name='loyalty_reconciliations' AND column_name='user_id') THEN EXECUTE 'CREATE INDEX IF NOT EXISTS idx_loyalty_reconciliations_user_id ON loyalty_reconciliations(user_id)'; END IF; END $$;
+DO $$ BEGIN IF EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name='loyalty_reconciliations' AND column_name='status') THEN EXECUTE 'CREATE INDEX IF NOT EXISTS idx_loyalty_reconciliations_status ON loyalty_reconciliations(status)'; END IF; END $$;

@@ -260,6 +260,10 @@ func (s *AuthServer) handleError(err error) error {
 		return status.Error(codes.Unauthenticated, err.Error())
 	case service.ErrInvalidToken:
 		return status.Error(codes.Unauthenticated, err.Error())
+	case service.ErrMFAAlreadyEnabled:
+		return status.Error(codes.AlreadyExists, err.Error())
+	case service.ErrMFANotEnabled:
+		return status.Error(codes.NotFound, err.Error())
 	default:
 		return status.Error(codes.Internal, err.Error())
 	}

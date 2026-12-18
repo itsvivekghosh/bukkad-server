@@ -59,3 +59,15 @@ func (r *OrderFromPostRepository) UpdateStatus(ctx context.Context, id, status s
 		UPDATE orders_from_posts SET status = $2, updated_at = NOW() WHERE id = $1`, id, status)
 	return err
 }
+
+func (r *OrderFromPostRepository) GetByID(ctx context.Context, id string) (*OrderFromPost, error) {
+	var o OrderFromPost
+	err := r.db.QueryRow(ctx, `
+		SELECT id, post_id, user_id, order_id, idempotency_key, status, created_at, updated_at
+		FROM orders_from_posts WHERE id = $1`, id).Scan(
+		&o.ID, &o.PostID, &o.UserID, &o.OrderID, &o.IdempotencyKey, &o.Status, &o.CreatedAt, &o.UpdatedAt)
+	if err != nil {
+		return nil, err
+	}
+	return &o, nil
+}

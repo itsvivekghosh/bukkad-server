@@ -1,11 +1,15 @@
 package client
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"net/http"
 	"strconv"
 	"time"
 
+	platformhttp "github.com/bhukkad/platform/http"
+	"github.com/bhukkad/platform/logger"
 	"github.com/bhukkad/platform/middleware"
 	"github.com/bhukkad/platform/observability/metrics"
 	"github.com/prometheus/client_golang/prometheus"
@@ -14,7 +18,7 @@ import (
 
 // HTTPClientFactory creates HTTP clients with circuit breaker, tracing, and metrics
 type HTTPClientFactory struct {
-	defaultTimeout time.Duration
+	defaultTimeout  time.Duration
 	tracePropagator propagation.TextMapPropagator
 }
 
@@ -42,7 +46,7 @@ func DefaultClientOptions(serviceName string) ClientOptions {
 // NewHTTPClientFactory creates a new HTTP client factory
 func NewHTTPClientFactory() *HTTPClientFactory {
 	return &HTTPClientFactory{
-		defaultTimeout: 30 * time.Second,
+		defaultTimeout:  30 * time.Second,
 		tracePropagator: propagation.TraceContext{},
 	}
 }
@@ -51,12 +55,8 @@ func NewHTTPClientFactory() *HTTPClientFactory {
 func (f *HTTPClientFactory) CreateClient(opts ClientOptions) *http.Client {
 	// Create base client with timeout
 	baseClient := &http.Client{
-		Timeout: opts.Timeout,
-		Transport: &http.Transport{
-			MaxIdleConns:        100,
-			MaxIdleConnsPerHost: 10,
-			IdleConnTimeout:     90 * time.Second,
-		},
+		Timeout:   opts.Timeout,
+		Transport: platformhttp.GetSharedTransport(),
 	}
 
 	// Wrap with circuit breaker if configured
@@ -66,8 +66,8 @@ func (f *HTTPClientFactory) CreateClient(opts ClientOptions) *http.Client {
 		baseClient = &http.Client{
 			Timeout: opts.Timeout,
 			Transport: &circuitBreakerRoundTripper{
-				client:  cbClient,
-				baseRT:  baseClient.Transport,
+				client: cbClient,
+				baseRT: baseClient.Transport,
 			},
 		}
 	}
@@ -77,9 +77,9 @@ func (f *HTTPClientFactory) CreateClient(opts ClientOptions) *http.Client {
 		baseClient = &http.Client{
 			Timeout: opts.Timeout,
 			Transport: &tracingRoundTripper{
-				baseRT:       baseClient.Transport,
-				propagator:   f.tracePropagator,
-				serviceName:  opts.ServiceName,
+				baseRT:      baseClient.Transport,
+				propagator:  f.tracePropagator,
+				serviceName: opts.ServiceName,
 			},
 		}
 	}
@@ -100,7 +100,7 @@ func (f *HTTPClientFactory) CreateClient(opts ClientOptions) *http.Client {
 		baseClient = &http.Client{
 			Timeout: opts.Timeout,
 			Transport: &headerRoundTripper{
-				baseRT: baseClient.Transport,
+				baseRT:  baseClient.Transport,
 				headers: opts.Headers,
 			},
 		}
@@ -124,8 +124,8 @@ func (f *HTTPClientFactory) CreateClientWithFallback(opts ClientOptions, fallbac
 
 // circuitBreakerRoundTripper implements http.RoundTripper with circuit breaker
 type circuitBreakerRoundTripper struct {
-	client  *middleware.CircuitBreakerHTTPClient
-	baseRT  http.RoundTripper
+	client *middleware.CircuitBreakerHTTPClient
+	baseRT http.RoundTripper
 }
 
 func (t *circuitBreakerRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
@@ -134,14 +134,20 @@ func (t *circuitBreakerRoundTripper) RoundTrip(req *http.Request) (*http.Respons
 
 // tracingRoundTripper implements http.RoundTripper with trace propagation
 type tracingRoundTripper struct {
-	baseRT       http.RoundTripper
-	propagator   propagation.TextMapPropagator
-	serviceName  string
+	baseRT      http.RoundTripper
+	propagator  propagation.TextMapPropagator
+	serviceName string
 }
 
 func (t *tracingRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
 	// Inject trace context into outgoing request
 	t.propagator.Inject(req.Context(), propagation.HeaderCarrier(req.Header))
+	// Propagate correlation/request ID when not already set on the request.
+	if req.Header.Get("X-Request-ID") == "" {
+		if rid := logger.GetCorrelationID(req.Context()); rid != "" {
+			req.Header.Set("X-Request-ID", rid)
+		}
+	}
 	return t.baseRT.RoundTrip(req)
 }
 
@@ -158,19 +164,21 @@ func (t *metricsRoundTripper) RoundTrip(req *http.Request) (*http.Response, erro
 
 	// Record metrics
 	status := "success"
+	statusCode := 0
 	if err != nil {
 		status = "error"
 	} else if resp != nil && resp.StatusCode >= 400 {
 		status = "error"
+		statusCode = resp.StatusCode
+	} else if resp != nil {
+		statusCode = resp.StatusCode
 	}
 
 	labels := prometheus.Labels{
-		"service": t.serviceName,
-		"method":  req.Method,
-		"status":  status,
-	}
-	if resp != nil {
-		labels["status_code"] = strconv.Itoa(resp.StatusCode)
+		"service":      t.serviceName,
+		"method":       req.Method,
+		"status":       status,
+		"status_code":  strconv.Itoa(statusCode),
 	}
 
 	metrics.RecordHistogram("http_client_duration_seconds", duration.Seconds(), labels)
@@ -181,7 +189,7 @@ func (t *metricsRoundTripper) RoundTrip(req *http.Request) (*http.Response, erro
 
 // headerRoundTripper implements http.RoundTripper with default headers
 type headerRoundTripper struct {
-	baseRT http.RoundTripper
+	baseRT  http.RoundTripper
 	headers map[string]string
 }
 
@@ -196,13 +204,13 @@ func (t *headerRoundTripper) RoundTrip(req *http.Request) (*http.Response, error
 
 // ServiceClients holds pre-configured clients for known downstream services
 type ServiceClients struct {
-	OrderService    *http.Client
-	WalletService   *http.Client
-	AuthService     *http.Client
-	CatalogService  *http.Client
-	CommerceService *http.Client
+	OrderService        *http.Client
+	WalletService       *http.Client
+	AuthService         *http.Client
+	CatalogService      *http.Client
+	CommerceService     *http.Client
 	NotificationService *http.Client
-	VaultService    *http.Client
+	VaultService        *http.Client
 }
 
 // NewServiceClients creates pre-configured clients for all known services
@@ -215,13 +223,13 @@ func NewServiceClients(factory *HTTPClientFactory, baseURLs map[string]string) *
 			ServiceName: "order-service",
 			BaseURL:     url,
 			CircuitBreaker: &middleware.CircuitBreakerConfig{
-				Enabled:       true,
-				Name:          "order-service",
-				MaxRequests:   3,
-				Interval:      10 * time.Second,
-				Timeout:       30 * time.Second,
-				FailureRatio:  0.5,
-				MinRequests:   10,
+				Enabled:      true,
+				Name:         "order-service",
+				MaxRequests:  3,
+				Interval:     10 * time.Second,
+				Timeout:      30 * time.Second,
+				FailureRatio: 0.5,
+				MinRequests:  10,
 			},
 		})
 	}
@@ -232,13 +240,13 @@ func NewServiceClients(factory *HTTPClientFactory, baseURLs map[string]string) *
 			ServiceName: "wallet-service",
 			BaseURL:     url,
 			CircuitBreaker: &middleware.CircuitBreakerConfig{
-				Enabled:       true,
-				Name:          "wallet-service",
-				MaxRequests:   3,
-				Interval:      10 * time.Second,
-				Timeout:       30 * time.Second,
-				FailureRatio:  0.5,
-				MinRequests:   10,
+				Enabled:      true,
+				Name:         "wallet-service",
+				MaxRequests:  3,
+				Interval:     10 * time.Second,
+				Timeout:      30 * time.Second,
+				FailureRatio: 0.5,
+				MinRequests:  10,
 			},
 		})
 	}
@@ -249,13 +257,13 @@ func NewServiceClients(factory *HTTPClientFactory, baseURLs map[string]string) *
 			ServiceName: "auth-service",
 			BaseURL:     url,
 			CircuitBreaker: &middleware.CircuitBreakerConfig{
-				Enabled:       true,
-				Name:          "auth-service",
-				MaxRequests:   3,
-				Interval:      10 * time.Second,
-				Timeout:       30 * time.Second,
-				FailureRatio:  0.5,
-				MinRequests:   10,
+				Enabled:      true,
+				Name:         "auth-service",
+				MaxRequests:  3,
+				Interval:     10 * time.Second,
+				Timeout:      30 * time.Second,
+				FailureRatio: 0.5,
+				MinRequests:  10,
 			},
 		})
 	}
@@ -266,13 +274,13 @@ func NewServiceClients(factory *HTTPClientFactory, baseURLs map[string]string) *
 			ServiceName: "catalog-service",
 			BaseURL:     url,
 			CircuitBreaker: &middleware.CircuitBreakerConfig{
-				Enabled:       true,
-				Name:          "catalog-service",
-				MaxRequests:   3,
-				Interval:      10 * time.Second,
-				Timeout:       30 * time.Second,
-				FailureRatio:  0.5,
-				MinRequests:   10,
+				Enabled:      true,
+				Name:         "catalog-service",
+				MaxRequests:  3,
+				Interval:     10 * time.Second,
+				Timeout:      30 * time.Second,
+				FailureRatio: 0.5,
+				MinRequests:  10,
 			},
 		})
 	}
@@ -283,13 +291,13 @@ func NewServiceClients(factory *HTTPClientFactory, baseURLs map[string]string) *
 			ServiceName: "commerce-service",
 			BaseURL:     url,
 			CircuitBreaker: &middleware.CircuitBreakerConfig{
-				Enabled:       true,
-				Name:          "commerce-service",
-				MaxRequests:   3,
-				Interval:      10 * time.Second,
-				Timeout:       30 * time.Second,
-				FailureRatio:  0.5,
-				MinRequests:   10,
+				Enabled:      true,
+				Name:         "commerce-service",
+				MaxRequests:  3,
+				Interval:     10 * time.Second,
+				Timeout:      30 * time.Second,
+				FailureRatio: 0.5,
+				MinRequests:  10,
 			},
 		})
 	}
@@ -300,13 +308,13 @@ func NewServiceClients(factory *HTTPClientFactory, baseURLs map[string]string) *
 			ServiceName: "notification-service",
 			BaseURL:     url,
 			CircuitBreaker: &middleware.CircuitBreakerConfig{
-				Enabled:       true,
-				Name:          "notification-service",
-				MaxRequests:   3,
-				Interval:      10 * time.Second,
-				Timeout:       30 * time.Second,
-				FailureRatio:  0.5,
-				MinRequests:   10,
+				Enabled:      true,
+				Name:         "notification-service",
+				MaxRequests:  3,
+				Interval:     10 * time.Second,
+				Timeout:      30 * time.Second,
+				FailureRatio: 0.5,
+				MinRequests:  10,
 			},
 		})
 	}
@@ -317,13 +325,13 @@ func NewServiceClients(factory *HTTPClientFactory, baseURLs map[string]string) *
 			ServiceName: "vault",
 			BaseURL:     url,
 			CircuitBreaker: &middleware.CircuitBreakerConfig{
-				Enabled:       true,
-				Name:          "vault",
-				MaxRequests:   3,
-				Interval:      10 * time.Second,
-				Timeout:       30 * time.Second,
-				FailureRatio:  0.5,
-				MinRequests:   10,
+				Enabled:      true,
+				Name:         "vault",
+				MaxRequests:  3,
+				Interval:     10 * time.Second,
+				Timeout:      30 * time.Second,
+				FailureRatio: 0.5,
+				MinRequests:  10,
 			},
 		})
 	}
@@ -337,8 +345,14 @@ func DoRequest(ctx context.Context, client *http.Client, method, url string, bod
 	var err error
 
 	if body != nil {
-		// TODO: Marshal body
-		req, err = http.NewRequestWithContext(ctx, method, url, nil)
+		data, merr := json.Marshal(body)
+		if merr != nil {
+			return nil, merr
+		}
+		req, err = http.NewRequestWithContext(ctx, method, url, bytes.NewReader(data))
+		if err == nil {
+			req.Header.Set("Content-Type", "application/json")
+		}
 	} else {
 		req, err = http.NewRequestWithContext(ctx, method, url, nil)
 	}

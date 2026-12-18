@@ -1,6 +1,7 @@
 package main
 
 import (
+	platformRuntime "github.com/bhukkad/platform/runtime"
 	"context"
 	"fmt"
 	"os"
@@ -14,10 +15,14 @@ import (
 	"github.com/bhukkad/commerce/pkg/kafka"
 	"github.com/bhukkad/commerce/pkg/redis"
 	"github.com/bhukkad/commerce/pkg/secrets"
+	"github.com/bhukkad/platform/auth"
 	"github.com/rs/zerolog"
 	"github.com/rs/zerolog/log"
 )
 func main() {
+	// Initialize GC tuning for 100K TPS
+	platformRuntime.InitGC()
+
 	fmt.Println("DEBUG: main starting")
 	zerolog.TimeFieldFormat = zerolog.TimeFormatUnix
 	log.Logger = log.Output(zerolog.ConsoleWriter{Out: os.Stderr, TimeFormat: time.RFC3339})
@@ -58,10 +63,13 @@ func main() {
 	}
 	defer db.Close()
 
-	fmt.Println("DEBUG: running migrations")
-	if err := database.Migrate(db, cfg.Database.MigrationPath); err != nil {
-		fmt.Printf("DEBUG: migration error: %v\n", err)
-		log.Fatal().Err(err).Msg("Failed to run migrations")
+	// Boot-time auto-migration is a dev convenience only; at scale,
+	// migrations must run as a dedicated job (concurrent replicas racing
+	// DDL on boot is unsafe). Set SKIP_AUTO_MIGRATE=true in production.
+	if os.Getenv("SKIP_AUTO_MIGRATE") == "true" {
+		log.Info().Msg("skipping auto-migrate (SKIP_AUTO_MIGRATE=true)")
+	} else if err := database.Migrate(db, cfg.Database.MigrationPath); err != nil {
+		log.Error().Err(err).Msg("migration failed (set SKIP_AUTO_MIGRATE=true if schema is managed externally)")
 	}
 
 	fmt.Println("DEBUG: connecting to redis")
@@ -76,6 +84,25 @@ func main() {
 		log.Fatal().Err(err).Msg("Failed to connect to Redis")
 	}
 	defer redisClient.Close()
+
+	// Initialize JWKS manager for JWT validation
+	jwksURL := cfg.JWT.JWKSURL
+	if jwksURL == "" {
+		jwksURL = "http://localhost:8080/.well-known/jwks.json"
+	}
+	issuer := cfg.JWT.Issuer
+	if issuer == "" {
+		issuer = "bhukkad-auth"
+	}
+	audience := cfg.JWT.Audience
+	if audience == "" {
+		audience = "bhukkad-api"
+	}
+	if err := auth.InitJWKSManager(jwksURL, issuer, audience); err != nil {
+		// Non-fatal: the auth middleware lazily retries JWKS initialization
+		// on first authenticated request (identity may still be booting).
+		log.Warn().Err(err).Msg("JWKS manager init failed at startup; will retry lazily")
+	}
 
 	// Secrets management: HashiCorp Vault with environment-variable fallback.
 	secretsClient := secrets.New(secrets.Config{

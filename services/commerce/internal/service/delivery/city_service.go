@@ -30,3 +30,7 @@ func (s *CityConfigService) Get(ctx context.Context, id int64) (*delivery_domain
 func (s *CityConfigService) List(ctx context.Context) ([]*delivery_domain.CityConfig, error) {
 	return s.repo.ListCityConfigs(ctx)
 }
+
+func (s *CityConfigService) Delete(ctx context.Context, id int64) error {
+	return s.repo.DeleteCityConfig(ctx, id)
+}

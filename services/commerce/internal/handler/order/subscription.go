@@ -1,6 +1,8 @@
 package order
 
 import (
+	"encoding/json"
+	pmiddleware "github.com/bhukkad/platform/middleware"
 	"time"
 
 	order_domain "github.com/bhukkad/commerce/internal/domain/order"
@@ -18,6 +20,7 @@ func NewSubscriptionHandler(svc *order_service.SubscriptionService) *Subscriptio
 
 func (h *SubscriptionHandler) RegisterRoutes(router fiber.Router) {
 	subscriptions := router.Group("/subscriptions")
+	router.Post("/subscriptions", h.CreatePlan)
 	subscriptions.Post("/plans", h.CreatePlan)
 	subscriptions.Get("/plans", h.ListPlans)
 	subscriptions.Get("/plans/:id", h.GetPlan)
@@ -25,24 +28,29 @@ func (h *SubscriptionHandler) RegisterRoutes(router fiber.Router) {
 	subscriptions.Patch("/plans/:id/pause", h.PausePlan)
 	subscriptions.Patch("/plans/:id/resume", h.ResumePlan)
 	subscriptions.Patch("/plans/:id/cancel", h.CancelPlan)
+
+	// Java-path aliases: /customers/subscriptions
+	customers := router.Group("/customers/subscriptions")
+	customers.Get("/", h.ListPlans)
+	customers.Post("/", h.CreatePlan)
 }
 
 type CreatePlanRequest struct {
-	UserID            int64              `json:"user_id" validate:"required"`
-	RestaurantID      int64              `json:"restaurant_id" validate:"required"`
-	Title             string             `json:"title" validate:"required"`
+	UserID            int64                     `json:"user_id" validate:"required"`
+	RestaurantID      int64                     `json:"restaurant_id" validate:"required"`
+	Title             string                    `json:"title" validate:"required"`
 	Items             []SubscriptionItemRequest `json:"items" validate:"required,min=1"`
-	Weekday           string             `json:"weekday" validate:"required"`
-	DeliveryTime      string             `json:"delivery_time" validate:"required"`
-	DeliveryAddressID int64              `json:"delivery_address_id" validate:"required"`
-	PaymentMethod     string             `json:"payment_method" validate:"required"`
-	StartDate         string             `json:"start_date" validate:"required"`
-	IdempotencyKey    string             `json:"idempotency_key" validate:"required"`
+	Weekday           string                    `json:"weekday" validate:"required"`
+	DeliveryTime      string                    `json:"delivery_time" validate:"required"`
+	DeliveryAddressID int64                     `json:"delivery_address_id" validate:"required"`
+	PaymentMethod     string                    `json:"payment_method" validate:"required"`
+	StartDate         string                    `json:"start_date" validate:"required"`
+	IdempotencyKey    string                    `json:"idempotency_key" validate:"required"`
 }
 
 type SubscriptionItemRequest struct {
-	MenuItemID int64  `json:"menu_item_id" validate:"required"`
-	Quantity   int    `json:"quantity" validate:"required,min=1"`
+	MenuItemID int64 `json:"menu_item_id" validate:"required"`
+	Quantity   int   `json:"quantity" validate:"required,min=1"`
 }
 
 func (h *SubscriptionHandler) CreatePlan(c *fiber.Ctx) error {
@@ -56,11 +64,11 @@ func (h *SubscriptionHandler) CreatePlan(c *fiber.Ctx) error {
 		return c.Status(400).JSON(fiber.Map{"error": "Invalid start_date format, use RFC3339"})
 	}
 
-	itemsJSON := "[]"
-	if len(req.Items) > 0 {
-		// In production, marshal items to JSON
-		itemsJSON = "[]"
+	itemsBytes, err := json.Marshal(req.Items)
+	if err != nil {
+		return c.Status(400).JSON(fiber.Map{"error": "Invalid items"})
 	}
+	itemsJSON := string(itemsBytes)
 
 	plan := &order_domain.SubscriptionPlan{
 		UserID:            req.UserID,
@@ -78,7 +86,7 @@ func (h *SubscriptionHandler) CreatePlan(c *fiber.Ctx) error {
 
 	plan, err = h.svc.CreatePlan(c.Context(), plan)
 	if err != nil {
-		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 500, err)
 	}
 
 	return c.Status(201).JSON(plan)
@@ -92,7 +100,7 @@ func (h *SubscriptionHandler) ListPlans(c *fiber.Ctx) error {
 
 	plans, err := h.svc.ListPlans(c.Context(), int64(userID))
 	if err != nil {
-		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 500, err)
 	}
 
 	return c.JSON(plans)
@@ -106,7 +114,7 @@ func (h *SubscriptionHandler) GetPlan(c *fiber.Ctx) error {
 
 	plan, err := h.svc.GetPlan(c.Context(), int64(id))
 	if err != nil {
-		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 500, err)
 	}
 	if plan == nil {
 		return c.Status(404).JSON(fiber.Map{"error": "Plan not found"})
@@ -116,10 +124,10 @@ func (h *SubscriptionHandler) GetPlan(c *fiber.Ctx) error {
 }
 
 type UpdatePlanRequest struct {
-	Title       string `json:"title"`
-	Weekday     string `json:"weekday"`
+	Title        string `json:"title"`
+	Weekday      string `json:"weekday"`
 	DeliveryTime string `json:"delivery_time"`
-	Status      string `json:"status"`
+	Status       string `json:"status"`
 }
 
 func (h *SubscriptionHandler) UpdatePlan(c *fiber.Ctx) error {
@@ -135,7 +143,7 @@ func (h *SubscriptionHandler) UpdatePlan(c *fiber.Ctx) error {
 
 	plan, err := h.svc.GetPlan(c.Context(), int64(id))
 	if err != nil {
-		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 500, err)
 	}
 	if plan == nil {
 		return c.Status(404).JSON(fiber.Map{"error": "Plan not found"})
@@ -156,7 +164,7 @@ func (h *SubscriptionHandler) UpdatePlan(c *fiber.Ctx) error {
 
 	err = h.svc.UpdatePlan(c.Context(), plan)
 	if err != nil {
-		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 500, err)
 	}
 
 	return c.JSON(plan)
@@ -170,7 +178,7 @@ func (h *SubscriptionHandler) PausePlan(c *fiber.Ctx) error {
 
 	err = h.svc.PausePlan(c.Context(), int64(id))
 	if err != nil {
-		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 500, err)
 	}
 
 	return c.JSON(fiber.Map{"message": "Plan paused successfully"})
@@ -184,7 +192,7 @@ func (h *SubscriptionHandler) ResumePlan(c *fiber.Ctx) error {
 
 	err = h.svc.ResumePlan(c.Context(), int64(id))
 	if err != nil {
-		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 500, err)
 	}
 
 	return c.JSON(fiber.Map{"message": "Plan resumed successfully"})
@@ -198,7 +206,7 @@ func (h *SubscriptionHandler) CancelPlan(c *fiber.Ctx) error {
 
 	err = h.svc.CancelPlan(c.Context(), int64(id))
 	if err != nil {
-		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 500, err)
 	}
 
 	return c.JSON(fiber.Map{"message": "Plan cancelled successfully"})
