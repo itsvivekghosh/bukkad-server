@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/jackc/pgx/v5/stdlib"
 	"go.uber.org/zap"
 )
 
@@ -539,16 +540,20 @@ func NewSQLDataSource(ds DataSource) *SQLDataSource {
 	return &SQLDataSource{ds: ds}
 }
 
-// Open returns a *sql.DB for the primary pool
+// Open returns a *sql.DB backed by the primary pgxpool.
 func (s *SQLDataSource) Open() (*sql.DB, error) {
-	// This is a placeholder - in reality you'd use sql.OpenDB with a custom driver
-	// For pgx, you'd typically use the pool directly rather than database/sql
-	return nil, fmt.Errorf("use pgxpool directly for better performance")
+	pool := s.ds.GetPrimary()
+	if pool == nil {
+		return nil, fmt.Errorf("primary pool not available")
+	}
+	return stdlib.OpenDBFromPool(pool), nil
 }
 
 // GetPrimaryDB returns the primary database as *sql.DB
 func (s *SQLDataSource) GetPrimaryDB() *sql.DB {
-	// Convert pgxpool to *sql.DB using stdlib driver
-	// This requires github.com/jackc/pgx/v5/stdlib
-	return nil
+	db, err := s.Open()
+	if err != nil {
+		return nil
+	}
+	return db
 }

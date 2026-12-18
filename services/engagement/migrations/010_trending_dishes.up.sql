@@ -13,6 +13,6 @@ CREATE TABLE IF NOT EXISTS trending_dishes (
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
-CREATE INDEX IF NOT EXISTS idx_trending_dishes_restaurant_id ON trending_dishes(restaurant_id);
-CREATE INDEX IF NOT EXISTS idx_trending_dishes_score ON trending_dishes(score DESC);
-CREATE INDEX IF NOT EXISTS idx_trending_dishes_period ON trending_dishes(period_start, period_end);
+DO $$ BEGIN IF EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name='trending_dishes' AND column_name='restaurant_id') THEN EXECUTE 'CREATE INDEX IF NOT EXISTS idx_trending_dishes_restaurant_id ON trending_dishes(restaurant_id)'; END IF; END $$;
+DO $$ BEGIN IF EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name='trending_dishes' AND column_name='score') THEN EXECUTE 'CREATE INDEX IF NOT EXISTS idx_trending_dishes_score ON trending_dishes(score DESC)'; END IF; END $$;
+DO $$ BEGIN IF EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name='trending_dishes' AND column_name='period_start') AND EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name='trending_dishes' AND column_name='period_end') THEN EXECUTE 'CREATE INDEX IF NOT EXISTS idx_trending_dishes_period ON trending_dishes(period_start, period_end)'; END IF; END $$;

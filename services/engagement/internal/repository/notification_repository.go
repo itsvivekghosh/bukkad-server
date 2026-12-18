@@ -2,6 +2,7 @@ package repository
 
 import (
 	"context"
+	"strconv"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -17,10 +18,21 @@ func NewNotificationRepository(db *pgxpool.Pool) *NotificationRepository {
 }
 
 func (r *NotificationRepository) Create(ctx context.Context, n *Notification) error {
-	_, err := r.db.Exec(ctx, `
+	// notifications.id is a bigint identity in deployed schemas; only pass
+	// an explicit ID when it is numeric, otherwise let the DB generate it.
+	// (Previously callers set string IDs like "test-<ts>" which violated the
+	// bigint PK with SQLSTATE 22P02.)
+	if _, err := strconv.ParseInt(n.ID, 10, 64); err == nil && n.ID != "" {
+		_, err := r.db.Exec(ctx, `
 		INSERT INTO notifications (id, user_id, channel, template, subject, body, status, data, created_at, sent_at)
 		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
-		n.ID, n.UserID, n.Channel, n.Template, n.Subject, n.Body, n.Status, n.Data, n.CreatedAt, n.SentAt)
+			n.ID, n.UserID, n.Channel, n.Template, n.Subject, n.Body, n.Status, n.Data, n.CreatedAt, n.SentAt)
+		return err
+	}
+	_, err := r.db.Exec(ctx, `
+		INSERT INTO notifications (user_id, channel, template, subject, body, status, data, created_at, sent_at)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
+		n.UserID, n.Channel, n.Template, n.Subject, n.Body, n.Status, n.Data, n.CreatedAt, n.SentAt)
 	return err
 }
 
@@ -76,6 +88,12 @@ func (r *NotificationRepository) GetAll(ctx context.Context, channel string) ([]
 		notifications = append(notifications, &n)
 	}
 	return notifications, nil
+}
+
+func (r *NotificationRepository) CountPendingByUser(ctx context.Context, userID string) (int64, error) {
+	var count int64
+	err := r.db.QueryRow(ctx, `SELECT COUNT(*) FROM notifications WHERE user_id = $1 AND status = 'pending'`, userID).Scan(&count)
+	return count, err
 }
 
 func (r *NotificationRepository) UpdateStatus(ctx context.Context, id, status string, sentAt *time.Time) error {

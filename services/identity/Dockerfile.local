@@ -1,0 +1,20 @@
+# Local Development - identity Service
+FROM golang:1.27-alpine AS builder
+RUN apk add --no-cache git ca-certificates
+WORKDIR /app
+COPY services/identity/go.mod services/identity/go.sum ./
+COPY platform/ /platform/
+COPY gen/ /gen/
+RUN --mount=type=cache,target=/go/pkg/mod go mod download
+COPY services/identity/ .
+RUN --mount=type=cache,target=/go/pkg/mod go mod tidy
+RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build CGO_ENABLED=0 GOOS=linux go build -a -installsuffix cgo -ldflags="-w -s -extldflags '-static'" -o /app/server ./cmd/api
+
+FROM gcr.io/distroless/static-debian12:nonroot
+COPY --from=builder /app/server /app/server
+ENV GOMEMLIMIT=80MiB
+ENV GOGC=50
+EXPOSE 8080
+USER nonroot:nonroot
+HEALTHCHECK --interval=5s --timeout=2s --start-period=10s --retries=3 CMD ["/app/server", "-health-check"]
+ENTRYPOINT ["/app/server"]

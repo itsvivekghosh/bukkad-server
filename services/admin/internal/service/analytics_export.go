@@ -18,10 +18,10 @@ import (
 )
 
 type AnalyticsExportService struct {
-	db               *database.Pool
-	analyticsRepo    *repository.AnalyticsRepository
-	exportRepo       *repository.AnalyticsExportRepository
-	logger           *zap.Logger
+	db            *database.Pool
+	analyticsRepo *repository.AnalyticsRepository
+	exportRepo    *repository.AnalyticsExportRepository
+	logger        *zap.Logger
 }
 
 func NewAnalyticsExportService(
@@ -184,8 +184,8 @@ func (s *AnalyticsExportService) ExportOrders(ctx context.Context, filter model.
 
 func (s *AnalyticsExportService) streamPaymentsCSV(ctx context.Context, filter model.PaymentExportFilter) ([]byte, error) {
 	query := `
-		SELECT p.id, p.order_id, p.customer_id, p.amount, p.currency, p.status, p.method,
-		       p.gateway_transaction_id, p.gateway_response, p.refunded_amount, p.created_at, p.updated_at
+		SELECT p.id, p.order_id, p.customer_id, p.amount, p.currency, p.status, p.payment_method,
+		       p.provider, p.transaction_id, p.created_at, p.updated_at
 		FROM payments p
 		WHERE 1=1
 	`
@@ -326,10 +326,9 @@ func (s *AnalyticsExportService) streamRidersCSV(ctx context.Context, filter mod
 
 func (s *AnalyticsExportService) streamOrdersCSV(ctx context.Context, filter model.ExportRequest) ([]byte, error) {
 	query := `
-		SELECT o.id, o.customer_id, o.restaurant_id, o.rider_id, o.status, o.total_amount,
-		       o.currency, o.subtotal, o.tax, o.delivery_fee, o.tip, o.discount,
-		       o.payment_method, o.payment_status, o.delivery_address, o.delivery_lat,
-		       o.delivery_lng, o.estimated_delivery_at, o.actual_delivery_at, o.created_at, o.updated_at
+		SELECT o.id, o.customer_id, o.restaurant_id, o.status, o.total_amount,
+		       o.currency, o.subtotal, o.tax_amount, o.delivery_fee, o.tip_amount, o.discount_amount,
+		       o.estimated_delivery_at, o.delivered_at, o.created_at, o.updated_at
 		FROM orders o
 		WHERE 1=1
 	`
@@ -367,10 +366,9 @@ func (s *AnalyticsExportService) streamOrdersCSV(ctx context.Context, filter mod
 	defer rows.Close()
 
 	return s.writeCSVFromRows(rows, []string{
-		"ID", "Customer ID", "Restaurant ID", "Rider ID", "Status", "Total Amount",
+		"ID", "Customer ID", "Restaurant ID", "Status", "Total Amount",
 		"Currency", "Subtotal", "Tax", "Delivery Fee", "Tip", "Discount",
-		"Payment Method", "Payment Status", "Delivery Address", "Delivery Lat",
-		"Delivery Lng", "Estimated Delivery At", "Actual Delivery At", "Created At", "Updated At",
+		"Estimated Delivery At", "Delivered At", "Created At", "Updated At",
 	})
 }
 

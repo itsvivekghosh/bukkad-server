@@ -34,6 +34,17 @@ func (r *AdminRepository) GetAdminUserByID(ctx context.Context, id uuid.UUID) (*
 	return &user, nil
 }
 
+func (r *AdminRepository) UpdateAdminUser(ctx context.Context, user *model.AdminUser) error {
+	query := `UPDATE admin_users SET email = COALESCE(NULLIF($2,''), email), username = COALESCE(NULLIF($3,''), username), password_hash = COALESCE(NULLIF($4,''), password_hash), first_name = COALESCE(NULLIF($5,''), first_name), last_name = COALESCE(NULLIF($6,''), last_name), role = COALESCE(NULLIF($7,''), role), permissions = $8, is_active = $9, updated_at = NOW() WHERE id = $1`
+	_, err := r.db.Exec(ctx, query, user.ID, user.Email, user.Username, user.PasswordHash, user.FirstName, user.LastName, user.Role, user.Permissions, user.IsActive)
+	return err
+}
+
+func (r *AdminRepository) DeleteAdminUser(ctx context.Context, id uuid.UUID) error {
+	_, err := r.db.Exec(ctx, `DELETE FROM admin_users WHERE id = $1`, id)
+	return err
+}
+
 func (r *AdminRepository) GetAdminUserByEmail(ctx context.Context, email string) (*model.AdminUser, error) {
 	query := `SELECT id, email, username, password_hash, first_name, last_name, role, permissions, is_active, last_login_at, created_at, updated_at FROM admin_users WHERE email = $1`
 	

@@ -3,6 +3,7 @@ package middleware
 import (
 	"context"
 	"crypto/hmac"
+	"crypto/rand"
 	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
@@ -10,21 +11,26 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"os"
+	"sort"
 	"strings"
 	"sync"
 	"time"
 
 	gatewayRedis "github.com/bhukkad/gateway/internal/redis"
+	"github.com/bhukkad/platform/auth"
 	"github.com/bhukkad/platform/cache"
 	"github.com/bhukkad/platform/featureflag"
+	platformHttp "github.com/bhukkad/platform/http"
 	"github.com/bhukkad/platform/middleware"
+	"github.com/bhukkad/platform/pool"
 	"github.com/gofiber/fiber/v2"
-	"github.com/redis/go-redis/v9"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promauto"
+	"github.com/redis/go-redis/v9"
 )
 
 var (
@@ -119,14 +125,15 @@ func DefaultRateLimitConfig(redisClient *gatewayRedis.Client) RateLimitConfig {
 			RequestsPerWindow: 1000,
 			WindowSize:        time.Minute,
 			KeyPrefix:         "gateway:ratelimit",
-			RedisClient:       redisClient.Client,
+			RedisClient:       redisClient.Universal(),
 			SkipPaths:         []string{"/health", "/health/live", "/health/ready", "/metrics"},
+			// Key by credential hash when present (unspoofable pre-auth);
+			// X-User-ID/X-Tenant-ID request headers are client-controlled
+			// at this stage and must never be trusted for limiting.
 			KeyGenerator: func(c *fiber.Ctx) string {
-				if userID := c.Get("X-User-ID"); userID != "" {
-					return "user:" + userID
-				}
-				if tenantID := c.Get("X-Tenant-ID"); tenantID != "" {
-					return "tenant:" + tenantID
+				if authz := c.Get("Authorization"); authz != "" {
+					h := sha256.Sum256([]byte(authz))
+					return "user:" + hex.EncodeToString(h[:8])
 				}
 				return "ip:" + c.IP()
 			},
@@ -138,7 +145,7 @@ func DefaultRateLimitConfig(redisClient *gatewayRedis.Client) RateLimitConfig {
 }
 
 // NewRateLimitMiddleware creates a gateway-aware rate limit middleware
-func NewRateLimitMiddleware(redisClient *redis.Client, cfg RateLimitConfig) fiber.Handler {
+func NewRateLimitMiddleware(redisClient redis.UniversalClient, cfg RateLimitConfig) fiber.Handler {
 	platformLimiter := middleware.NewRateLimitMiddleware(cfg.RateLimitConfig)
 	return platformLimiter.Middleware()
 }
@@ -165,12 +172,19 @@ func DefaultAccountLockoutConfig(redisClient *gatewayRedis.Client) AccountLockou
 		LockoutDuration: 15 * time.Minute,
 		KeyPrefix:       "gateway:lockout",
 		KeyGenerator: func(c *fiber.Ctx) string {
-			if userID := c.Get("X-User-ID"); userID != "" {
-				return "user:" + userID
+			// Scope lockout to account+IP when the login body carries an
+			// email, so brute-force attempts against one account (or fuzz
+			// probes) cannot lock out every user behind a shared NAT IP.
+			// Never trust client-supplied X-User-ID headers pre-auth.
+			var probe struct {
+				Email string `json:"email"`
+			}
+			if err := json.Unmarshal(c.Body(), &probe); err == nil && probe.Email != "" {
+				return "email:" + strings.ToLower(strings.TrimSpace(probe.Email)) + ":ip:" + c.IP()
 			}
 			return "ip:" + c.IP()
 		},
-		SkipPaths: []string{"/health", "/metrics", "/api/v1/auth/login"},
+		SkipPaths: []string{"/health", "/metrics"},
 	}
 }
 
@@ -210,6 +224,17 @@ return {1, 0, maxAttempts - attempts}
 `
 
 // NewAccountLockoutMiddleware creates account lockout middleware
+
+// shortRedisCtx bounds a best-effort Redis call so a sick/frozen Redis can
+// never stall a request for seconds (dial+read retries). Cache, kill-switch,
+// and lockout checks are fail-open: on timeout they fall through fast.
+func shortRedisCtx(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithTimeout(ctx, d)
+}
+
 func NewAccountLockoutMiddleware(cfg AccountLockoutConfig) fiber.Handler {
 	if cfg.MaxAttempts <= 0 {
 		cfg.MaxAttempts = 5
@@ -222,8 +247,11 @@ func NewAccountLockoutMiddleware(cfg AccountLockoutConfig) fiber.Handler {
 	}
 	if cfg.KeyGenerator == nil {
 		cfg.KeyGenerator = func(c *fiber.Ctx) string {
-			if userID := c.Get("X-User-ID"); userID != "" {
-				return "user:" + userID
+			var probe struct {
+				Email string `json:"email"`
+			}
+			if err := json.Unmarshal(c.Body(), &probe); err == nil && probe.Email != "" {
+				return "email:" + strings.ToLower(strings.TrimSpace(probe.Email)) + ":ip:" + c.IP()
 			}
 			return "ip:" + c.IP()
 		}
@@ -242,50 +270,65 @@ func NewAccountLockoutMiddleware(cfg AccountLockoutConfig) fiber.Handler {
 			}
 		}
 
-		// Only apply to authentication endpoints
-		if !strings.HasPrefix(c.Path(), "/api/v1/auth/") &&
-			!strings.HasPrefix(c.Path(), "/api/v1/gateway/") {
+		// Lockout guards credential endpoints only (login + alias). Other
+		// traffic passes through with zero Redis cost.
+		path := c.Path()
+		isLogin := c.Method() == fiber.MethodPost &&
+			(path == "/api/v1/auth/login" || path == "/api/v1/identity/login")
+		if !isLogin {
 			return c.Next()
 		}
 
 		key := cfg.KeyPrefix + ":" + cfg.KeyGenerator(c)
-		now := time.Now().UnixMilli()
 		lockoutDurationMs := cfg.LockoutDuration.Milliseconds()
 
 		ctx := c.UserContext()
 		if ctx == nil {
 			ctx = context.Background()
 		}
+		now := time.Now().UnixMilli()
 
-		result, err := script.Run(ctx, cfg.RedisClient.Client, []string{key},
-			cfg.MaxAttempts, lockoutDurationMs, now).Slice()
-		if err != nil {
-			// On Redis error, allow request but log
-			return c.Next()
+		// Fast path: currently locked?
+		lkCtx, lkCancel := shortRedisCtx(ctx, 250*time.Millisecond)
+		lockedUntilStr, lkErr := cfg.RedisClient.Universal().Get(lkCtx, key+":locked").Result()
+		lkCancel()
+		if lkErr == nil && lockedUntilStr != "" {
+			var lockedUntil int64
+			if _, scanErr := fmt.Sscan(lockedUntilStr, &lockedUntil); scanErr == nil && lockedUntil > now {
+				accountLockouts.WithLabelValues("blocked").Inc()
+				retryAfter := time.Duration(lockedUntil-now) * time.Millisecond
+				c.Set("Retry-After", fmt.Sprintf("%.0f", retryAfter.Seconds()))
+				c.Set("X-Account-Locked", "true")
+				return c.Status(fiber.StatusTooManyRequests).JSON(fiber.Map{
+					"error":       "account temporarily locked",
+					"retry_after": retryAfter.String(),
+					"locked":      true,
+				})
+			}
 		}
 
-		if len(result) < 3 {
-			return c.Next()
+		if err := c.Next(); err != nil {
+			return err
 		}
 
-		allowed, _ := result[0].(int64)
-		retryAfterMs, _ := result[1].(int64)
-		remaining, _ := result[2].(int64)
-
-		if allowed == 0 {
-			accountLockouts.WithLabelValues("lockout").Inc()
-			retryAfter := time.Duration(retryAfterMs) * time.Millisecond
-			c.Set("Retry-After", fmt.Sprintf("%.0f", retryAfter.Seconds()))
-			c.Set("X-Account-Locked", "true")
-			return c.Status(fiber.StatusTooManyRequests).JSON(fiber.Map{
-				"error":       "account temporarily locked",
-				"retry_after": retryAfter.String(),
-				"locked":      true,
-			})
+		// Count only failed credential attempts; clear on success.
+		status := c.Response().StatusCode()
+		switch {
+		case status == fiber.StatusUnauthorized || status == fiber.StatusBadRequest:
+			result, err := script.Run(ctx, cfg.RedisClient.Universal(), []string{key},
+				cfg.MaxAttempts, lockoutDurationMs, time.Now().UnixMilli()).Slice()
+			if err == nil && len(result) >= 3 {
+				if allowed, _ := result[0].(int64); allowed == 0 {
+					accountLockouts.WithLabelValues("lockout").Inc()
+				}
+				if remaining, ok := result[2].(int64); ok {
+					c.Set("X-RateLimit-Remaining", fmt.Sprintf("%d", remaining))
+				}
+			}
+		case status >= 200 && status < 300:
+			_ = cfg.RedisClient.Universal().Del(ctx, key+":attempts").Err()
 		}
-
-		c.Set("X-RateLimit-Remaining", fmt.Sprintf("%d", remaining))
-		return c.Next()
+		return nil
 	}
 }
 
@@ -295,15 +338,15 @@ func NewAccountLockoutMiddleware(cfg AccountLockoutConfig) fiber.Handler {
 
 // CacheConfig holds cache middleware configuration
 type CacheConfig struct {
-	RedisClient   *gatewayRedis.Client
-	KeyPrefix     string
-	DefaultTTL    time.Duration
-	KeyGenerator  func(*fiber.Ctx) string
-	SkipPaths     []string
-	Methods       []string
-	VaryHeaders   []string
-	WriteOnMiss   bool
-	CacheControl  bool
+	RedisClient  *gatewayRedis.Client
+	KeyPrefix    string
+	DefaultTTL   time.Duration
+	KeyGenerator func(*fiber.Ctx) string
+	SkipPaths    []string
+	Methods      []string
+	VaryHeaders  []string
+	WriteOnMiss  bool
+	CacheControl bool
 }
 
 // DefaultCacheConfig returns default cache configuration
@@ -321,8 +364,42 @@ func DefaultCacheConfig(redisClient *gatewayRedis.Client) CacheConfig {
 	}
 }
 
+// canonicalQueryString returns query parameters in sorted key order so
+// equivalent requests share a cache key regardless of parameter order.
+func canonicalQueryString(c *fiber.Ctx) string {
+	args := c.Context().QueryArgs()
+	if args.Len() == 0 {
+		return ""
+	}
+	type kv struct{ k, v string }
+	pairs := make([]kv, 0, args.Len())
+	args.VisitAll(func(k, v []byte) {
+		pairs = append(pairs, kv{string(k), string(v)})
+	})
+	sort.Slice(pairs, func(i, j int) bool {
+		if pairs[i].k == pairs[j].k {
+			return pairs[i].v < pairs[j].v
+		}
+		return pairs[i].k < pairs[j].k
+	})
+	sb := pool.GetStringBuilder()
+	defer pool.PutStringBuilder(sb)
+	for i, p := range pairs {
+		if i > 0 {
+			sb.WriteByte('&')
+		}
+		sb.WriteString(p.k)
+		sb.WriteByte('=')
+		sb.WriteString(p.v)
+	}
+	return sb.String()
+}
+
 func defaultCacheKeyGenerator(c *fiber.Ctx) string {
 	parts := []string{c.Method(), c.Path()}
+	if q := canonicalQueryString(c); q != "" {
+		parts = append(parts, "q:"+q)
+	}
 	for _, h := range []string{"Accept", "Accept-Encoding"} {
 		if v := c.Get(h); v != "" {
 			parts = append(parts, h+":"+v)
@@ -336,9 +413,15 @@ func defaultCacheKeyGenerator(c *fiber.Ctx) string {
 	return strings.Join(parts, "|")
 }
 
-// NewCacheMiddleware creates cache middleware with write-on-miss
+// NewCacheMiddleware creates cache middleware with write-on-miss, backed by
+// a multi-level cache (in-process L1 -> Redis L2) guarded by a Redis circuit
+// breaker: when Redis is down the breaker opens and requests bypass the
+// cache instead of failing or stampeding the upstream.
 func NewCacheMiddleware(cfg CacheConfig) fiber.Handler {
-	cacheAside := cache.NewCacheAside(cfg.RedisClient.Client, cfg.KeyPrefix, cfg.DefaultTTL)
+	localCache := cache.NewLocalCache(10000, time.Minute, nil)
+	redisCache := cache.NewRedisCache(cfg.RedisClient.Universal(), cfg.KeyPrefix, cfg.DefaultTTL)
+	multiLevelCache := cache.NewMultiLevelCache(localCache, redisCache)
+	circuitBreaker := cache.NewRedisCircuitBreaker(cfg.RedisClient.Universal(), cache.NewLocalCache(1000, time.Minute, nil))
 
 	return func(c *fiber.Ctx) error {
 		// Check method
@@ -360,15 +443,24 @@ func NewCacheMiddleware(cfg CacheConfig) fiber.Handler {
 			}
 		}
 
+		if strings.Contains(strings.ToLower(c.Get("Cache-Control")), "no-store") ||
+			strings.Contains(strings.ToLower(c.Get("Cache-Control")), "no-cache") {
+			return c.Next()
+		}
+
 		key := cfg.KeyGenerator(c)
 		ctx := c.UserContext()
 		if ctx == nil {
 			ctx = context.Background()
 		}
 
-		// Try to get from cache
+		if circuitBreaker.IsOpen() {
+			return c.Next()
+		}
+
+		// Try to get from multi-level cache (L1 -> L2 -> L3)
 		var cachedResponse CachedResponse
-		err := cacheAside.Get(ctx, key, &cachedResponse, func() (interface{}, error) {
+		err := multiLevelCache.Get(ctx, key, &cachedResponse, func() (interface{}, error) {
 			return nil, fmt.Errorf("cache miss")
 		})
 
@@ -389,25 +481,67 @@ func NewCacheMiddleware(cfg CacheConfig) fiber.Handler {
 
 		cacheHits.WithLabelValues("miss").Inc()
 
-		// Cache miss - continue to handler with response capture
+		// Cache miss - continue to handler with response capture.
+		// Stampede protection: a single requester (Redis SETNX lock)
+		// fetches and populates the cache while concurrent misses poll
+		// the cache briefly instead of all hitting the upstream.
 		if cfg.WriteOnMiss {
+			lockHash := sha256.Sum256([]byte(key))
+			lockKey := "gateway:cachelock:" + hex.EncodeToString(lockHash[:16])
+			lockCtx, lockCancel := shortRedisCtx(ctx, 250*time.Millisecond)
+			acquired, _ := cfg.RedisClient.Universal().SetNX(lockCtx, lockKey, "1", 5*time.Second).Result()
+			lockCancel()
+			if acquired {
+				defer func() {
+					delCtx, delCancel := shortRedisCtx(context.Background(), 250*time.Millisecond)
+					defer delCancel()
+					_ = cfg.RedisClient.Universal().Del(delCtx, lockKey).Err()
+				}()
+			} else {
+				deadline := time.Now().Add(2 * time.Second)
+				for time.Now().Before(deadline) {
+					time.Sleep(50 * time.Millisecond)
+					var polled CachedResponse
+					if err := multiLevelCache.Get(ctx, key, &polled, func() (interface{}, error) {
+						return nil, fmt.Errorf("cache miss")
+					}); err == nil {
+						cacheHits.WithLabelValues("hit").Inc()
+						c.Response().SetStatusCode(polled.StatusCode)
+						for k, v := range polled.Headers {
+							c.Response().Header.Set(k, v)
+						}
+						c.Response().SetBody(polled.Body)
+						if cfg.CacheControl {
+							c.Set("X-Cache", "HIT-WAIT")
+						}
+						return nil
+					}
+				}
+				// Lock holder did not populate in time: fall through and fetch.
+			}
 			// Execute next handler
 			err := c.Next()
 			if err != nil {
 				return err
 			}
 
-			// Only cache successful responses
-			if c.Response().StatusCode() >= 200 && c.Response().StatusCode() < 300 {
+			// Only cache successful, shareable responses: never cache
+			// no-store/private responses or responses setting cookies.
+			respCC := strings.ToLower(c.GetRespHeader("Cache-Control"))
+			hasSetCookie := c.Response().Header.Peek("Set-Cookie") != nil
+			if c.Response().StatusCode() >= 200 && c.Response().StatusCode() < 300 &&
+				!strings.Contains(respCC, "no-store") && !strings.Contains(respCC, "private") && !hasSetCookie {
+				bodyCopy := append([]byte(nil), c.Response().Body()...)
 				response := CachedResponse{
 					StatusCode: c.Response().StatusCode(),
 					Headers:    make(map[string]string),
-					Body:       c.Response().Body(),
+					Body:       bodyCopy,
 				}
 				c.Response().Header.VisitAll(func(k, v []byte) {
 					response.Headers[string(k)] = string(v)
 				})
-				_ = cacheAside.Set(ctx, key, response, cfg.DefaultTTL)
+				delete(response.Headers, "Set-Cookie")
+				_ = multiLevelCache.Set(ctx, key, response, cfg.DefaultTTL)
 			}
 			if cfg.CacheControl {
 				c.Set("X-Cache", "MISS")
@@ -440,19 +574,19 @@ type FeatureFlagConfig struct {
 }
 
 type FeatureFlagRule struct {
-	FlagKey     string
-	EnabledPath string
+	FlagKey      string
+	EnabledPath  string
 	DisabledPath string
-	ContextFunc func(*fiber.Ctx) *featureflag.EvaluationContext
+	ContextFunc  func(*fiber.Ctx) *featureflag.EvaluationContext
 }
 
 // DefaultFeatureFlagConfig returns default configuration
 func DefaultFeatureFlagConfig(store featureflag.Store) FeatureFlagConfig {
 	return FeatureFlagConfig{
-		Store:     store,
-		Evaluator: featureflag.NewEvaluator(store),
-		KeyPrefix: "gateway:featureflag",
-		Flags:     make(map[string]FeatureFlagRule),
+		Store:       store,
+		Evaluator:   featureflag.NewEvaluator(store),
+		KeyPrefix:   "gateway:featureflag",
+		Flags:       make(map[string]FeatureFlagRule),
 		DefaultDeny: false,
 	}
 }
@@ -505,9 +639,9 @@ func NewFeatureFlagMiddleware(cfg FeatureFlagConfig) fiber.Handler {
 				}
 				if cfg.DefaultDeny {
 					return c.Status(fiber.StatusForbidden).JSON(fiber.Map{
-						"error":   "feature disabled",
-						"flag":    rule.FlagKey,
-						"reason":  result.Reason,
+						"error":  "feature disabled",
+						"flag":   rule.FlagKey,
+						"reason": result.Reason,
 					})
 				}
 			} else if rule.EnabledPath != "" && c.Path() != rule.EnabledPath {
@@ -532,12 +666,12 @@ type KillSwitchConfig struct {
 }
 
 type KillSwitchRule struct {
-	Name        string
-	PathPrefix  string
-	Action      KillSwitchAction
-	Message     string
-	StatusCode  int
-	Percentage  float64 // 0-100, percentage of requests to kill
+	Name       string
+	PathPrefix string
+	Action     KillSwitchAction
+	Message    string
+	StatusCode int
+	Percentage float64 // 0-100, percentage of requests to kill
 }
 
 type KillSwitchAction string
@@ -588,7 +722,9 @@ func NewKillSwitchMiddleware(cfg KillSwitchConfig) fiber.Handler {
 				ctx = context.Background()
 			}
 
-			val, err := cfg.RedisClient.Get(ctx, key).Result()
+			ksCtx, ksCancel := shortRedisCtx(ctx, 150*time.Millisecond)
+			val, err := cfg.RedisClient.Universal().Get(ksCtx, key).Result()
+			ksCancel()
 			if err == nil && val == "1" {
 				killSwitchActivations.WithLabelValues(rule.Name).Inc()
 				return handleKillSwitchAction(c, rule)
@@ -668,8 +804,8 @@ type SSERewriteConfig struct {
 func DefaultSSERewriteConfig() SSERewriteConfig {
 	return SSERewriteConfig{
 		Rules: map[string]string{
-			"/api/v1/live/stream":      "/stream",
-			"/api/v1/events":           "/sse",
+			"/api/v1/live/stream":       "/stream",
+			"/api/v1/events":            "/sse",
 			"/api/v1/notifications/sse": "/events",
 		},
 		StripPrefix: true,
@@ -730,15 +866,15 @@ type CookieRewriteConfig struct {
 }
 
 type CookieRewriteRule struct {
-	Name       string
-	NewName    string
-	Secure     *bool
-	SameSite   *string
-	Domain     *string
-	Path       *string
-	HttpOnly   *bool
-	MaxAge     *int
-	Sign       bool
+	Name     string
+	NewName  string
+	Secure   *bool
+	SameSite *string
+	Domain   *string
+	Path     *string
+	HttpOnly *bool
+	MaxAge   *int
+	Sign     bool
 }
 
 // DefaultCookieRewriteConfig returns default configuration
@@ -758,8 +894,8 @@ func DefaultCookieRewriteConfig(signKey string) CookieRewriteConfig {
 	}
 }
 
-func ptrBool(b bool) *bool { return &b }
-func ptrInt(i int) *int { return &i }
+func ptrBool(b bool) *bool       { return &b }
+func ptrInt(i int) *int          { return &i }
 func ptrString(s string) *string { return &s }
 
 // NewCookieRewriteMiddleware creates secure cookie rewrite middleware
@@ -998,9 +1134,9 @@ func NewResponseSizeMiddleware(cfg ResponseSizeConfig) fiber.Handler {
 			responseSizeRejections.Inc()
 			c.Response().Reset()
 			return c.Status(fiber.StatusRequestEntityTooLarge).JSON(fiber.Map{
-				"error":        cfg.ErrorMessage,
-				"max_size":     cfg.MaxSize,
-				"actual_size":  totalSize,
+				"error":       cfg.ErrorMessage,
+				"max_size":    cfg.MaxSize,
+				"actual_size": totalSize,
 			})
 		}
 
@@ -1137,18 +1273,18 @@ func removeCORSHeaders(c *fiber.Ctx) {
 
 // HedgingConfig holds hedging configuration
 type HedgingConfig struct {
-	Services      map[string]HedgingServiceConfig
-	DefaultDelay  time.Duration
-	MaxHedges     int
-	KeyGenerator  func(*fiber.Ctx) string
+	Services     map[string]HedgingServiceConfig
+	DefaultDelay time.Duration
+	MaxHedges    int
+	KeyGenerator func(*fiber.Ctx) string
 }
 
 type HedgingServiceConfig struct {
-	Endpoints    []string
-	Delay        time.Duration
-	MaxHedges    int
-	RetryOn      []int // HTTP status codes to retry
-	Timeout      time.Duration
+	Endpoints []string
+	Delay     time.Duration
+	MaxHedges int
+	RetryOn   []int // HTTP status codes to retry
+	Timeout   time.Duration
 }
 
 // DefaultHedgingConfig returns default configuration
@@ -1274,16 +1410,13 @@ type hedgeResult struct {
 	err        error
 }
 
+// hedgeRouter handles hedged requests using shared HTTP/2 client pool
 type hedgeRouter struct {
-	client *http.Client
+	// Uses shared HTTP/2 client pool from platform/http
 }
 
 func newHedgeRouter(cfg HedgingConfig) *hedgeRouter {
-	return &hedgeRouter{
-		client: &http.Client{
-			Timeout: cfg.DefaultDelay * 3,
-		},
-	}
+	return &hedgeRouter{}
 }
 
 func (r *hedgeRouter) doRequest(ctx context.Context, c *fiber.Ctx, endpoint string, cfg HedgingServiceConfig) *hedgeResult {
@@ -1311,22 +1444,23 @@ func (r *hedgeRouter) doRequest(ctx context.Context, c *fiber.Ctx, endpoint stri
 	defer cancel()
 	req = req.WithContext(reqCtx)
 
-	resp, err := r.client.Do(req)
+	// Use shared HTTP/2 client from pool; coalesce concurrent identical GETs.
+	var resp *http.Response
+	if req.Method == http.MethodGet {
+		resp, err = platformHttp.GlobalCoalescer.Do(reqCtx, req)
+	} else {
+		client := platformHttp.GetHTTPClient()
+		defer platformHttp.PutHTTPClient(client)
+		resp, err = client.Do(req)
+	}
 	if err != nil {
 		return &hedgeResult{err: err}
 	}
 	defer resp.Body.Close()
 
-	body := make([]byte, 0)
-	buf := make([]byte, 4096)
-	for {
-		n, err := resp.Body.Read(buf)
-		if n > 0 {
-			body = append(body, buf[:n]...)
-		}
-		if err != nil {
-			break
-		}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	if err != nil {
+		return &hedgeResult{err: err}
 	}
 
 	headers := make(map[string]string)
@@ -1576,6 +1710,15 @@ func NewErrorMappingMiddleware(cfg ErrorMappingConfig) fiber.Handler {
 
 		status := c.Response().StatusCode()
 		if status >= 400 {
+			// Client errors (except the specially-mapped 408 timeout and
+			// 429 rate-limit cases below) pass through with their upstream
+			// status and body intact. Previously every unmapped 4xx (409
+			// conflict, 422 validation, ...) was rewritten to a retryable
+			// 502 with the upstream body discarded, so clients retried
+			// requests that could never succeed and lost the real error.
+			if status < 500 && status != 408 && status != 429 {
+				return nil
+			}
 			rule, ok := cfg.Mappings[status]
 			if !ok {
 				rule = cfg.DefaultRule
@@ -1591,9 +1734,9 @@ func NewErrorMappingMiddleware(cfg ErrorMappingConfig) fiber.Handler {
 
 			// Build error response
 			errorResp := fiber.Map{
-				"error":      rule.Message,
-				"code":       rule.ErrorCode,
-				"retryable":  rule.Retryable,
+				"error":     rule.Message,
+				"code":      rule.ErrorCode,
+				"retryable": rule.Retryable,
 			}
 
 			if cfg.IncludeDetails {
@@ -1635,13 +1778,13 @@ type APIDeprecationConfig struct {
 }
 
 type APIDeprecationRule struct {
-	Version           string
-	Deprecated        bool
-	SunsetDate        time.Time
-	Replacement       string
-	WarningMsg        string
-	Paths             []string
-	BlockAfterSunset  bool
+	Version          string
+	Deprecated       bool
+	SunsetDate       time.Time
+	Replacement      string
+	WarningMsg       string
+	Paths            []string
+	BlockAfterSunset bool
 }
 
 // DefaultAPIDeprecationConfig returns default configuration
@@ -1649,19 +1792,19 @@ func DefaultAPIDeprecationConfig() APIDeprecationConfig {
 	return APIDeprecationConfig{
 		Versions: map[string]APIDeprecationRule{
 			"v1": {
-				Version:           "v1",
-				Deprecated:        true,
-				SunsetDate:        time.Now().AddDate(1, 0, 0), // 1 year from now
-				Replacement:       "v2",
-				WarningMsg:        "API v1 is deprecated, please migrate to v2",
-				Paths:             []string{"/api/v1/"},
-				BlockAfterSunset:  false,
+				Version:          "v1",
+				Deprecated:       true,
+				SunsetDate:       time.Now().AddDate(1, 0, 0), // 1 year from now
+				Replacement:      "v2",
+				WarningMsg:       "API v1 is deprecated, please migrate to v2",
+				Paths:            []string{"/api/v1/"},
+				BlockAfterSunset: false,
 			},
 			"v2": {
-				Version:      "v2",
-				Deprecated:   false,
-				Replacement:  "",
-				Paths:        []string{"/api/v2/"},
+				Version:     "v2",
+				Deprecated:  false,
+				Replacement: "",
+				Paths:       []string{"/api/v2/"},
 			},
 		},
 		HeaderName:    "X-API-Version",
@@ -1700,7 +1843,10 @@ func NewAPIDeprecationMiddleware(cfg APIDeprecationConfig) fiber.Handler {
 		now := time.Now()
 		daysUntilSunset := 0
 		if !rule.SunsetDate.IsZero() {
-			daysUntilSunset = int(rule.SunsetDate.Sub(now).Hours() / 24)
+			hoursUntilSunset := rule.SunsetDate.Sub(now).Hours()
+			if hoursUntilSunset > 0 {
+				daysUntilSunset = int((hoursUntilSunset + 23.999) / 24)
+			}
 		}
 
 		// Check if sunset has passed
@@ -1760,22 +1906,29 @@ type MTLSConfig struct {
 }
 
 type mtlsClientInfo struct {
-	Subject       string
-	Issuer        string
-	NotBefore     time.Time
-	NotAfter      time.Time
-	DNSNames      []string
-	SerialNumber  string
-	Verified      bool
+	Subject      string
+	Issuer       string
+	NotBefore    time.Time
+	NotAfter     time.Time
+	DNSNames     []string
+	SerialNumber string
+	Verified     bool
 }
 
-// DefaultMTLSConfig returns default configuration
+// DefaultMTLSConfig returns default configuration.
+// Client certificates are NEVER required by default: browsers/frontend
+// clients cannot present mTLS certs, so requiring one blocks all public
+// traffic (observed E2E: every proxied request failed with
+// "client certificate required"). Operators serving only trusted
+// service-to-service clients behind a TLS terminator may opt in with
+// GATEWAY_MTLS_REQUIRED=true.
 func DefaultMTLSConfig() MTLSConfig {
+	required := os.Getenv("GATEWAY_MTLS_REQUIRED") == "true"
 	return MTLSConfig{
-		VerifyClient: true,
+		VerifyClient:    required,
 		RequiredHeaders: []string{"X-Client-Cert", "X-Client-CN", "X-Client-Serial"},
 		SkipPaths:       []string{"/health", "/metrics"},
-		AllowInsecure:   false,
+		AllowInsecure:   !required,
 	}
 }
 
@@ -1938,11 +2091,41 @@ type MiddlewareChain struct {
 	ErrorMapping   fiber.Handler
 	APIDeprecation fiber.Handler
 	MTLS           fiber.Handler
+	JWTAuth        fiber.Handler
 }
 
 // NewMiddlewareChain creates a complete middleware chain
+// hedgingOrPassThrough enables request hedging only when explicitly
+// opted in via GATEWAY_HEDGING_ENABLED=true (it duplicates upstream
+// requests and can amplify load during incidents).
+func hedgingOrPassThrough() fiber.Handler {
+	if os.Getenv("GATEWAY_HEDGING_ENABLED") == "true" {
+		return NewHedgingMiddleware(DefaultHedgingConfig())
+	}
+	return func(c *fiber.Ctx) error { return c.Next() }
+}
+
+// cookieSignKey resolves the cookie-signing key from the environment.
+// Production (APP_ENV unset or prod-like) requires GATEWAY_COOKIE_SIGN_KEY;
+// dev/test fall back to an ephemeral random key (cookies won't validate
+// across restarts/instances — dev/test only).
+func cookieSignKey() string {
+	if k := os.Getenv("GATEWAY_COOKIE_SIGN_KEY"); k != "" {
+		return k
+	}
+	env := strings.ToLower(os.Getenv("APP_ENV"))
+	isTest := strings.HasSuffix(os.Args[0], ".test")
+	if env == "dev" || env == "development" || env == "test" || isTest {
+		b := make([]byte, 32)
+		if _, err := rand.Read(b); err == nil {
+			return hex.EncodeToString(b)
+		}
+	}
+	panic("GATEWAY_COOKIE_SIGN_KEY environment variable is required in production")
+}
+
 func NewMiddlewareChain(redisClient *gatewayRedis.Client, featureStore featureflag.Store) *MiddlewareChain {
-	goRedisClient := redisClient.Client
+	goRedisClient := redisClient.Universal()
 	return &MiddlewareChain{
 		RateLimit:      NewRateLimitMiddleware(goRedisClient, DefaultRateLimitConfig(redisClient)),
 		AccountLockout: NewAccountLockoutMiddleware(DefaultAccountLockoutConfig(redisClient)),
@@ -1950,32 +2133,38 @@ func NewMiddlewareChain(redisClient *gatewayRedis.Client, featureStore featurefl
 		FeatureFlags:   NewFeatureFlagMiddleware(DefaultFeatureFlagConfig(featureStore)),
 		KillSwitch:     NewKillSwitchMiddleware(DefaultKillSwitchConfig(redisClient)),
 		SSERewrite:     NewSSERewriteMiddleware(DefaultSSERewriteConfig()),
-		CookieRewrite:  NewCookieRewriteMiddleware(DefaultCookieRewriteConfig("gateway-secret-key-change-in-production")),
+		CookieRewrite:  NewCookieRewriteMiddleware(DefaultCookieRewriteConfig(cookieSignKey())),
 		ResponseSize:   NewResponseSizeMiddleware(DefaultResponseSizeConfig()),
 		CORSDedupe:     NewCORSDedupeMiddleware(DefaultCORSDedupeConfig()),
-		Hedging:        NewHedgingMiddleware(DefaultHedgingConfig()),
+		// Hedging duplicates upstream requests after a delay and can
+		// amplify backend load under distress; opt in explicitly.
+		Hedging:        hedgingOrPassThrough(),
 		StreamValidate: NewStreamValidationMiddleware(DefaultStreamValidationConfig()),
 		ErrorMapping:   NewErrorMappingMiddleware(DefaultErrorMappingConfig()),
 		APIDeprecation: NewAPIDeprecationMiddleware(DefaultAPIDeprecationConfig()),
 		MTLS:           NewMTLSMiddleware(DefaultMTLSConfig()),
+		JWTAuth:        auth.AuthMiddleware(),
 	}
 }
 
 // Apply applies all middleware in the correct order
 func (m *MiddlewareChain) Apply(app *fiber.App) {
 	// Order matters: security first, then routing, then response processing
-	app.Use(m.MTLS)              // 1. mTLS verification
-	app.Use(m.KillSwitch)        // 2. Kill switch check
-	app.Use(m.APIDeprecation)    // 3. API version deprecation
-	app.Use(m.RateLimit)         // 4. Rate limiting
-	app.Use(m.AccountLockout)    // 5. Account lockout
-	app.Use(m.FeatureFlags)      // 6. Feature flags
-	app.Use(m.SSERewrite)        // 7. SSE URI rewrite
-	app.Use(m.Hedging)           // 8. Request hedging
-	app.Use(m.Cache)             // 9. Response caching
-	app.Use(m.StreamValidate)    // 10. Stream validation
-	app.Use(m.ErrorMapping)      // 11. Upstream error mapping
-	app.Use(m.ResponseSize)      // 12. Response size limit
-	app.Use(m.CORSDedupe)        // 13. CORS deduplication
-	app.Use(m.CookieRewrite)     // 14. Cookie rewrite (last, modifies response)
+	app.Use(m.MTLS)       // 1. mTLS verification (opt-in, see DefaultMTLSConfig)
+	app.Use(m.KillSwitch) // 2. Kill switch check
+	// JWT authentication is enforced at the proxy layer
+	// (gatewayAuthMiddleware) which has a public-path allowlist; a global
+	// JWT middleware here would 401 public browsing/auth entry points.
+	app.Use(m.APIDeprecation) // 3. API version deprecation
+	app.Use(m.RateLimit)      // 5. Rate limiting
+	app.Use(m.AccountLockout) // 6. Account lockout
+	app.Use(m.FeatureFlags)   // 7. Feature flags
+	app.Use(m.SSERewrite)     // 8. SSE URI rewrite
+	app.Use(m.Hedging)        // 9. Request hedging
+	app.Use(m.Cache)          // 10. Response caching
+	app.Use(m.StreamValidate) // 11. Stream validation
+	app.Use(m.ErrorMapping)   // 12. Upstream error mapping
+	app.Use(m.ResponseSize)   // 13. Response size limit
+	app.Use(m.CORSDedupe)     // 14. CORS deduplication
+	app.Use(m.CookieRewrite)  // 15. Cookie rewrite (last, modifies response)
 }

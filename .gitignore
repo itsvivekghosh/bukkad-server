@@ -51,6 +51,7 @@ target/
 *.backup2
 *.orig
 *.tmp
+*.bak
 
 # OS files
 .DS_Store
@@ -95,3 +96,33 @@ infra/mTLS/ca/*.key
 infra/mTLS/**/*.key
 infra/mTLS/**/*.p12
 infra/mTLS/**/*.jks
+
+# Go build artifacts
+*.test
+*.prof
+coverage*.out
+*.out
+bin/
+
+# Temporary directories
+tmp/
+temp/
+
+# Test artifacts
+*.test
+*.exe
+*.dll
+*.so
+*.dylib
+
+# IDE and editor files
+*.swp
+*.swo
+*~
+
+# Docker
+docker-compose.*.yml.bak
+
+# Coverage reports
+coverage/
+*.coverage

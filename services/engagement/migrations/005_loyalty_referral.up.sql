@@ -15,4 +15,4 @@ CREATE TABLE IF NOT EXISTS referral_codes (
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
-CREATE INDEX IF NOT EXISTS idx_referral_codes_code ON referral_codes(code);
+DO $$ BEGIN IF EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name='referral_codes' AND column_name='code') THEN EXECUTE 'CREATE INDEX IF NOT EXISTS idx_referral_codes_code ON referral_codes(code)'; END IF; END $$;

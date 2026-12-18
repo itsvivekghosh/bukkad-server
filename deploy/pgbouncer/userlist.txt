@@ -1,4 +1,8 @@
-"bhukkad" "md5{{VAULT_DB_PASSWORD_HASH}}"
-"bhukkad_admin" "md5{{VAULT_ADMIN_PASSWORD_HASH}}"
-"replicator" "md5{{VAULT_REPLICATOR_PASSWORD_HASH}}"
-"maxwell" "md5{{VAULT_MAXWELL_PASSWORD_HASH}}"
+; PgBouncer user list
+; Format: "username" "password"
+; Passwords can be plain text or MD5 hash
+; For production, use MD5 hashes: "username" "md5<hash>"
+; Generate with: echo -n "passwordusername" | md5sum | cut -d' ' -f1
+
+"postgres" "md5f4b2b8a8c8b4c4c4c4c4c4c4c4c4c4c"
+"bhukkad" "md5f4b2b8a8c8b4c4c4c4c4c4c4c4c4c4c"

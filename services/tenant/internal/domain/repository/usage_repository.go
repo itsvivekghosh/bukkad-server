@@ -77,6 +77,14 @@ func (r *usageRepository) GetCurrentUsage(ctx context.Context, tenantID uuid.UUI
 }
 
 func (r *usageRepository) GetUsageSeries(ctx context.Context, tenantID uuid.UUID, metric string, window time.Duration, buckets int) ([]BucketUsage, error) {
+	// Guard against divide-by-zero: callers may omit Buckets (0) or pass an
+	// empty window; both previously panicked (500: integer divide by zero).
+	if buckets < 1 {
+		buckets = 30
+	}
+	if window <= 0 {
+		window = 24 * time.Hour
+	}
 	key := r.buildKey(tenantID, metric)
 	now := time.Now().UnixMilli()
 	windowStart := now - window.Milliseconds()

@@ -1,6 +1,7 @@
 package payment
 
 import (
+	pmiddleware "github.com/bhukkad/platform/middleware"
 	"net/http"
 	"strconv"
 	"time"
@@ -108,7 +109,7 @@ func (h *Controller) CreatePayment(ctx *fiber.Ctx) error {
 
 	resp, err := h.svc.CreatePayment(ctx.Context(), paymentReq)
 	if err != nil {
-		return ctx.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(ctx, http.StatusInternalServerError, err)
 	}
 
 	return ctx.Status(http.StatusCreated).JSON(resp)
@@ -122,7 +123,7 @@ func (h *Controller) GetPayment(ctx *fiber.Ctx) error {
 
 	resp, err := h.svc.GetPayment(ctx.Context(), int64(id))
 	if err != nil {
-		return ctx.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(ctx, http.StatusInternalServerError, err)
 	}
 	if resp == nil {
 		return ctx.Status(http.StatusNotFound).JSON(fiber.Map{"error": "Payment not found"})
@@ -152,7 +153,7 @@ func (h *Controller) ListPayments(ctx *fiber.Ctx) error {
 
 	payments, err := h.svc.ListPayments(ctx.Context(), filter)
 	if err != nil {
-		return ctx.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(ctx, http.StatusInternalServerError, err)
 	}
 
 	return ctx.JSON(payments)
@@ -175,7 +176,7 @@ func (h *Controller) CompletePayment(ctx *fiber.Ctx) error {
 
 	resp, err := h.svc.CompletePayment(ctx.Context(), int64(id), req.Provider, req.ProviderRef, req.TransactionID)
 	if err != nil {
-		return ctx.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(ctx, http.StatusInternalServerError, err)
 	}
 
 	return ctx.JSON(resp)
@@ -198,7 +199,7 @@ func (h *Controller) FailPayment(ctx *fiber.Ctx) error {
 	}
 
 	if err := h.svc.FailPayment(ctx.Context(), int64(id), req.Reason); err != nil {
-		return ctx.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(ctx, http.StatusInternalServerError, err)
 	}
 
 	return ctx.JSON(fiber.Map{"message": "Payment marked as failed"})
@@ -226,7 +227,7 @@ func (h *Controller) RefundPayment(ctx *fiber.Ctx) error {
 
 	resp, err := h.svc.RefundPayment(ctx.Context(), int64(id), amount, req.Reason)
 	if err != nil {
-		return ctx.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(ctx, http.StatusInternalServerError, err)
 	}
 
 	return ctx.JSON(resp)
@@ -244,7 +245,7 @@ func (h *Controller) GetWalletBalance(ctx *fiber.Ctx) error {
 
 	balance, err := h.svc.GetWalletBalance(ctx.Context(), customerID)
 	if err != nil {
-		return ctx.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(ctx, http.StatusInternalServerError, err)
 	}
 
 	return ctx.JSON(fiber.Map{"balance": balance})
@@ -263,7 +264,7 @@ func (h *Controller) TopUpWallet(ctx *fiber.Ctx) error {
 
 	amount, _ := decimal.NewFromString(req.Amount)
 	if err := h.svc.TopUpWallet(ctx.Context(), req.CustomerID, amount, req.PaymentMethod); err != nil {
-		return ctx.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(ctx, http.StatusInternalServerError, err)
 	}
 
 	return ctx.JSON(fiber.Map{"message": "Wallet topped up successfully"})
@@ -284,7 +285,7 @@ func (h *Controller) GetWalletTransactions(ctx *fiber.Ctx) error {
 
 	txs, err := h.svc.GetWalletTransactions(ctx.Context(), customerID, limit, offset)
 	if err != nil {
-		return ctx.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(ctx, http.StatusInternalServerError, err)
 	}
 
 	return ctx.JSON(txs)
@@ -304,7 +305,7 @@ func (h *Controller) DeductFromWallet(ctx *fiber.Ctx) error {
 	amount, _ := decimal.NewFromString(req.Amount)
 
 	if err := h.svc.DeductFromWallet(ctx.Context(), req.CustomerID, amount, req.Reference); err != nil {
-		return ctx.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(ctx, http.StatusInternalServerError, err)
 	}
 
 	return ctx.JSON(fiber.Map{"message": "Amount deducted from wallet"})
@@ -324,7 +325,7 @@ func (h *Controller) CreditWallet(ctx *fiber.Ctx) error {
 	amount, _ := decimal.NewFromString(req.Amount)
 
 	if err := h.svc.CreditWallet(ctx.Context(), req.CustomerID, amount, req.Reference); err != nil {
-		return ctx.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(ctx, http.StatusInternalServerError, err)
 	}
 
 	return ctx.JSON(fiber.Map{"message": "Amount credited to wallet"})
@@ -356,7 +357,7 @@ func (h *Controller) CreateDispute(ctx *fiber.Ctx) error {
 
 	created, err := h.svc.CreateDispute(ctx.Context(), dispute)
 	if err != nil {
-		return ctx.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(ctx, http.StatusInternalServerError, err)
 	}
 
 	return ctx.Status(http.StatusCreated).JSON(created)
@@ -377,7 +378,7 @@ func (h *Controller) ListDisputes(ctx *fiber.Ctx) error {
 
 	disputes, err := h.svc.ListDisputes(ctx.Context(), customerID, limit, offset)
 	if err != nil {
-		return ctx.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(ctx, http.StatusInternalServerError, err)
 	}
 
 	return ctx.JSON(disputes)
@@ -391,7 +392,7 @@ func (h *Controller) GetDispute(ctx *fiber.Ctx) error {
 
 	dispute, err := h.svc.GetDispute(ctx.Context(), int64(id))
 	if err != nil {
-		return ctx.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(ctx, http.StatusInternalServerError, err)
 	}
 	if dispute == nil {
 		return ctx.Status(http.StatusNotFound).JSON(fiber.Map{"error": "Dispute not found"})
@@ -416,7 +417,7 @@ func (h *Controller) ResolveDispute(ctx *fiber.Ctx) error {
 	}
 
 	if err := h.svc.ResolveDispute(ctx.Context(), int64(id), req.Resolution, req.AdminID); err != nil {
-		return ctx.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(ctx, http.StatusInternalServerError, err)
 	}
 
 	return ctx.JSON(fiber.Map{"message": "Dispute resolved successfully"})
@@ -438,7 +439,7 @@ func (h *Controller) RejectDispute(ctx *fiber.Ctx) error {
 	}
 
 	if err := h.svc.RejectDispute(ctx.Context(), int64(id), req.Reason, req.AdminID); err != nil {
-		return ctx.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(ctx, http.StatusInternalServerError, err)
 	}
 
 	return ctx.JSON(fiber.Map{"message": "Dispute rejected successfully"})
@@ -455,7 +456,7 @@ func (h *Controller) CreateDunningRun(ctx *fiber.Ctx) error {
 
 	run, err := h.svc.CreateDunningRun(ctx.Context(), req.PaymentID)
 	if err != nil {
-		return ctx.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(ctx, http.StatusInternalServerError, err)
 	}
 
 	return ctx.Status(http.StatusCreated).JSON(run)
@@ -473,7 +474,7 @@ func (h *Controller) ListDunningRuns(ctx *fiber.Ctx) error {
 
 	runs, err := h.svc.ListDunningRuns(ctx.Context(), paymentID)
 	if err != nil {
-		return ctx.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(ctx, http.StatusInternalServerError, err)
 	}
 
 	return ctx.JSON(runs)
@@ -486,7 +487,7 @@ func (h *Controller) RetryDunningRun(ctx *fiber.Ctx) error {
 	}
 
 	if err := h.svc.RetryDunningRun(ctx.Context(), int64(id)); err != nil {
-		return ctx.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(ctx, http.StatusInternalServerError, err)
 	}
 
 	return ctx.JSON(fiber.Map{"message": "Dunning run retried successfully"})
@@ -513,7 +514,7 @@ func (h *Controller) CreateSettlementRun(ctx *fiber.Ctx) error {
 
 	run, err := h.svc.CreateSettlementRun(ctx.Context(), time.Unix(runDate, 0))
 	if err != nil {
-		return ctx.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(ctx, http.StatusInternalServerError, err)
 	}
 
 	return ctx.Status(http.StatusCreated).JSON(run)
@@ -525,7 +526,7 @@ func (h *Controller) ListSettlementRuns(ctx *fiber.Ctx) error {
 
 	runs, err := h.svc.ListSettlementRuns(ctx.Context(), limit, offset)
 	if err != nil {
-		return ctx.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(ctx, http.StatusInternalServerError, err)
 	}
 
 	return ctx.JSON(runs)
@@ -539,7 +540,7 @@ func (h *Controller) GetSettlementRun(ctx *fiber.Ctx) error {
 
 	run, err := h.svc.GetSettlementRun(ctx.Context(), int64(id))
 	if err != nil {
-		return ctx.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(ctx, http.StatusInternalServerError, err)
 	}
 	if run == nil {
 		return ctx.Status(http.StatusNotFound).JSON(fiber.Map{"error": "Settlement run not found"})
@@ -555,7 +556,7 @@ func (h *Controller) ProcessSettlementRun(ctx *fiber.Ctx) error {
 	}
 
 	if err := h.svc.ProcessSettlementRun(ctx.Context(), int64(id)); err != nil {
-		return ctx.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(ctx, http.StatusInternalServerError, err)
 	}
 
 	return ctx.JSON(fiber.Map{"message": "Settlement run processed successfully"})
@@ -568,11 +569,11 @@ func (h *Controller) CreateRestaurantSettlement(ctx *fiber.Ctx) error {
 	}
 
 	type RestaurantSettlementRequest struct {
-		RestaurantID  int64  `json:"restaurant_id" validate:"required"`
-		OrderCount    int    `json:"order_count" validate:"required"`
-		GrossAmount   string `json:"gross_amount" validate:"required"`
-		Commission    string `json:"commission" validate:"required"`
-		NetAmount     string `json:"net_amount" validate:"required"`
+		RestaurantID int64  `json:"restaurant_id" validate:"required"`
+		OrderCount   int    `json:"order_count" validate:"required"`
+		GrossAmount  string `json:"gross_amount" validate:"required"`
+		Commission   string `json:"commission" validate:"required"`
+		NetAmount    string `json:"net_amount" validate:"required"`
 	}
 	var req RestaurantSettlementRequest
 	if err := ctx.BodyParser(&req); err != nil {
@@ -595,7 +596,7 @@ func (h *Controller) CreateRestaurantSettlement(ctx *fiber.Ctx) error {
 
 	created, err := h.svc.CreateRestaurantSettlement(ctx.Context(), settlement)
 	if err != nil {
-		return ctx.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(ctx, http.StatusInternalServerError, err)
 	}
 
 	return ctx.Status(http.StatusCreated).JSON(created)
@@ -609,7 +610,7 @@ func (h *Controller) ListRestaurantSettlements(ctx *fiber.Ctx) error {
 
 	settlements, err := h.svc.GetRestaurantSettlements(ctx.Context(), int64(id))
 	if err != nil {
-		return ctx.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(ctx, http.StatusInternalServerError, err)
 	}
 
 	return ctx.JSON(settlements)
@@ -617,10 +618,10 @@ func (h *Controller) ListRestaurantSettlements(ctx *fiber.Ctx) error {
 
 func (h *Controller) CreateCommissionTier(ctx *fiber.Ctx) error {
 	type CreateCommissionTierRequest struct {
-		MinOrderCount int     `json:"min_order_count" validate:"required"`
-		MaxOrderCount *int    `json:"max_order_count"`
-		CommissionPct string  `json:"commission_pct" validate:"required"`
-		Active        bool    `json:"active"`
+		MinOrderCount int    `json:"min_order_count" validate:"required"`
+		MaxOrderCount *int   `json:"max_order_count"`
+		CommissionPct string `json:"commission_pct" validate:"required"`
+		Active        bool   `json:"active"`
 	}
 	var req CreateCommissionTierRequest
 	if err := ctx.BodyParser(&req); err != nil {
@@ -638,7 +639,7 @@ func (h *Controller) CreateCommissionTier(ctx *fiber.Ctx) error {
 
 	created, err := h.svc.CreateCommissionTier(ctx.Context(), tier)
 	if err != nil {
-		return ctx.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(ctx, http.StatusInternalServerError, err)
 	}
 
 	return ctx.Status(http.StatusCreated).JSON(created)
@@ -647,7 +648,7 @@ func (h *Controller) CreateCommissionTier(ctx *fiber.Ctx) error {
 func (h *Controller) ListCommissionTiers(ctx *fiber.Ctx) error {
 	tiers, err := h.svc.ListCommissionTiers(ctx.Context())
 	if err != nil {
-		return ctx.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(ctx, http.StatusInternalServerError, err)
 	}
 
 	return ctx.JSON(tiers)
@@ -665,7 +666,7 @@ func (h *Controller) GetApplicableTier(ctx *fiber.Ctx) error {
 
 	tier, err := h.svc.GetApplicableCommissionTier(ctx.Context(), orderCount)
 	if err != nil {
-		return ctx.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(ctx, http.StatusInternalServerError, err)
 	}
 
 	return ctx.JSON(tier)
@@ -677,7 +678,7 @@ func (h *Controller) HandleRazorpayWebhook(ctx *fiber.Ctx) error {
 	eventType := ctx.Get("X-Razorpay-Event")
 
 	if err := h.svc.VerifyAndProcessWebhook(ctx.Context(), payload, signature, eventType); err != nil {
-		return ctx.Status(http.StatusBadRequest).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(ctx, http.StatusBadRequest, err)
 	}
 
 	return ctx.JSON(fiber.Map{"status": "ok"})

@@ -1,0 +1,960 @@
+services:
+  postgres:
+    image: postgres:15-alpine
+    command: 'postgres -c max_connections=200 -c shared_buffers=24MB -c work_mem=1MB
+      -c maintenance_work_mem=8MB -c effective_cache_size=64MB -c max_parallel_workers_per_gather=1
+      -c max_parallel_workers=1 -c wal_buffers=256kB -c min_wal_size=32MB -c max_wal_size=64MB
+      -c checkpoint_completion_target=0.7
+
+      '
+    environment:
+      POSTGRES_DB: bhukkad
+      POSTGRES_USER: bhukkad
+      POSTGRES_PASSWORD: bhukkad_pass
+    ports:
+    - 5432:5432
+    volumes:
+    - postgres_data:/var/lib/postgresql/data
+    mem_limit: 640m
+    cpus: '0.5'
+    healthcheck:
+      test:
+      - CMD-SHELL
+      - pg_isready -U bhukkad -d bhukkad
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 10s
+    networks:
+    - bhukkad-dev
+  pgbouncer:
+    image: edoburu/pgbouncer:v1.24.1-p0
+    volumes:
+    - ./deploy/pgbouncer/pgbouncer.dev.ini:/etc/pgbouncer/pgbouncer.ini:ro
+    ports:
+    - 6432:6432
+    mem_limit: 24m
+    cpus: '0.1'
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+    - bhukkad-dev
+  redis:
+    image: redis:7-alpine
+    command: 'redis-server --maxmemory 80mb --maxmemory-policy allkeys-lru --save
+      "" --appendonly no
+
+      '
+    ports:
+    - 6379:6379
+    volumes:
+    - redis_data:/data
+    mem_limit: 100m
+    cpus: '0.25'
+    healthcheck:
+      test:
+      - CMD
+      - redis-cli
+      - ping
+      interval: 5s
+      timeout: 2s
+      retries: 5
+    networks:
+    - bhukkad-dev
+  zookeeper:
+    image: confluentinc/cp-zookeeper:7.5.0
+    ports:
+    - 2181:2181
+    environment:
+      ZOOKEEPER_CLIENT_PORT: 2181
+      ZOOKEEPER_TICK_TIME: 2000
+      JVMFLAGS: -Xms24m -Xmx48m
+    mem_limit: 64m
+    cpus: '0.1'
+    networks:
+    - bhukkad-dev
+  kafka:
+    image: confluentinc/cp-kafka:7.5.0
+    ports:
+    - 9092:9092
+    environment:
+      KAFKA_BROKER_ID: 1
+      KAFKA_ZOOKEEPER_CONNECT: zookeeper:2181
+      KAFKA_LISTENERS: PLAINTEXT://0.0.0.0:9092
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: 'true'
+      KAFKA_LOG_RETENTION_HOURS: 6
+      KAFKA_NUM_PARTITIONS: 1
+      KAFKA_HEAP_OPTS: -Xms128m -Xmx256m
+      KAFKA_JVM_PERFORMANCE_OPTS: -XX:+UseG1GC -XX:MaxGCPauseMillis=20
+    mem_limit: 384m
+    cpus: '0.25'
+    depends_on:
+    - zookeeper
+    networks:
+    - bhukkad-dev
+  identity:
+    build:
+      context: .
+      dockerfile: services/identity/Dockerfile.local
+    image: bhukkad/identity:dev
+    ports:
+    - 8081:8080
+    environment:
+    - DATABASE_URL=postgres://bhukkad:bhukkad_pass@postgres:5432/bhukkad?sslmode=disable
+    - REDIS_ADDR=redis:6379
+    - KAFKA_BROKERS=kafka:9092
+    - JWKS_URL=http://identity:8080/.well-known/jwks.json
+    - JWT_ISSUER=bhukkad-auth
+    - JWT_AUDIENCE=bhukkad-api
+    - RATE_LIMIT_RPS=100000
+    - RATE_LIMIT_BURST=100000
+    - REDIS_HOST=redis
+    - REDIS_PORT=6379
+    - 'JWT_PRIVATE_KEY=-----BEGIN PRIVATE KEY-----
+
+      MIIEvgIBADANBgkqhkiG9w0BAQEFAASCBKgwggSkAgEAAoIBAQDwZpXV2v+xAT2m
+
+      DDOQ/YX5oZxs6g+f7hJe/4Ah35if6Gp9nEh9X0wq5ze5wnGlsi4jRK+eMhoHuLza
+
+      39TdUhIUHBCye1f0GVfBFUG7hlysZLQeZzcC2R5PbBN7YADsNSWgV+uUWI4vJEUU
+
+      Zrd6zADy4G14YkzCerBg8NSYVZH1vJCWh+eDJgD0bE7tB5e0IJ90Gp/3I6nPbxW4
+
+      EfXtK//ooz0ktyvxdTelA8fE9QbYtoHiNxlu6oHDHgbGA1gg7yD/e0JBZVuUEVp4
+
+      ocotj+tU4iQpkGiCxhMdBix8cmMwVE5adVXlDrkPh8Imq5oyexnvCExDSgCSUaWm
+
+      +mRNdZmLAgMBAAECggEARc8UXaidrXHVzB0o8EaenBHxEbOaW+/PR+Tb+XoroOvl
+
+      2JoEdtuwi5jfFsM/K0Wlnjo44TBdXLapqMlsz+QgOdS4iIvGy6x8TiZ1ExZ+XNVV
+
+      dKq2T85qvdd9hMspGW6JgZlmYIqip0/Z+4WkbDVHZUAEqfupnKPyCgSFR8M5gmjy
+
+      Y408Pvq0RziZ5FxjzXlMBce+79bvFFL87/9E8hGrykn4nrYObJ0y4TAT9aClV0++
+
+      bdcIzifF5CsMWGP3hj8a9rWYPuGyIrIgZHTpc6fnMn0rKCTrlUA/WiSHXXnfWhGm
+
+      z0CRfOEiG2NuiA7eIjku4ZyPUUITfYb6pmHul0PjqQKBgQD4XXm4qgKlYUeKPVuJ
+
+      9t+noP4RASG2eCagcdtUiPVBFG9Feki7D/7mijKXOPwTIZY/L0j+FNckER7XQ7mz
+
+      ybpz1ZfLqd4O2ZtcZYXkEBChLpbs71iLmjkVO5KnZupPCzPZ7Cqi9iTrCjH0Rhc4
+
+      cUa1/7VXVxgHqv7bP2N2y6v5NQKBgQD3ym7xriWkG4hL0qgAo50J3MXkiHVapZWu
+
+      VjRpYygEhd0A0TQjqKI3deZAyXc13x3sZfCIbe+jNvRgfofKRYxyOHnlBjXPEgc3
+
+      W5U1N52gEvH+wLiZhr7V817dV0RZ/LstpipMFrVpEm4PC1nMBa7k2HohD2uFrm4A
+
+      SZWYrXxfvwKBgQCZaCNnDJvVyuCFYqDH9tTulWJY3noUWuKA99KhxHa4XAbew0lp
+
+      QdgQTgwxm+EXcAd9v5c2WWkJvglurUZm5pNkOOopwiKGyaJMz+iDleivpjdS4gOv
+
+      NvNLSiCrhcX0TNcaI+WyApeLFiEE4MY29sDWabt41zLgiZ4hjmXBWsw+gQKBgQCz
+
+      Xv3aw3aKCkgqow5skAOwzPkPytwwxybIMaz1EQs54vEtk0NMANmUjiskgPJjs+SE
+
+      aPKqv/I10yUp6M5BVQEq+cj7SfiPsfw5TXmAMYdQBgbZpAa9VDY2yFrGnVJkVbfl
+
+      fqClvdaKfgXfrBbPwtls3WvjHLd36OHGIX5CLGuZHwKBgBBEAdsx0LJBN+BLJNwm
+
+      JeOr9Kvmo+4hRh2oB+mHCAEXAv71x6ENkpZih6LQeF04v1f4l5Cwa+RPm0Psc6Rl
+
+      w96zTFHFgk9hddvmPUv8rc+9+oAfwJGLUk6zz3gX8AXogyrEAZwX5zi4bs+utjIA
+
+      ilbYNN6YiI+EdiIrm9PBxgNv
+
+      -----END PRIVATE KEY-----
+
+      '
+    - IDENTITY_SERVICE_TOKEN=dev-internal-service-token
+    - GOMEMLIMIT=80MiB
+    - GOGC=50
+    mem_limit: 100m
+    cpus: '0.25'
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      kafka:
+        condition: service_started
+    networks:
+    - bhukkad-dev
+  gateway:
+    build:
+      context: .
+      dockerfile: services/gateway/Dockerfile.local
+    image: bhukkad/gateway:dev
+    ports:
+    - 8090:8000
+    environment:
+    - REDIS_URL=redis://redis:6379
+    - KAFKA_BROKERS=kafka:9092
+    - JWKS_URL=http://identity:8080/.well-known/jwks.json
+    - JWT_ISSUER=bhukkad-auth
+    - JWT_AUDIENCE=bhukkad-api
+    - GATEWAY_DB_MAX_CONNS=10
+    - REDIS_HOST=redis
+    - REDIS_PORT=6379
+    - DATABASE_URL=postgres://bhukkad:bhukkad_pass@postgres:5432/bhukkad?sslmode=disable
+    - 'JWT_PRIVATE_KEY=-----BEGIN PRIVATE KEY-----
+
+      MIIEvgIBADANBgkqhkiG9w0BAQEFAASCBKgwggSkAgEAAoIBAQDwZpXV2v+xAT2m
+
+      DDOQ/YX5oZxs6g+f7hJe/4Ah35if6Gp9nEh9X0wq5ze5wnGlsi4jRK+eMhoHuLza
+
+      39TdUhIUHBCye1f0GVfBFUG7hlysZLQeZzcC2R5PbBN7YADsNSWgV+uUWI4vJEUU
+
+      Zrd6zADy4G14YkzCerBg8NSYVZH1vJCWh+eDJgD0bE7tB5e0IJ90Gp/3I6nPbxW4
+
+      EfXtK//ooz0ktyvxdTelA8fE9QbYtoHiNxlu6oHDHgbGA1gg7yD/e0JBZVuUEVp4
+
+      ocotj+tU4iQpkGiCxhMdBix8cmMwVE5adVXlDrkPh8Imq5oyexnvCExDSgCSUaWm
+
+      +mRNdZmLAgMBAAECggEARc8UXaidrXHVzB0o8EaenBHxEbOaW+/PR+Tb+XoroOvl
+
+      2JoEdtuwi5jfFsM/K0Wlnjo44TBdXLapqMlsz+QgOdS4iIvGy6x8TiZ1ExZ+XNVV
+
+      dKq2T85qvdd9hMspGW6JgZlmYIqip0/Z+4WkbDVHZUAEqfupnKPyCgSFR8M5gmjy
+
+      Y408Pvq0RziZ5FxjzXlMBce+79bvFFL87/9E8hGrykn4nrYObJ0y4TAT9aClV0++
+
+      bdcIzifF5CsMWGP3hj8a9rWYPuGyIrIgZHTpc6fnMn0rKCTrlUA/WiSHXXnfWhGm
+
+      z0CRfOEiG2NuiA7eIjku4ZyPUUITfYb6pmHul0PjqQKBgQD4XXm4qgKlYUeKPVuJ
+
+      9t+noP4RASG2eCagcdtUiPVBFG9Feki7D/7mijKXOPwTIZY/L0j+FNckER7XQ7mz
+
+      ybpz1ZfLqd4O2ZtcZYXkEBChLpbs71iLmjkVO5KnZupPCzPZ7Cqi9iTrCjH0Rhc4
+
+      cUa1/7VXVxgHqv7bP2N2y6v5NQKBgQD3ym7xriWkG4hL0qgAo50J3MXkiHVapZWu
+
+      VjRpYygEhd0A0TQjqKI3deZAyXc13x3sZfCIbe+jNvRgfofKRYxyOHnlBjXPEgc3
+
+      W5U1N52gEvH+wLiZhr7V817dV0RZ/LstpipMFrVpEm4PC1nMBa7k2HohD2uFrm4A
+
+      SZWYrXxfvwKBgQCZaCNnDJvVyuCFYqDH9tTulWJY3noUWuKA99KhxHa4XAbew0lp
+
+      QdgQTgwxm+EXcAd9v5c2WWkJvglurUZm5pNkOOopwiKGyaJMz+iDleivpjdS4gOv
+
+      NvNLSiCrhcX0TNcaI+WyApeLFiEE4MY29sDWabt41zLgiZ4hjmXBWsw+gQKBgQCz
+
+      Xv3aw3aKCkgqow5skAOwzPkPytwwxybIMaz1EQs54vEtk0NMANmUjiskgPJjs+SE
+
+      aPKqv/I10yUp6M5BVQEq+cj7SfiPsfw5TXmAMYdQBgbZpAa9VDY2yFrGnVJkVbfl
+
+      fqClvdaKfgXfrBbPwtls3WvjHLd36OHGIX5CLGuZHwKBgBBEAdsx0LJBN+BLJNwm
+
+      JeOr9Kvmo+4hRh2oB+mHCAEXAv71x6ENkpZih6LQeF04v1f4l5Cwa+RPm0Psc6Rl
+
+      w96zTFHFgk9hddvmPUv8rc+9+oAfwJGLUk6zz3gX8AXogyrEAZwX5zi4bs+utjIA
+
+      ilbYNN6YiI+EdiIrm9PBxgNv
+
+      -----END PRIVATE KEY-----
+
+      '
+    - REDIS_ADDR=redis:6379
+    - IDENTITY_SERVICE_URL=http://identity:8080
+    - CATALOG_SERVICE_URL=http://catalog:8101
+    - COMMERCE_SERVICE_URL=http://commerce:8103
+    - ENGAGEMENT_SERVICE_URL=http://engagement:8104
+    - ADMIN_SERVICE_URL=http://admin:8102
+    - TENANT_SERVICE_URL=http://tenant:8080
+    - NOTIFICATION_SERVICE_URL=http://notification:8105
+    - GATEWAY_COOKIE_SIGN_KEY=e2e-dev-cookie-signing-key-change-me
+    - APP_ENV=development
+    - GOMEMLIMIT=64MiB
+    - GOGC=50
+    mem_limit: 80m
+    cpus: '0.25'
+    depends_on:
+    - identity
+    - redis
+    - kafka
+    networks:
+    - bhukkad-dev
+  auth:
+    build:
+      context: .
+      dockerfile: services/auth/Dockerfile.local
+    image: bhukkad/auth:dev
+    ports:
+    - 8080:8080
+    environment:
+    - DATABASE_URL=postgres://bhukkad:bhukkad_pass@postgres:5432/bhukkad?sslmode=disable
+    - REDIS_URL=redis://redis:6379
+    - KAFKA_BROKERS=kafka:9092
+    - JWKS_URL=http://identity:8080/.well-known/jwks.json
+    - JWT_ISSUER=bhukkad-auth
+    - JWT_AUDIENCE=bhukkad-api
+    - DATABASE_MAX_OPEN_CONNS=10
+    - DATABASE_MAX_IDLE_CONNS=2
+    - DATABASE_HOST=postgres
+    - DATABASE_PORT=5432
+    - DATABASE_USER=bhukkad
+    - DATABASE_PASSWORD=bhukkad_pass
+    - DATABASE_NAME=bhukkad
+    - DATABASE_SSLMODE=disable
+    - DATABASE_SSL_MODE=disable
+    - VAULT_ADDRESS=
+    - REDIS_HOST=redis
+    - REDIS_PORT=6379
+    - 'JWT_PRIVATE_KEY=-----BEGIN PRIVATE KEY-----
+
+      MIIEvgIBADANBgkqhkiG9w0BAQEFAASCBKgwggSkAgEAAoIBAQDwZpXV2v+xAT2m
+
+      DDOQ/YX5oZxs6g+f7hJe/4Ah35if6Gp9nEh9X0wq5ze5wnGlsi4jRK+eMhoHuLza
+
+      39TdUhIUHBCye1f0GVfBFUG7hlysZLQeZzcC2R5PbBN7YADsNSWgV+uUWI4vJEUU
+
+      Zrd6zADy4G14YkzCerBg8NSYVZH1vJCWh+eDJgD0bE7tB5e0IJ90Gp/3I6nPbxW4
+
+      EfXtK//ooz0ktyvxdTelA8fE9QbYtoHiNxlu6oHDHgbGA1gg7yD/e0JBZVuUEVp4
+
+      ocotj+tU4iQpkGiCxhMdBix8cmMwVE5adVXlDrkPh8Imq5oyexnvCExDSgCSUaWm
+
+      +mRNdZmLAgMBAAECggEARc8UXaidrXHVzB0o8EaenBHxEbOaW+/PR+Tb+XoroOvl
+
+      2JoEdtuwi5jfFsM/K0Wlnjo44TBdXLapqMlsz+QgOdS4iIvGy6x8TiZ1ExZ+XNVV
+
+      dKq2T85qvdd9hMspGW6JgZlmYIqip0/Z+4WkbDVHZUAEqfupnKPyCgSFR8M5gmjy
+
+      Y408Pvq0RziZ5FxjzXlMBce+79bvFFL87/9E8hGrykn4nrYObJ0y4TAT9aClV0++
+
+      bdcIzifF5CsMWGP3hj8a9rWYPuGyIrIgZHTpc6fnMn0rKCTrlUA/WiSHXXnfWhGm
+
+      z0CRfOEiG2NuiA7eIjku4ZyPUUITfYb6pmHul0PjqQKBgQD4XXm4qgKlYUeKPVuJ
+
+      9t+noP4RASG2eCagcdtUiPVBFG9Feki7D/7mijKXOPwTIZY/L0j+FNckER7XQ7mz
+
+      ybpz1ZfLqd4O2ZtcZYXkEBChLpbs71iLmjkVO5KnZupPCzPZ7Cqi9iTrCjH0Rhc4
+
+      cUa1/7VXVxgHqv7bP2N2y6v5NQKBgQD3ym7xriWkG4hL0qgAo50J3MXkiHVapZWu
+
+      VjRpYygEhd0A0TQjqKI3deZAyXc13x3sZfCIbe+jNvRgfofKRYxyOHnlBjXPEgc3
+
+      W5U1N52gEvH+wLiZhr7V817dV0RZ/LstpipMFrVpEm4PC1nMBa7k2HohD2uFrm4A
+
+      SZWYrXxfvwKBgQCZaCNnDJvVyuCFYqDH9tTulWJY3noUWuKA99KhxHa4XAbew0lp
+
+      QdgQTgwxm+EXcAd9v5c2WWkJvglurUZm5pNkOOopwiKGyaJMz+iDleivpjdS4gOv
+
+      NvNLSiCrhcX0TNcaI+WyApeLFiEE4MY29sDWabt41zLgiZ4hjmXBWsw+gQKBgQCz
+
+      Xv3aw3aKCkgqow5skAOwzPkPytwwxybIMaz1EQs54vEtk0NMANmUjiskgPJjs+SE
+
+      aPKqv/I10yUp6M5BVQEq+cj7SfiPsfw5TXmAMYdQBgbZpAa9VDY2yFrGnVJkVbfl
+
+      fqClvdaKfgXfrBbPwtls3WvjHLd36OHGIX5CLGuZHwKBgBBEAdsx0LJBN+BLJNwm
+
+      JeOr9Kvmo+4hRh2oB+mHCAEXAv71x6ENkpZih6LQeF04v1f4l5Cwa+RPm0Psc6Rl
+
+      w96zTFHFgk9hddvmPUv8rc+9+oAfwJGLUk6zz3gX8AXogyrEAZwX5zi4bs+utjIA
+
+      ilbYNN6YiI+EdiIrm9PBxgNv
+
+      -----END PRIVATE KEY-----
+
+      '
+    - GOMEMLIMIT=80MiB
+    - GOGC=50
+    mem_limit: 100m
+    cpus: '0.25'
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      kafka:
+        condition: service_started
+      identity:
+        condition: service_started
+    networks:
+    - bhukkad-dev
+  tenant:
+    build:
+      context: .
+      dockerfile: services/tenant/Dockerfile.local
+    image: bhukkad/tenant:dev
+    ports:
+    - 8086:8080
+    environment:
+    - DATABASE_URL=postgres://bhukkad:bhukkad_pass@postgres:5432/bhukkad?sslmode=disable
+    - REDIS_URL=redis://redis:6379
+    - KAFKA_BROKERS=kafka:9092
+    - JWT_ISSUER=bhukkad-auth
+    - JWT_AUDIENCE=bhukkad-api
+    - DB_MAX_CONNS=10
+    - DATABASE_HOST=postgres
+    - DATABASE_PORT=5432
+    - DATABASE_USER=bhukkad
+    - DATABASE_PASSWORD=bhukkad_pass
+    - DATABASE_NAME=bhukkad
+    - DATABASE_SSLMODE=disable
+    - DATABASE_SSL_MODE=disable
+    - DB_HOST=postgres
+    - DB_PORT=5432
+    - DB_USER=bhukkad
+    - DB_PASSWORD=bhukkad_pass
+    - DB_NAME=bhukkad
+    - DB_SSLMODE=disable
+    - REDIS_ADDR=redis:6379
+    - REDIS_HOST=redis
+    - REDIS_PORT=6379
+    - 'JWT_PRIVATE_KEY=-----BEGIN PRIVATE KEY-----
+
+      MIIEvgIBADANBgkqhkiG9w0BAQEFAASCBKgwggSkAgEAAoIBAQDwZpXV2v+xAT2m
+
+      DDOQ/YX5oZxs6g+f7hJe/4Ah35if6Gp9nEh9X0wq5ze5wnGlsi4jRK+eMhoHuLza
+
+      39TdUhIUHBCye1f0GVfBFUG7hlysZLQeZzcC2R5PbBN7YADsNSWgV+uUWI4vJEUU
+
+      Zrd6zADy4G14YkzCerBg8NSYVZH1vJCWh+eDJgD0bE7tB5e0IJ90Gp/3I6nPbxW4
+
+      EfXtK//ooz0ktyvxdTelA8fE9QbYtoHiNxlu6oHDHgbGA1gg7yD/e0JBZVuUEVp4
+
+      ocotj+tU4iQpkGiCxhMdBix8cmMwVE5adVXlDrkPh8Imq5oyexnvCExDSgCSUaWm
+
+      +mRNdZmLAgMBAAECggEARc8UXaidrXHVzB0o8EaenBHxEbOaW+/PR+Tb+XoroOvl
+
+      2JoEdtuwi5jfFsM/K0Wlnjo44TBdXLapqMlsz+QgOdS4iIvGy6x8TiZ1ExZ+XNVV
+
+      dKq2T85qvdd9hMspGW6JgZlmYIqip0/Z+4WkbDVHZUAEqfupnKPyCgSFR8M5gmjy
+
+      Y408Pvq0RziZ5FxjzXlMBce+79bvFFL87/9E8hGrykn4nrYObJ0y4TAT9aClV0++
+
+      bdcIzifF5CsMWGP3hj8a9rWYPuGyIrIgZHTpc6fnMn0rKCTrlUA/WiSHXXnfWhGm
+
+      z0CRfOEiG2NuiA7eIjku4ZyPUUITfYb6pmHul0PjqQKBgQD4XXm4qgKlYUeKPVuJ
+
+      9t+noP4RASG2eCagcdtUiPVBFG9Feki7D/7mijKXOPwTIZY/L0j+FNckER7XQ7mz
+
+      ybpz1ZfLqd4O2ZtcZYXkEBChLpbs71iLmjkVO5KnZupPCzPZ7Cqi9iTrCjH0Rhc4
+
+      cUa1/7VXVxgHqv7bP2N2y6v5NQKBgQD3ym7xriWkG4hL0qgAo50J3MXkiHVapZWu
+
+      VjRpYygEhd0A0TQjqKI3deZAyXc13x3sZfCIbe+jNvRgfofKRYxyOHnlBjXPEgc3
+
+      W5U1N52gEvH+wLiZhr7V817dV0RZ/LstpipMFrVpEm4PC1nMBa7k2HohD2uFrm4A
+
+      SZWYrXxfvwKBgQCZaCNnDJvVyuCFYqDH9tTulWJY3noUWuKA99KhxHa4XAbew0lp
+
+      QdgQTgwxm+EXcAd9v5c2WWkJvglurUZm5pNkOOopwiKGyaJMz+iDleivpjdS4gOv
+
+      NvNLSiCrhcX0TNcaI+WyApeLFiEE4MY29sDWabt41zLgiZ4hjmXBWsw+gQKBgQCz
+
+      Xv3aw3aKCkgqow5skAOwzPkPytwwxybIMaz1EQs54vEtk0NMANmUjiskgPJjs+SE
+
+      aPKqv/I10yUp6M5BVQEq+cj7SfiPsfw5TXmAMYdQBgbZpAa9VDY2yFrGnVJkVbfl
+
+      fqClvdaKfgXfrBbPwtls3WvjHLd36OHGIX5CLGuZHwKBgBBEAdsx0LJBN+BLJNwm
+
+      JeOr9Kvmo+4hRh2oB+mHCAEXAv71x6ENkpZih6LQeF04v1f4l5Cwa+RPm0Psc6Rl
+
+      w96zTFHFgk9hddvmPUv8rc+9+oAfwJGLUk6zz3gX8AXogyrEAZwX5zi4bs+utjIA
+
+      ilbYNN6YiI+EdiIrm9PBxgNv
+
+      -----END PRIVATE KEY-----
+
+      '
+    - JWKS_URL=http://identity:8080/.well-known/jwks.json
+    - JWT_JWKS_URL=http://identity:8080/.well-known/jwks.json
+    - GOMEMLIMIT=64MiB
+    - GOGC=50
+    mem_limit: 80m
+    cpus: '0.1'
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      kafka:
+        condition: service_started
+    networks:
+    - bhukkad-dev
+  catalog:
+    build:
+      context: .
+      dockerfile: services/catalog/Dockerfile.local
+    image: bhukkad/catalog:dev
+    ports:
+    - 8082:8101
+    environment:
+    - DATABASE_URL=postgres://bhukkad:bhukkad_pass@postgres:5432/bhukkad?sslmode=disable
+    - REDIS_URL=redis://redis:6379
+    - KAFKA_BROKERS=kafka:9092
+    - JWT_ISSUER=bhukkad-auth
+    - JWT_AUDIENCE=bhukkad-api
+    - DB_MAX_CONNS=10
+    - DB_HOST=postgres
+    - DB_PORT=5432
+    - DB_USER=bhukkad
+    - DB_PASSWORD=bhukkad_pass
+    - DB_NAME=bhukkad
+    - DB_SSLMODE=disable
+    - REDIS_ADDR=redis:6379
+    - REDIS_HOST=redis
+    - REDIS_PORT=6379
+    - 'JWT_PRIVATE_KEY=-----BEGIN PRIVATE KEY-----
+
+      MIIEvgIBADANBgkqhkiG9w0BAQEFAASCBKgwggSkAgEAAoIBAQDwZpXV2v+xAT2m
+
+      DDOQ/YX5oZxs6g+f7hJe/4Ah35if6Gp9nEh9X0wq5ze5wnGlsi4jRK+eMhoHuLza
+
+      39TdUhIUHBCye1f0GVfBFUG7hlysZLQeZzcC2R5PbBN7YADsNSWgV+uUWI4vJEUU
+
+      Zrd6zADy4G14YkzCerBg8NSYVZH1vJCWh+eDJgD0bE7tB5e0IJ90Gp/3I6nPbxW4
+
+      EfXtK//ooz0ktyvxdTelA8fE9QbYtoHiNxlu6oHDHgbGA1gg7yD/e0JBZVuUEVp4
+
+      ocotj+tU4iQpkGiCxhMdBix8cmMwVE5adVXlDrkPh8Imq5oyexnvCExDSgCSUaWm
+
+      +mRNdZmLAgMBAAECggEARc8UXaidrXHVzB0o8EaenBHxEbOaW+/PR+Tb+XoroOvl
+
+      2JoEdtuwi5jfFsM/K0Wlnjo44TBdXLapqMlsz+QgOdS4iIvGy6x8TiZ1ExZ+XNVV
+
+      dKq2T85qvdd9hMspGW6JgZlmYIqip0/Z+4WkbDVHZUAEqfupnKPyCgSFR8M5gmjy
+
+      Y408Pvq0RziZ5FxjzXlMBce+79bvFFL87/9E8hGrykn4nrYObJ0y4TAT9aClV0++
+
+      bdcIzifF5CsMWGP3hj8a9rWYPuGyIrIgZHTpc6fnMn0rKCTrlUA/WiSHXXnfWhGm
+
+      z0CRfOEiG2NuiA7eIjku4ZyPUUITfYb6pmHul0PjqQKBgQD4XXm4qgKlYUeKPVuJ
+
+      9t+noP4RASG2eCagcdtUiPVBFG9Feki7D/7mijKXOPwTIZY/L0j+FNckER7XQ7mz
+
+      ybpz1ZfLqd4O2ZtcZYXkEBChLpbs71iLmjkVO5KnZupPCzPZ7Cqi9iTrCjH0Rhc4
+
+      cUa1/7VXVxgHqv7bP2N2y6v5NQKBgQD3ym7xriWkG4hL0qgAo50J3MXkiHVapZWu
+
+      VjRpYygEhd0A0TQjqKI3deZAyXc13x3sZfCIbe+jNvRgfofKRYxyOHnlBjXPEgc3
+
+      W5U1N52gEvH+wLiZhr7V817dV0RZ/LstpipMFrVpEm4PC1nMBa7k2HohD2uFrm4A
+
+      SZWYrXxfvwKBgQCZaCNnDJvVyuCFYqDH9tTulWJY3noUWuKA99KhxHa4XAbew0lp
+
+      QdgQTgwxm+EXcAd9v5c2WWkJvglurUZm5pNkOOopwiKGyaJMz+iDleivpjdS4gOv
+
+      NvNLSiCrhcX0TNcaI+WyApeLFiEE4MY29sDWabt41zLgiZ4hjmXBWsw+gQKBgQCz
+
+      Xv3aw3aKCkgqow5skAOwzPkPytwwxybIMaz1EQs54vEtk0NMANmUjiskgPJjs+SE
+
+      aPKqv/I10yUp6M5BVQEq+cj7SfiPsfw5TXmAMYdQBgbZpAa9VDY2yFrGnVJkVbfl
+
+      fqClvdaKfgXfrBbPwtls3WvjHLd36OHGIX5CLGuZHwKBgBBEAdsx0LJBN+BLJNwm
+
+      JeOr9Kvmo+4hRh2oB+mHCAEXAv71x6ENkpZih6LQeF04v1f4l5Cwa+RPm0Psc6Rl
+
+      w96zTFHFgk9hddvmPUv8rc+9+oAfwJGLUk6zz3gX8AXogyrEAZwX5zi4bs+utjIA
+
+      ilbYNN6YiI+EdiIrm9PBxgNv
+
+      -----END PRIVATE KEY-----
+
+      '
+    - JWKS_URL=http://identity:8080/.well-known/jwks.json
+    - JWT_JWKS_URL=http://identity:8080/.well-known/jwks.json
+    - GOMEMLIMIT=100MiB
+    - GOGC=50
+    mem_limit: 128m
+    cpus: '0.5'
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      kafka:
+        condition: service_started
+    networks:
+    - bhukkad-dev
+  commerce:
+    build:
+      context: .
+      dockerfile: services/commerce/Dockerfile.local
+    image: bhukkad/commerce:dev
+    ports:
+    - 8083:8103
+    environment:
+    - DATABASE_URL=postgres://bhukkad:bhukkad_pass@postgres:5432/bhukkad?sslmode=disable
+    - REDIS_URL=redis://redis:6379
+    - KAFKA_BROKERS=kafka:9092
+    - JWT_ISSUER=bhukkad-auth
+    - JWT_AUDIENCE=bhukkad-api
+    - DATABASE_MAX_CONNS=10
+    - DATABASE_MIN_CONNS=1
+    - SERVER_PORT=8103
+    - DATABASE_HOST=postgres
+    - DATABASE_PORT=5432
+    - DATABASE_USER=bhukkad
+    - DATABASE_PASSWORD=bhukkad_pass
+    - DATABASE_NAME=bhukkad
+    - DATABASE_SSLMODE=disable
+    - REDIS_ADDR=redis:6379
+    - REDIS_HOST=redis
+    - REDIS_PORT=6379
+    - 'JWT_PRIVATE_KEY=-----BEGIN PRIVATE KEY-----
+
+      MIIEvgIBADANBgkqhkiG9w0BAQEFAASCBKgwggSkAgEAAoIBAQDwZpXV2v+xAT2m
+
+      DDOQ/YX5oZxs6g+f7hJe/4Ah35if6Gp9nEh9X0wq5ze5wnGlsi4jRK+eMhoHuLza
+
+      39TdUhIUHBCye1f0GVfBFUG7hlysZLQeZzcC2R5PbBN7YADsNSWgV+uUWI4vJEUU
+
+      Zrd6zADy4G14YkzCerBg8NSYVZH1vJCWh+eDJgD0bE7tB5e0IJ90Gp/3I6nPbxW4
+
+      EfXtK//ooz0ktyvxdTelA8fE9QbYtoHiNxlu6oHDHgbGA1gg7yD/e0JBZVuUEVp4
+
+      ocotj+tU4iQpkGiCxhMdBix8cmMwVE5adVXlDrkPh8Imq5oyexnvCExDSgCSUaWm
+
+      +mRNdZmLAgMBAAECggEARc8UXaidrXHVzB0o8EaenBHxEbOaW+/PR+Tb+XoroOvl
+
+      2JoEdtuwi5jfFsM/K0Wlnjo44TBdXLapqMlsz+QgOdS4iIvGy6x8TiZ1ExZ+XNVV
+
+      dKq2T85qvdd9hMspGW6JgZlmYIqip0/Z+4WkbDVHZUAEqfupnKPyCgSFR8M5gmjy
+
+      Y408Pvq0RziZ5FxjzXlMBce+79bvFFL87/9E8hGrykn4nrYObJ0y4TAT9aClV0++
+
+      bdcIzifF5CsMWGP3hj8a9rWYPuGyIrIgZHTpc6fnMn0rKCTrlUA/WiSHXXnfWhGm
+
+      z0CRfOEiG2NuiA7eIjku4ZyPUUITfYb6pmHul0PjqQKBgQD4XXm4qgKlYUeKPVuJ
+
+      9t+noP4RASG2eCagcdtUiPVBFG9Feki7D/7mijKXOPwTIZY/L0j+FNckER7XQ7mz
+
+      ybpz1ZfLqd4O2ZtcZYXkEBChLpbs71iLmjkVO5KnZupPCzPZ7Cqi9iTrCjH0Rhc4
+
+      cUa1/7VXVxgHqv7bP2N2y6v5NQKBgQD3ym7xriWkG4hL0qgAo50J3MXkiHVapZWu
+
+      VjRpYygEhd0A0TQjqKI3deZAyXc13x3sZfCIbe+jNvRgfofKRYxyOHnlBjXPEgc3
+
+      W5U1N52gEvH+wLiZhr7V817dV0RZ/LstpipMFrVpEm4PC1nMBa7k2HohD2uFrm4A
+
+      SZWYrXxfvwKBgQCZaCNnDJvVyuCFYqDH9tTulWJY3noUWuKA99KhxHa4XAbew0lp
+
+      QdgQTgwxm+EXcAd9v5c2WWkJvglurUZm5pNkOOopwiKGyaJMz+iDleivpjdS4gOv
+
+      NvNLSiCrhcX0TNcaI+WyApeLFiEE4MY29sDWabt41zLgiZ4hjmXBWsw+gQKBgQCz
+
+      Xv3aw3aKCkgqow5skAOwzPkPytwwxybIMaz1EQs54vEtk0NMANmUjiskgPJjs+SE
+
+      aPKqv/I10yUp6M5BVQEq+cj7SfiPsfw5TXmAMYdQBgbZpAa9VDY2yFrGnVJkVbfl
+
+      fqClvdaKfgXfrBbPwtls3WvjHLd36OHGIX5CLGuZHwKBgBBEAdsx0LJBN+BLJNwm
+
+      JeOr9Kvmo+4hRh2oB+mHCAEXAv71x6ENkpZih6LQeF04v1f4l5Cwa+RPm0Psc6Rl
+
+      w96zTFHFgk9hddvmPUv8rc+9+oAfwJGLUk6zz3gX8AXogyrEAZwX5zi4bs+utjIA
+
+      ilbYNN6YiI+EdiIrm9PBxgNv
+
+      -----END PRIVATE KEY-----
+
+      '
+    - JWKS_URL=http://identity:8080/.well-known/jwks.json
+    - JWT_JWKS_URL=http://identity:8080/.well-known/jwks.json
+    - COMMERCE_PORT=8103
+    - PAYMENT_WEBHOOK_SECRET=test-webhook-secret
+    - APP_ENV=test
+    - GOMEMLIMIT=100MiB
+    - GOGC=50
+    mem_limit: 128m
+    cpus: '0.5'
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      kafka:
+        condition: service_started
+    networks:
+    - bhukkad-dev
+  engagement:
+    build:
+      context: .
+      dockerfile: services/engagement/Dockerfile.local
+    image: bhukkad/engagement:dev
+    ports:
+    - 8104:8104
+    environment:
+    - DATABASE_URL=postgres://bhukkad:bhukkad_pass@postgres:5432/bhukkad?sslmode=disable
+    - REDIS_ADDR=redis:6379
+    - KAFKA_BROKERS=kafka:9092
+    - JWT_ISSUER=bhukkad-auth
+    - JWT_AUDIENCE=bhukkad-api
+    - ENGAGEMENT_DB_MAX_CONNS=10
+    - REDIS_HOST=redis
+    - REDIS_PORT=6379
+    - 'JWT_PRIVATE_KEY=-----BEGIN PRIVATE KEY-----
+
+      MIIEvgIBADANBgkqhkiG9w0BAQEFAASCBKgwggSkAgEAAoIBAQDwZpXV2v+xAT2m
+
+      DDOQ/YX5oZxs6g+f7hJe/4Ah35if6Gp9nEh9X0wq5ze5wnGlsi4jRK+eMhoHuLza
+
+      39TdUhIUHBCye1f0GVfBFUG7hlysZLQeZzcC2R5PbBN7YADsNSWgV+uUWI4vJEUU
+
+      Zrd6zADy4G14YkzCerBg8NSYVZH1vJCWh+eDJgD0bE7tB5e0IJ90Gp/3I6nPbxW4
+
+      EfXtK//ooz0ktyvxdTelA8fE9QbYtoHiNxlu6oHDHgbGA1gg7yD/e0JBZVuUEVp4
+
+      ocotj+tU4iQpkGiCxhMdBix8cmMwVE5adVXlDrkPh8Imq5oyexnvCExDSgCSUaWm
+
+      +mRNdZmLAgMBAAECggEARc8UXaidrXHVzB0o8EaenBHxEbOaW+/PR+Tb+XoroOvl
+
+      2JoEdtuwi5jfFsM/K0Wlnjo44TBdXLapqMlsz+QgOdS4iIvGy6x8TiZ1ExZ+XNVV
+
+      dKq2T85qvdd9hMspGW6JgZlmYIqip0/Z+4WkbDVHZUAEqfupnKPyCgSFR8M5gmjy
+
+      Y408Pvq0RziZ5FxjzXlMBce+79bvFFL87/9E8hGrykn4nrYObJ0y4TAT9aClV0++
+
+      bdcIzifF5CsMWGP3hj8a9rWYPuGyIrIgZHTpc6fnMn0rKCTrlUA/WiSHXXnfWhGm
+
+      z0CRfOEiG2NuiA7eIjku4ZyPUUITfYb6pmHul0PjqQKBgQD4XXm4qgKlYUeKPVuJ
+
+      9t+noP4RASG2eCagcdtUiPVBFG9Feki7D/7mijKXOPwTIZY/L0j+FNckER7XQ7mz
+
+      ybpz1ZfLqd4O2ZtcZYXkEBChLpbs71iLmjkVO5KnZupPCzPZ7Cqi9iTrCjH0Rhc4
+
+      cUa1/7VXVxgHqv7bP2N2y6v5NQKBgQD3ym7xriWkG4hL0qgAo50J3MXkiHVapZWu
+
+      VjRpYygEhd0A0TQjqKI3deZAyXc13x3sZfCIbe+jNvRgfofKRYxyOHnlBjXPEgc3
+
+      W5U1N52gEvH+wLiZhr7V817dV0RZ/LstpipMFrVpEm4PC1nMBa7k2HohD2uFrm4A
+
+      SZWYrXxfvwKBgQCZaCNnDJvVyuCFYqDH9tTulWJY3noUWuKA99KhxHa4XAbew0lp
+
+      QdgQTgwxm+EXcAd9v5c2WWkJvglurUZm5pNkOOopwiKGyaJMz+iDleivpjdS4gOv
+
+      NvNLSiCrhcX0TNcaI+WyApeLFiEE4MY29sDWabt41zLgiZ4hjmXBWsw+gQKBgQCz
+
+      Xv3aw3aKCkgqow5skAOwzPkPytwwxybIMaz1EQs54vEtk0NMANmUjiskgPJjs+SE
+
+      aPKqv/I10yUp6M5BVQEq+cj7SfiPsfw5TXmAMYdQBgbZpAa9VDY2yFrGnVJkVbfl
+
+      fqClvdaKfgXfrBbPwtls3WvjHLd36OHGIX5CLGuZHwKBgBBEAdsx0LJBN+BLJNwm
+
+      JeOr9Kvmo+4hRh2oB+mHCAEXAv71x6ENkpZih6LQeF04v1f4l5Cwa+RPm0Psc6Rl
+
+      w96zTFHFgk9hddvmPUv8rc+9+oAfwJGLUk6zz3gX8AXogyrEAZwX5zi4bs+utjIA
+
+      ilbYNN6YiI+EdiIrm9PBxgNv
+
+      -----END PRIVATE KEY-----
+
+      '
+    - JWKS_URL=http://identity:8080/.well-known/jwks.json
+    - COMMERCE_SERVICE_URL=http://commerce:8103
+    - CATALOG_SERVICE_URL=http://catalog:8101
+    - GOMEMLIMIT=100MiB
+    - GOGC=50
+    mem_limit: 128m
+    cpus: '0.5'
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      kafka:
+        condition: service_started
+      identity:
+        condition: service_started
+    networks:
+    - bhukkad-dev
+  admin:
+    build:
+      context: .
+      dockerfile: services/admin/Dockerfile.local
+    image: bhukkad/admin:dev
+    ports:
+    - 8084:8102
+    environment:
+    - DATABASE_URL=postgres://bhukkad:bhukkad_pass@postgres:5432/bhukkad?sslmode=disable
+    - REDIS_URL=redis://redis:6379
+    - KAFKA_BROKERS=kafka:9092
+    - JWT_ISSUER=bhukkad-auth
+    - JWT_AUDIENCE=bhukkad-api
+    - ADMIN_DB_MAX_CONNS=10
+    - REDIS_HOST=redis
+    - REDIS_PORT=6379
+    - REDIS_ADDR=redis:6379
+    - 'JWT_PRIVATE_KEY=-----BEGIN PRIVATE KEY-----
+
+      MIIEvgIBADANBgkqhkiG9w0BAQEFAASCBKgwggSkAgEAAoIBAQDwZpXV2v+xAT2m
+
+      DDOQ/YX5oZxs6g+f7hJe/4Ah35if6Gp9nEh9X0wq5ze5wnGlsi4jRK+eMhoHuLza
+
+      39TdUhIUHBCye1f0GVfBFUG7hlysZLQeZzcC2R5PbBN7YADsNSWgV+uUWI4vJEUU
+
+      Zrd6zADy4G14YkzCerBg8NSYVZH1vJCWh+eDJgD0bE7tB5e0IJ90Gp/3I6nPbxW4
+
+      EfXtK//ooz0ktyvxdTelA8fE9QbYtoHiNxlu6oHDHgbGA1gg7yD/e0JBZVuUEVp4
+
+      ocotj+tU4iQpkGiCxhMdBix8cmMwVE5adVXlDrkPh8Imq5oyexnvCExDSgCSUaWm
+
+      +mRNdZmLAgMBAAECggEARc8UXaidrXHVzB0o8EaenBHxEbOaW+/PR+Tb+XoroOvl
+
+      2JoEdtuwi5jfFsM/K0Wlnjo44TBdXLapqMlsz+QgOdS4iIvGy6x8TiZ1ExZ+XNVV
+
+      dKq2T85qvdd9hMspGW6JgZlmYIqip0/Z+4WkbDVHZUAEqfupnKPyCgSFR8M5gmjy
+
+      Y408Pvq0RziZ5FxjzXlMBce+79bvFFL87/9E8hGrykn4nrYObJ0y4TAT9aClV0++
+
+      bdcIzifF5CsMWGP3hj8a9rWYPuGyIrIgZHTpc6fnMn0rKCTrlUA/WiSHXXnfWhGm
+
+      z0CRfOEiG2NuiA7eIjku4ZyPUUITfYb6pmHul0PjqQKBgQD4XXm4qgKlYUeKPVuJ
+
+      9t+noP4RASG2eCagcdtUiPVBFG9Feki7D/7mijKXOPwTIZY/L0j+FNckER7XQ7mz
+
+      ybpz1ZfLqd4O2ZtcZYXkEBChLpbs71iLmjkVO5KnZupPCzPZ7Cqi9iTrCjH0Rhc4
+
+      cUa1/7VXVxgHqv7bP2N2y6v5NQKBgQD3ym7xriWkG4hL0qgAo50J3MXkiHVapZWu
+
+      VjRpYygEhd0A0TQjqKI3deZAyXc13x3sZfCIbe+jNvRgfofKRYxyOHnlBjXPEgc3
+
+      W5U1N52gEvH+wLiZhr7V817dV0RZ/LstpipMFrVpEm4PC1nMBa7k2HohD2uFrm4A
+
+      SZWYrXxfvwKBgQCZaCNnDJvVyuCFYqDH9tTulWJY3noUWuKA99KhxHa4XAbew0lp
+
+      QdgQTgwxm+EXcAd9v5c2WWkJvglurUZm5pNkOOopwiKGyaJMz+iDleivpjdS4gOv
+
+      NvNLSiCrhcX0TNcaI+WyApeLFiEE4MY29sDWabt41zLgiZ4hjmXBWsw+gQKBgQCz
+
+      Xv3aw3aKCkgqow5skAOwzPkPytwwxybIMaz1EQs54vEtk0NMANmUjiskgPJjs+SE
+
+      aPKqv/I10yUp6M5BVQEq+cj7SfiPsfw5TXmAMYdQBgbZpAa9VDY2yFrGnVJkVbfl
+
+      fqClvdaKfgXfrBbPwtls3WvjHLd36OHGIX5CLGuZHwKBgBBEAdsx0LJBN+BLJNwm
+
+      JeOr9Kvmo+4hRh2oB+mHCAEXAv71x6ENkpZih6LQeF04v1f4l5Cwa+RPm0Psc6Rl
+
+      w96zTFHFgk9hddvmPUv8rc+9+oAfwJGLUk6zz3gX8AXogyrEAZwX5zi4bs+utjIA
+
+      ilbYNN6YiI+EdiIrm9PBxgNv
+
+      -----END PRIVATE KEY-----
+
+      '
+    - IDENTITY_SERVICE_URL=http://identity:8080
+    - IDENTITY_SERVICE_TOKEN=dev-internal-service-token
+    - CATALOG_SERVICE_URL=http://catalog:8101
+    - COMMERCE_SERVICE_URL=http://commerce:8103
+    - ENGAGEMENT_SERVICE_URL=http://engagement:8104
+    - ORDER_SERVICE_URL=http://commerce:8103
+    - WALLET_SERVICE_URL=http://commerce:8103
+    - JWKS_URL=http://identity:8080/.well-known/jwks.json
+    - JWT_JWKS_URL=http://identity:8080/.well-known/jwks.json
+    - PORT=8102
+    - GOMEMLIMIT=80MiB
+    - GOGC=50
+    mem_limit: 100m
+    cpus: '0.5'
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      kafka:
+        condition: service_started
+    networks:
+    - bhukkad-dev
+  notification:
+    build:
+      context: .
+      dockerfile: services/notification/Dockerfile.local
+    image: bhukkad/notification:dev
+    ports:
+    - 8085:8105
+    environment:
+    - DATABASE_URL=postgres://bhukkad:bhukkad_pass@postgres:5432/notification?sslmode=disable
+    - REDIS_URL=redis://redis:6379
+    - KAFKA_BROKERS=kafka:9092
+    - JWT_ISSUER=bhukkad-auth
+    - JWT_AUDIENCE=bhukkad-api
+    - NOTIFICATION_DB_MAX_CONNS=10
+    - SERVER_PORT=8105
+    - DB_NAME=notification
+    - REDIS_HOST=redis
+    - REDIS_PORT=6379
+    - REDIS_ADDR=redis:6379
+    - 'JWT_PRIVATE_KEY=-----BEGIN PRIVATE KEY-----
+
+      MIIEvgIBADANBgkqhkiG9w0BAQEFAASCBKgwggSkAgEAAoIBAQDwZpXV2v+xAT2m
+
+      DDOQ/YX5oZxs6g+f7hJe/4Ah35if6Gp9nEh9X0wq5ze5wnGlsi4jRK+eMhoHuLza
+
+      39TdUhIUHBCye1f0GVfBFUG7hlysZLQeZzcC2R5PbBN7YADsNSWgV+uUWI4vJEUU
+
+      Zrd6zADy4G14YkzCerBg8NSYVZH1vJCWh+eDJgD0bE7tB5e0IJ90Gp/3I6nPbxW4
+
+      EfXtK//ooz0ktyvxdTelA8fE9QbYtoHiNxlu6oHDHgbGA1gg7yD/e0JBZVuUEVp4
+
+      ocotj+tU4iQpkGiCxhMdBix8cmMwVE5adVXlDrkPh8Imq5oyexnvCExDSgCSUaWm
+
+      +mRNdZmLAgMBAAECggEARc8UXaidrXHVzB0o8EaenBHxEbOaW+/PR+Tb+XoroOvl
+
+      2JoEdtuwi5jfFsM/K0Wlnjo44TBdXLapqMlsz+QgOdS4iIvGy6x8TiZ1ExZ+XNVV
+
+      dKq2T85qvdd9hMspGW6JgZlmYIqip0/Z+4WkbDVHZUAEqfupnKPyCgSFR8M5gmjy
+
+      Y408Pvq0RziZ5FxjzXlMBce+79bvFFL87/9E8hGrykn4nrYObJ0y4TAT9aClV0++
+
+      bdcIzifF5CsMWGP3hj8a9rWYPuGyIrIgZHTpc6fnMn0rKCTrlUA/WiSHXXnfWhGm
+
+      z0CRfOEiG2NuiA7eIjku4ZyPUUITfYb6pmHul0PjqQKBgQD4XXm4qgKlYUeKPVuJ
+
+      9t+noP4RASG2eCagcdtUiPVBFG9Feki7D/7mijKXOPwTIZY/L0j+FNckER7XQ7mz
+
+      ybpz1ZfLqd4O2ZtcZYXkEBChLpbs71iLmjkVO5KnZupPCzPZ7Cqi9iTrCjH0Rhc4
+
+      cUa1/7VXVxgHqv7bP2N2y6v5NQKBgQD3ym7xriWkG4hL0qgAo50J3MXkiHVapZWu
+
+      VjRpYygEhd0A0TQjqKI3deZAyXc13x3sZfCIbe+jNvRgfofKRYxyOHnlBjXPEgc3
+
+      W5U1N52gEvH+wLiZhr7V817dV0RZ/LstpipMFrVpEm4PC1nMBa7k2HohD2uFrm4A
+
+      SZWYrXxfvwKBgQCZaCNnDJvVyuCFYqDH9tTulWJY3noUWuKA99KhxHa4XAbew0lp
+
+      QdgQTgwxm+EXcAd9v5c2WWkJvglurUZm5pNkOOopwiKGyaJMz+iDleivpjdS4gOv
+
+      NvNLSiCrhcX0TNcaI+WyApeLFiEE4MY29sDWabt41zLgiZ4hjmXBWsw+gQKBgQCz
+
+      Xv3aw3aKCkgqow5skAOwzPkPytwwxybIMaz1EQs54vEtk0NMANmUjiskgPJjs+SE
+
+      aPKqv/I10yUp6M5BVQEq+cj7SfiPsfw5TXmAMYdQBgbZpAa9VDY2yFrGnVJkVbfl
+
+      fqClvdaKfgXfrBbPwtls3WvjHLd36OHGIX5CLGuZHwKBgBBEAdsx0LJBN+BLJNwm
+
+      JeOr9Kvmo+4hRh2oB+mHCAEXAv71x6ENkpZih6LQeF04v1f4l5Cwa+RPm0Psc6Rl
+
+      w96zTFHFgk9hddvmPUv8rc+9+oAfwJGLUk6zz3gX8AXogyrEAZwX5zi4bs+utjIA
+
+      ilbYNN6YiI+EdiIrm9PBxgNv
+
+      -----END PRIVATE KEY-----
+
+      '
+    - JWKS_URL=http://identity:8080/.well-known/jwks.json
+    - JWT_JWKS_URL=http://identity:8080/.well-known/jwks.json
+    - GOMEMLIMIT=60MiB
+    - GOGC=50
+    mem_limit: 80m
+    cpus: '0.25'
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      kafka:
+        condition: service_started
+    networks:
+    - bhukkad-dev
+networks:
+  bhukkad-dev:
+    driver: bridge
+volumes:
+  postgres_data: null
+  redis_data: null

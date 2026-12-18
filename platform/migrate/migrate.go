@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"os"
 	"sort"
 	"strings"
 
@@ -17,6 +18,25 @@ type Migration struct {
 	UpSQL     string
 	DownSQL   string
 	AppliedAt string
+}
+
+// validateTableName restricts identifiers to [A-Za-z0-9_] (leading letter/underscore).
+func validateTableName(name string) error {
+	if name == "" {
+		return fmt.Errorf("invalid table name: empty")
+	}
+	for i, r := range name {
+		ok := (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || r == '_' || (i > 0 && r >= '0' && r <= '9')
+		if !ok {
+			return fmt.Errorf("invalid table name: %s", name)
+		}
+	}
+	return nil
+}
+
+// quoteIdentifier safely quotes a validated PostgreSQL identifier.
+func quoteIdentifier(name string) string {
+	return `"` + strings.ReplaceAll(name, `"`, `""`) + `"`
 }
 
 // Migrator handles database migrations
@@ -42,23 +62,58 @@ func (m *Migrator) Add(migration Migration) {
 	m.migrations = append(m.migrations, migration)
 }
 
-// AddFromFiles adds migrations from SQL files
+// AddFromFiles adds migrations from SQL file paths. Files may contain the
+// whole migration as the up migration, or "--.up" / "--down" sections.
 func (m *Migrator) AddFromFiles(files map[int]string) error {
-	for version, file := range files {
-		// In production, read the file and parse up/down SQL
-		// For now, we'll just add a placeholder
-		m.Add(Migration{
-			Version: version,
-			Name:    file,
-			UpSQL:   "-- Migration " + file,
-			DownSQL: "-- Rollback " + file,
-		})
+	versions := make([]int, 0, len(files))
+	for version := range files {
+		versions = append(versions, version)
+	}
+	sort.Ints(versions)
+	for _, version := range versions {
+		file := files[version]
+		content, err := os.ReadFile(file)
+		if err != nil {
+			return fmt.Errorf("read migration %s: %w", file, err)
+		}
+		m.Add(Migration{Version: version, Name: file, UpSQL: splitMigration(string(content), true), DownSQL: splitMigration(string(content), false)})
 	}
 	return nil
 }
 
+func splitMigration(content string, up bool) string {
+	lines := strings.Split(content, "\n")
+	seenDown := false
+	var out []string
+	for _, line := range lines {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "-- down" || trimmed == "--down" || trimmed == "-- Down" {
+			seenDown = true
+			continue
+		}
+		if trimmed == "-- up" || trimmed == "--up" || trimmed == "-- Up" {
+			seenDown = false
+			continue
+		}
+		if up && !seenDown {
+			out = append(out, line)
+		}
+		if !up && seenDown {
+			out = append(out, line)
+		}
+	}
+	result := strings.TrimSpace(strings.Join(out, "\n"))
+	if result == "" && up && !strings.Contains(content, "-- down") {
+		return content
+	}
+	return result
+}
+
 // Run runs all pending migrations
 func (m *Migrator) Run(ctx context.Context) error {
+	if err := validateTableName(m.tableName); err != nil {
+		return err
+	}
 	// Create migrations table if not exists
 	createTableSQL := fmt.Sprintf(`
 		CREATE TABLE IF NOT EXISTS %s (
@@ -66,7 +121,7 @@ func (m *Migrator) Run(ctx context.Context) error {
 			name VARCHAR(255) NOT NULL,
 			applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 		)
-	`, m.tableName)
+	`, quoteIdentifier(m.tableName))
 
 	if _, err := m.db.ExecContext(ctx, createTableSQL); err != nil {
 		return fmt.Errorf("failed to create migrations table: %w", err)
@@ -102,7 +157,7 @@ func (m *Migrator) Run(ctx context.Context) error {
 
 		// Record migration
 		_, err = tx.ExecContext(ctx,
-			fmt.Sprintf("INSERT INTO %s (version, name) VALUES ($1, $2)", m.tableName),
+			fmt.Sprintf("INSERT INTO %s (version, name) VALUES ($1, $2)", quoteIdentifier(m.tableName)),
 			migration.Version, migration.Name)
 		if err != nil {
 			tx.Rollback()
@@ -119,7 +174,10 @@ func (m *Migrator) Run(ctx context.Context) error {
 
 // getAppliedMigrations returns a map of applied migration versions
 func (m *Migrator) getAppliedMigrations(ctx context.Context) (map[int]bool, error) {
-	rows, err := m.db.QueryContext(ctx, fmt.Sprintf("SELECT version FROM %s", m.tableName))
+	if err := validateTableName(m.tableName); err != nil {
+		return nil, err
+	}
+	rows, err := m.db.QueryContext(ctx, fmt.Sprintf("SELECT version FROM %s", quoteIdentifier(m.tableName)))
 	if err != nil {
 		if strings.Contains(err.Error(), "does not exist") {
 			return make(map[int]bool), nil

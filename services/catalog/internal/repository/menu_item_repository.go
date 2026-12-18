@@ -5,9 +5,10 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/bhukkad/catalog/internal/model"
 	"github.com/bhukkad/catalog/internal/infrastructure/database"
+	"github.com/bhukkad/catalog/internal/model"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/shopspring/decimal"
 )
 
@@ -27,10 +28,10 @@ func (r *MenuItemRepository) CreateMenuItem(ctx context.Context, item *model.Men
 }
 
 func (r *MenuItemRepository) GetMenuItemByID(ctx context.Context, id uuid.UUID) (*model.MenuItem, error) {
-	query := `SELECT id, restaurant_id, category_id, name, description, image_url, price, original_price, is_veg, is_active, is_available, sort_order, tags, nutrition_info, created_at, updated_at FROM menu_items WHERE id = $1`
-	
+	query := `SELECT id, restaurant_id, category_id, name, description, image_url, price, original_price, is_veg, is_active, is_available, COALESCE(sort_order, 0) AS sort_order, tags, nutrition_info, created_at, updated_at FROM menu_items WHERE id = $1`
+
 	var item model.MenuItem
-	err := r.db.GetPool().QueryRow(ctx, query, id).Scan(&item.ID, &item.RestaurantID, &item.CategoryID, &item.Name, &item.Description, &item.ImageURL, &item.Price, &item.OriginalPrice, &item.IsVeg, &item.IsActive, &item.IsAvailable, &item.SortOrder, &item.Tags, &item.NutritionInfo, &item.CreatedAt, &item.UpdatedAt)
+	err := r.db.PoolForContext(ctx).QueryRow(ctx, query, id).Scan(&item.ID, &item.RestaurantID, &item.CategoryID, &item.Name, &item.Description, &item.ImageURL, &item.Price, &item.OriginalPrice, &item.IsVeg, &item.IsActive, &item.IsAvailable, &item.SortOrder, &item.Tags, &item.NutritionInfo, &item.CreatedAt, &item.UpdatedAt)
 	if err != nil {
 		return nil, err
 	}
@@ -38,10 +39,21 @@ func (r *MenuItemRepository) GetMenuItemByID(ctx context.Context, id uuid.UUID) 
 }
 
 func (r *MenuItemRepository) GetMenuItemsByRestaurant(ctx context.Context, restaurantID uuid.UUID, filter model.MenuItemSearchFilter) ([]*model.MenuItem, int64, error) {
-	query := `SELECT id, restaurant_id, category_id, name, description, image_url, price, original_price, is_veg, is_active, is_available, sort_order, tags, nutrition_info, created_at, updated_at FROM menu_items WHERE restaurant_id = $1 AND is_active = true`
-	
-	args := []interface{}{restaurantID}
-	argCount := 1
+	if filter.Page < 1 {
+		filter.Page = 1
+	}
+	if filter.PageSize <= 0 {
+		filter.PageSize = 20
+	}
+	query := `SELECT id, restaurant_id, category_id, name, description, image_url, price, original_price, is_veg, is_active, is_available, COALESCE(sort_order, 0) AS sort_order, tags, nutrition_info, created_at, updated_at FROM menu_items WHERE is_active = true`
+
+	args := []interface{}{}
+	argCount := 0
+	if restaurantID != uuid.Nil {
+		argCount++
+		query += fmt.Sprintf(" AND restaurant_id = $%d", argCount)
+		args = append(args, restaurantID)
+	}
 
 	if filter.CategoryID != uuid.Nil {
 		argCount++
@@ -74,7 +86,7 @@ func (r *MenuItemRepository) GetMenuItemsByRestaurant(ctx context.Context, resta
 	}
 
 	query += " ORDER BY sort_order, name"
-	
+
 	argCount++
 	query += fmt.Sprintf(" LIMIT $%d", argCount)
 	args = append(args, filter.PageSize)
@@ -83,7 +95,7 @@ func (r *MenuItemRepository) GetMenuItemsByRestaurant(ctx context.Context, resta
 	query += fmt.Sprintf(" OFFSET $%d", argCount)
 	args = append(args, (filter.Page-1)*filter.PageSize)
 
-	rows, err := r.db.GetPool().Query(ctx, query, args...)
+	rows, err := r.db.PoolForContext(ctx).Query(ctx, query, args...)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -102,20 +114,26 @@ func (r *MenuItemRepository) GetMenuItemsByRestaurant(ctx context.Context, resta
 	}
 
 	var total int64
-	r.db.GetPool().QueryRow(ctx, `SELECT COUNT(*) FROM menu_items WHERE restaurant_id = $1 AND is_active = true`, restaurantID).Scan(&total)
+	r.db.PoolForContext(ctx).QueryRow(ctx, `SELECT COUNT(*) FROM menu_items WHERE restaurant_id = $1 AND is_active = true`, restaurantID).Scan(&total)
 
 	return items, total, rows.Err()
 }
 
 func (r *MenuItemRepository) UpdateMenuItem(ctx context.Context, item *model.MenuItem) error {
 	query := `UPDATE menu_items SET restaurant_id = $2, category_id = $3, name = $4, description = $5, image_url = $6, price = $7, original_price = $8, is_veg = $9, is_active = $10, is_available = $11, sort_order = $12, tags = $13, nutrition_info = $14, updated_at = $15 WHERE id = $1`
-	_, err := r.db.GetPool().Exec(ctx, query,
+	tag, err := r.db.GetPool().Exec(ctx, query,
 		item.ID, item.RestaurantID, item.CategoryID, item.Name, item.Description,
 		item.ImageURL, item.Price, item.OriginalPrice, item.IsVeg,
 		item.IsActive, item.IsAvailable, item.SortOrder, item.Tags,
 		item.NutritionInfo, item.UpdatedAt,
 	)
-	return err
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return pgx.ErrNoRows
+	}
+	return nil
 }
 
 func (r *MenuItemRepository) DeleteMenuItem(ctx context.Context, id uuid.UUID) error {
@@ -131,9 +149,9 @@ func (r *MenuItemRepository) CreateMenuItemVariant(ctx context.Context, variant 
 }
 
 func (r *MenuItemRepository) GetMenuItemVariants(ctx context.Context, menuItemID uuid.UUID) ([]*model.MenuItemVariant, error) {
-	query := `SELECT id, menu_item_id, name, price, is_default, is_active, sort_order, created_at, updated_at FROM menu_item_variants WHERE menu_item_id = $1 AND is_active = true ORDER BY sort_order`
-	
-	rows, err := r.db.GetPool().Query(ctx, query, menuItemID)
+	query := `SELECT id, menu_item_id, name, price, is_default, is_active, COALESCE(sort_order, 0) AS sort_order, created_at, updated_at FROM menu_item_variants WHERE menu_item_id = $1 AND is_active = true ORDER BY sort_order`
+
+	rows, err := r.db.PoolForContext(ctx).Query(ctx, query, menuItemID)
 	if err != nil {
 		return nil, err
 	}
@@ -166,7 +184,7 @@ func (r *MenuItemRepository) DeleteMenuItemVariant(ctx context.Context, id uuid.
 
 // ListAllMenuItemNames returns every menu item name, used to warm the autocomplete index.
 func (r *MenuItemRepository) ListAllMenuItemNames(ctx context.Context) ([]string, error) {
-	rows, err := r.db.GetPool().Query(ctx, `SELECT name FROM menu_items WHERE is_active = true`)
+	rows, err := r.db.PoolForContext(ctx).Query(ctx, `SELECT name FROM menu_items WHERE is_active = true`)
 	if err != nil {
 		return nil, err
 	}

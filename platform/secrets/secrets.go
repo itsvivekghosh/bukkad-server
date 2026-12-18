@@ -2,13 +2,20 @@ package secrets
 
 import (
 	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
 	"fmt"
+	"net/http"
 	"os"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/aws/signer/v4"
 	"github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/service/secretsmanager"
 	"github.com/aws/aws-sdk-go-v2/service/secretsmanager/types"
@@ -42,10 +49,10 @@ type SecretsBackend interface {
 
 // SecretsManager manages secrets from multiple backends
 type SecretsManager struct {
-	backends map[string]SecretsBackend
+	backends       map[string]SecretsBackend
 	defaultBackend string
-	logger   *zap.Logger
-	mu       sync.RWMutex
+	logger         *zap.Logger
+	mu             sync.RWMutex
 }
 
 // NewSecretsManager creates a new secrets manager
@@ -136,6 +143,62 @@ func (m *SecretsManager) SetSecret(ctx context.Context, key, value string) error
 	return backend.SetSecret(ctx, key, value)
 }
 
+// RotateSecret replaces a secret's value in the default backend using the
+// supplied generator and returns the new value. The old value is overwritten
+// in place (backends with versioning, e.g. Vault KV v2 / AWS SM, retain
+// history server-side). Callers must reload dependent clients after rotation.
+func (m *SecretsManager) RotateSecret(ctx context.Context, key string, generate func() (string, error)) (string, error) {
+	if generate == nil {
+		generate = GenerateRandomSecret
+	}
+	newValue, err := generate()
+	if err != nil {
+		return "", fmt.Errorf("generate new secret: %w", err)
+	}
+	if err := m.SetSecret(ctx, key, newValue); err != nil {
+		return "", fmt.Errorf("store rotated secret: %w", err)
+	}
+	m.logger.Info("Secret rotated", zap.String("key", key))
+	return newValue, nil
+}
+
+// GenerateRandomSecret returns a cryptographically random secret (48 bytes, base64url).
+func GenerateRandomSecret() (string, error) {
+	b := make([]byte, 48)
+	if _, err := rand.Read(b); err != nil {
+		return "", err
+	}
+	return base64.RawURLEncoding.EncodeToString(b), nil
+}
+
+// StartRotationLoop rotates each key on a ticker until ctx is cancelled.
+// Failures are logged and rotation continues with the next key/interval;
+// a failed rotation leaves the old value in place (SetSecret is atomic per
+// backend). Intended for long-lived services: call with a background ctx
+// tied to process lifetime, keys are secret names (never values).
+func (m *SecretsManager) StartRotationLoop(ctx context.Context, keys []string, interval time.Duration) {
+	if interval <= 0 {
+		interval = 24 * time.Hour
+	}
+	go func() {
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				m.logger.Info("Secret rotation loop stopped", zap.Strings("keys", keys))
+				return
+			case <-ticker.C:
+				for _, key := range keys {
+					if _, err := m.RotateSecret(ctx, key, nil); err != nil {
+						m.logger.Error("Secret rotation failed", zap.String("key", key), zap.Error(err))
+					}
+				}
+			}
+		}
+	}()
+}
+
 // DeleteSecret deletes a secret from the default backend
 func (m *SecretsManager) DeleteSecret(ctx context.Context, key string) error {
 	m.mu.RLock()
@@ -180,11 +243,11 @@ type AWSSecretsManagerConfig struct {
 
 // AWSSecretsManagerBackend implements SecretsBackend using AWS Secrets Manager
 type AWSSecretsManagerBackend struct {
-	client     *secretsmanager.Client
-	cache      map[string]*cachedSecret
-	cacheTTL   time.Duration
-	cacheMu    sync.RWMutex
-	logger     *zap.Logger
+	client   *secretsmanager.Client
+	cache    map[string]*cachedSecret
+	cacheTTL time.Duration
+	cacheMu  sync.RWMutex
+	logger   *zap.Logger
 }
 
 type cachedSecret struct {
@@ -404,31 +467,31 @@ func isNotFoundError(err error) bool {
 
 // VaultConfig holds Vault configuration
 type VaultConfig struct {
-	Address       string
-	Token         string
-	RoleID        string
-	SecretID      string
-	AuthMethod    string // "token", "approle", "kubernetes", "aws"
-	AuthPath      string
-	MountPath     string
-	Namespace     string
-	CacheTTL      time.Duration
-	Logger        *zap.Logger
+	Address    string
+	Token      string
+	RoleID     string
+	SecretID   string
+	AuthMethod string // "token", "approle", "kubernetes", "aws"
+	AuthPath   string
+	MountPath  string
+	Namespace  string
+	CacheTTL   time.Duration
+	Logger     *zap.Logger
 }
 
 // VaultBackend implements SecretsBackend using HashiCorp Vault
 type VaultBackend struct {
-	client     *api.Client
-	mountPath  string
-	cache      map[string]*cachedSecret
-	cacheTTL   time.Duration
-	cacheMu    sync.RWMutex
-	authMethod string
-	roleID     string
-	secretID   string
-	logger     *zap.Logger
-	authMu     sync.Mutex
-	token      string
+	client      *api.Client
+	mountPath   string
+	cache       map[string]*cachedSecret
+	cacheTTL    time.Duration
+	cacheMu     sync.RWMutex
+	authMethod  string
+	roleID      string
+	secretID    string
+	logger      *zap.Logger
+	authMu      sync.Mutex
+	token       string
 	tokenExpiry time.Time
 }
 
@@ -456,15 +519,15 @@ func NewVaultBackend(ctx context.Context, cfg VaultConfig) (*VaultBackend, error
 	}
 
 	b := &VaultBackend{
-		client:      client,
-		mountPath:   cfg.MountPath,
-		cache:       make(map[string]*cachedSecret),
-		cacheTTL:    cfg.CacheTTL,
-		authMethod:  cfg.AuthMethod,
-		roleID:      cfg.RoleID,
-		secretID:    cfg.SecretID,
-		logger:      cfg.Logger,
-		token:       cfg.Token,
+		client:     client,
+		mountPath:  cfg.MountPath,
+		cache:      make(map[string]*cachedSecret),
+		cacheTTL:   cfg.CacheTTL,
+		authMethod: cfg.AuthMethod,
+		roleID:     cfg.RoleID,
+		secretID:   cfg.SecretID,
+		logger:     cfg.Logger,
+		token:      cfg.Token,
 	}
 
 	// Authenticate if needed
@@ -492,17 +555,88 @@ func (b *VaultBackend) authenticate(ctx context.Context) error {
 	var err error
 
 	switch b.authMethod {
+	case "token":
+		// Static token auth: (re)apply the configured token. Expiry is
+		// refreshed locally; server-side token TTL is enforced by Vault.
+		if b.token == "" {
+			return fmt.Errorf("vault token auth requires a configured token")
+		}
+		b.client.SetToken(b.token)
+		b.tokenExpiry = time.Now().Add(55 * time.Minute)
+		return nil
 	case "approle":
 		secret, err = b.client.Logical().Write("auth/approle/login", map[string]interface{}{
 			"role_id":   b.roleID,
 			"secret_id": b.secretID,
 		})
 	case "kubernetes":
-		// Kubernetes auth would read JWT from file
-		return fmt.Errorf("kubernetes auth not implemented")
+		role := b.roleID
+		if role == "" {
+			role = os.Getenv("VAULT_K8S_ROLE")
+		}
+		if role == "" {
+			role = "default"
+		}
+		tokenPath := os.Getenv("VAULT_K8S_TOKEN_PATH")
+		if tokenPath == "" {
+			tokenPath = "/var/run/secrets/kubernetes.io/serviceaccount/token"
+		}
+		jwtBytes, err := os.ReadFile(tokenPath)
+		if err != nil {
+			return fmt.Errorf("read kubernetes service account token: %w", err)
+		}
+		secret, err = b.client.Logical().Write("auth/kubernetes/login", map[string]interface{}{
+			"role": role,
+			"jwt":  strings.TrimSpace(string(jwtBytes)),
+		})
 	case "aws":
-		// AWS auth would use IAM credentials
-		return fmt.Errorf("aws auth not implemented")
+		role := b.roleID
+		if role == "" {
+			role = os.Getenv("VAULT_AWS_ROLE")
+		}
+		if role == "" {
+			role = "default"
+		}
+		awsCfg, err := config.LoadDefaultConfig(ctx)
+		if err != nil {
+			return fmt.Errorf("load AWS config: %w", err)
+		}
+		region := awsCfg.Region
+		if region == "" {
+			region = os.Getenv("AWS_REGION")
+		}
+		if region == "" {
+			region = "us-east-1"
+		}
+		stsURL := fmt.Sprintf("https://sts.%s.amazonaws.com/?Action=GetCallerIdentity&Version=2011-06-15", region)
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, stsURL, nil)
+		if err != nil {
+			return err
+		}
+		creds, err := awsCfg.Credentials.Retrieve(ctx)
+		if err != nil {
+			return fmt.Errorf("retrieve AWS credentials: %w", err)
+		}
+		emptyHash := sha256.Sum256(nil)
+		if err := v4.NewSigner().SignHTTP(ctx, creds, req, hex.EncodeToString(emptyHash[:]), "sts", region, time.Now()); err != nil {
+			return fmt.Errorf("sign STS request: %w", err)
+		}
+		headers := make(map[string]string, len(req.Header))
+		for name, values := range req.Header {
+			headers[name] = strings.Join(values, ",")
+		}
+		headersJSON, err := json.Marshal(headers)
+		if err != nil {
+			return err
+		}
+		secret, err = b.client.Logical().Write("auth/aws/login", map[string]interface{}{
+			"auth_type":               "iam",
+			"role":                    role,
+			"iam_http_request_method": http.MethodGet,
+			"iam_request_url":         stsURL,
+			"iam_request_headers":     base64.StdEncoding.EncodeToString(headersJSON),
+			"iam_request_body":        "",
+		})
 	default:
 		return fmt.Errorf("unsupported auth method: %s", b.authMethod)
 	}

@@ -5,61 +5,117 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/bhukkad/commerce/internal/infrastructure/database"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
+// Pool wraps the internal database pool with read replica support.
 type Pool struct {
-	*pgxpool.Pool
+	*database.Pool
 }
 
+// DatabaseConfig holds the configuration for the database connection.
 type DatabaseConfig struct {
-	Host            string
-	Port            int
-	User            string
-	Password        string
-	Name            string
-	SSLMode         string
-	MaxConns        int32
-	MinConns        int32
-	MaxConnLifetime time.Duration
-	MigrationPath   string
+	Host              string
+	Port              int
+	User              string
+	Password          string
+	Name              string
+	SSLMode           string
+	MaxConns          int32
+	MinConns          int32
+	MaxConnLifetime   time.Duration
+	MigrationPath     string
+	// Read replicas for scaling read operations
+	ReadReplicaDSNs   []string
+	ReadReplicaWeight []int
+	ReadMaxConns      int32
+	ReadMinConns      int32
 }
 
+// New creates a new database pool with optional read replicas.
 func New(cfg DatabaseConfig) (*Pool, error) {
-	dsn := fmt.Sprintf(
-		"postgres://%s:%s@%s:%d/%s?sslmode=%s",
-		cfg.User, cfg.Password, cfg.Host, cfg.Port, cfg.Name, cfg.SSLMode,
-	)
+	internalCfg := database.Config{
+		Host:            cfg.Host,
+		Port:            cfg.Port,
+		User:            cfg.User,
+		Password:        cfg.Password,
+		Name:            cfg.Name,
+		SSLMode:         cfg.SSLMode,
+		MaxConns:        cfg.MaxConns,
+		MinConns:        cfg.MinConns,
+		MaxConnLifetime: cfg.MaxConnLifetime,
+		MaxConnIdleTime: 30 * time.Minute,
+		EnableStats:     true,
+		StatsInterval:   30 * time.Second,
+		ReadReplicaDSNs:   cfg.ReadReplicaDSNs,
+		ReadReplicaWeight: cfg.ReadReplicaWeight,
+		ReadMaxConns:      cfg.ReadMaxConns,
+		ReadMinConns:      cfg.ReadMinConns,
+	}
 
-	config, err := pgxpool.ParseConfig(dsn)
+	internalPool, err := database.NewPool(context.Background(), internalCfg)
 	if err != nil {
-		return nil, fmt.Errorf("parse config: %w", err)
+		return nil, fmt.Errorf("create database pool: %w", err)
 	}
 
-	config.MaxConns = cfg.MaxConns
-	config.MinConns = cfg.MinConns
-	config.MaxConnLifetime = cfg.MaxConnLifetime
-	config.HealthCheckPeriod = 1 * time.Minute
-
-	pool, err := pgxpool.NewWithConfig(context.Background(), config)
-	if err != nil {
-		return nil, fmt.Errorf("create pool: %w", err)
-	}
-
-	// Test connection
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	if err := pool.Ping(ctx); err != nil {
-		return nil, fmt.Errorf("ping: %w", err)
-	}
-
-	return &Pool{pool}, nil
+	return &Pool{internalPool}, nil
 }
 
+// GetReadPool returns a read replica pool (weighted round-robin).
+// Returns primary pool if no read replicas available.
+func (p *Pool) GetReadPool() *pgxpool.Pool {
+	return p.Pool.GetReadPool()
+}
+
+// GetReadPools returns all read replica pools for monitoring.
+func (p *Pool) GetReadPools() []*pgxpool.Pool {
+	return p.Pool.GetReadPools()
+}
+
+// QueryRow executes a query that is expected to return at most one row.
+func (p *Pool) QueryRow(ctx context.Context, sql string, args ...interface{}) pgx.Row {
+	return p.Pool.GetPool().QueryRow(ctx, sql, args...)
+}
+
+// Query executes a query that returns multiple rows.
+func (p *Pool) Query(ctx context.Context, sql string, args ...interface{}) (pgx.Rows, error) {
+	return p.Pool.GetPool().Query(ctx, sql, args...)
+}
+
+// Exec executes a query without returning any rows.
+func (p *Pool) Exec(ctx context.Context, sql string, args ...interface{}) (pgconn.CommandTag, error) {
+	return p.Pool.GetPool().Exec(ctx, sql, args...)
+}
+
+// Begin starts a new transaction.
+func (p *Pool) Begin(ctx context.Context) (pgx.Tx, error) {
+	return p.Pool.GetPool().Begin(ctx)
+}
+
+// Close closes the database pool and all read replica pools.
 func (p *Pool) Close() {
 	p.Pool.Close()
+	for _, rp := range p.Pool.GetReadPools() {
+		if rp != nil {
+			rp.Close()
+		}
+	}
 }
 
+// Ping checks the database connection.
+func (p *Pool) Ping(ctx context.Context) error {
+	return p.Pool.HealthCheck(ctx)
+}
+
+// Stats returns the primary pool statistics.
+func (p *Pool) Stats() *pgxpool.Stat {
+	return p.Pool.Stats()
+}
+
+// Migrate runs database migrations.
 func Migrate(p *Pool, migrationPath string) error {
 	ctx := context.Background()
 
@@ -213,6 +269,46 @@ func Migrate(p *Pool, migrationPath string) error {
 		`CREATE INDEX IF NOT EXISTS idx_payments_idempotency ON payments(idempotency_key)`,
 		`CREATE INDEX IF NOT EXISTS idx_order_items_order_id ON order_items(order_id)`,
 		`CREATE INDEX IF NOT EXISTS idx_order_items_menu_item_id ON order_items(menu_item_id)`,
+		`CREATE TABLE IF NOT EXISTS restaurant_settlements (
+			id BIGSERIAL PRIMARY KEY,
+			settlement_run_id BIGINT NOT NULL,
+			restaurant_id BIGINT NOT NULL,
+			restaurant_uuid UUID,
+			order_count INT NOT NULL DEFAULT 0,
+			gross_amount DECIMAL(15,2) NOT NULL DEFAULT 0,
+			commission DECIMAL(15,2) NOT NULL DEFAULT 0,
+			net_amount DECIMAL(15,2) NOT NULL DEFAULT 0,
+			status VARCHAR(50) NOT NULL DEFAULT 'PENDING',
+			created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW()
+		)`,
+		`ALTER TABLE gift_cards ADD COLUMN IF NOT EXISTS redeemed_at TIMESTAMP WITH TIME ZONE`,
+		`ALTER TABLE gift_cards ADD COLUMN IF NOT EXISTS updated_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()`,
+		`CREATE TABLE IF NOT EXISTS disputes (
+			id BIGSERIAL PRIMARY KEY,
+			payment_id BIGINT, customer_id BIGINT, order_id BIGINT,
+			reason TEXT, status VARCHAR(50), amount DECIMAL(15,2),
+			resolution TEXT,
+			created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(),
+			updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW()
+		)`,
+		`ALTER TABLE delivery_zones ADD COLUMN IF NOT EXISTS created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW()`,
+		`ALTER TABLE delivery_zones ADD COLUMN IF NOT EXISTS center_lat DOUBLE PRECISION`,
+		`ALTER TABLE delivery_zones ADD COLUMN IF NOT EXISTS center_lng DOUBLE PRECISION`,
+		`ALTER TABLE delivery_zones ADD COLUMN IF NOT EXISTS radius_km DOUBLE PRECISION`,
+		`ALTER TABLE group_orders ADD COLUMN IF NOT EXISTS host_user_id BIGINT`,
+		`ALTER TABLE group_orders ADD COLUMN IF NOT EXISTS title TEXT`,
+		`ALTER TABLE group_orders ADD COLUMN IF NOT EXISTS placed_at TIMESTAMPTZ`,
+		`ALTER TABLE group_orders ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ DEFAULT NOW()`,
+		`CREATE TABLE IF NOT EXISTS zone_surge_rules (id BIGSERIAL PRIMARY KEY, zone_id BIGINT, day_of_week INT, start_time TIME, end_time TIME, multiplier NUMERIC(5,2), active BOOLEAN DEFAULT TRUE, created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW())`,
+		`CREATE TABLE IF NOT EXISTS order_delivery_proofs (id BIGSERIAL PRIMARY KEY, order_id BIGINT, agent_id BIGINT, proof_type TEXT, status TEXT, otp_code_hash TEXT, otp_issued_at TIMESTAMP WITH TIME ZONE, otp_expires_at TIMESTAMP WITH TIME ZONE, otp_attempts INT DEFAULT 0, verified_at TIMESTAMP WITH TIME ZONE, photo_storage_key TEXT, photo_uploaded_at TIMESTAMP WITH TIME ZONE, recipient_name TEXT, capture_latitude DOUBLE PRECISION, capture_longitude DOUBLE PRECISION, notes TEXT, created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(), updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW())`,
+		`CREATE TABLE IF NOT EXISTS agent_cod_wallets (
+			id BIGSERIAL PRIMARY KEY,
+			agent_id BIGINT NOT NULL,
+			total_cash_collected DECIMAL(15,2) NOT NULL DEFAULT 0,
+			total_cash_deposited DECIMAL(15,2) NOT NULL DEFAULT 0,
+			last_reconciled_at TIMESTAMP WITH TIME ZONE,
+			created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW()
+		)`,
 	}
 
 	for i, migration := range migrations {

@@ -1,6 +1,7 @@
 package config
 
 import (
+	"strings"
 	"time"
 
 	"github.com/spf13/viper"
@@ -90,6 +91,10 @@ func Load() (*Config, error) {
 	viper.AddConfigPath("./config")
 	viper.AddConfigPath("/etc/tenant-service")
 	viper.AutomaticEnv()
+	// Without the replacer, DATABASE_HOST / REDIS_HOST env vars never bind
+	// to database.host / redis.host and the service always dials localhost
+	// (fatal in Docker, where the DB/Redis are sibling containers).
+	viper.SetEnvKeyReplacer(strings.NewReplacer(".", "_"))
 
 	setDefaults()
 
