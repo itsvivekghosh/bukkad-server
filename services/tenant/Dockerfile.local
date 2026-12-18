@@ -11,8 +11,7 @@ COPY services/tenant/ .
 # is not present in this build context; pin it to the copied tree so
 # `go mod tidy` does not try to fetch it from the network.
 RUN printf '\nrequire github.com/bhukkad/api/gen/go v0.0.0-00010101000000-000000000000\nreplace github.com/bhukkad/api/gen/go => /gen/go\n' >> go.mod
-RUN --mount=type=cache,target=/go/pkg/mod go mod tidy
-RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build CGO_ENABLED=0 GOOS=linux go build -a -installsuffix cgo -ldflags="-w -s -extldflags '-static'" -o /app/server ./cmd/server
+RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build CGO_ENABLED=0 GOOS=linux GOMAXPROCS=1 GOMEMLIMIT=512MiB go build -mod=mod -installsuffix cgo -ldflags="-w -s -extldflags '-static'" -o /app/server ./cmd/server
 
 FROM gcr.io/distroless/static-debian12:nonroot
 COPY --from=builder /app/server /app/server
