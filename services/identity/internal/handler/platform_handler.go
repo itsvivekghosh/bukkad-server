@@ -9,10 +9,10 @@ import (
 )
 
 type PlatformHandler struct {
-	platformService *service.PlatformService
+	platformService service.PlatformServiceInterface
 }
 
-func NewPlatformHandler(platformService *service.PlatformService) *PlatformHandler {
+func NewPlatformHandler(platformService service.PlatformServiceInterface) *PlatformHandler {
 	return &PlatformHandler{platformService: platformService}
 }
 

@@ -1,0 +1,125 @@
+apiVersion: kafka.strimzi.io/v1beta2
+kind: KafkaTopic
+metadata:
+  name: commerce-events
+  labels:
+    strimzi.io/cluster: bhukkad-kafka
+  namespace: kafka
+spec:
+  partitions: 24
+  replicas: 3
+  config:
+    cleanup.policy: delete
+    retention.ms: "604800000"
+    segment.bytes: "1073741824"
+    segment.ms: "3600000"
+    compression.type: snappy
+    min.insync.replicas: "2"
+---
+apiVersion: kafka.strimzi.io/v1beta2
+kind: KafkaTopic
+metadata:
+  name: commerce-orders
+  labels:
+    strimzi.io/cluster: bhukkad-kafka
+  namespace: kafka
+spec:
+  partitions: 24
+  replicas: 3
+  config:
+    cleanup.policy: delete
+    retention.ms: "604800000"
+    segment.bytes: "1073741824"
+    segment.ms: "3600000"
+    compression.type: snappy
+    min.insync.replicas: "2"
+---
+apiVersion: kafka.strimzi.io/v1beta2
+kind: KafkaTopic
+metadata:
+  name: commerce-payments
+  labels:
+    strimzi.io/cluster: bhukkad-kafka
+  namespace: kafka
+spec:
+  partitions: 24
+  replicas: 3
+  config:
+    cleanup.policy: delete
+    retention.ms: "604800000"
+    segment.bytes: "1073741824"
+    segment.ms: "3600000"
+    compression.type: snappy
+    min.insync.replicas: "2"
+---
+apiVersion: kafka.strimzi.io/v1beta2
+kind: KafkaTopic
+metadata:
+  name: commerce-deliveries
+  labels:
+    strimzi.io/cluster: bhukkad-kafka
+  namespace: kafka
+spec:
+  partitions: 24
+  replicas: 3
+  config:
+    cleanup.policy: delete
+    retention.ms: "604800000"
+    segment.bytes: "1073741824"
+    segment.ms: "3600000"
+    compression.type: snappy
+    min.insync.replicas: "2"
+---
+apiVersion: kafka.strimzi.io/v1beta2
+kind: KafkaTopic
+metadata:
+  name: commerce-saga-events
+  labels:
+    strimzi.io/cluster: bhukkad-kafka
+  namespace: kafka
+spec:
+  partitions: 24
+  replicas: 3
+  config:
+    cleanup.policy: delete
+    retention.ms: "604800000"
+    segment.bytes: "1073741824"
+    segment.ms: "3600000"
+    compression.type: snappy
+    min.insync.replicas: "2"
+---
+apiVersion: kafka.strimzi.io/v1beta2
+kind: KafkaTopic
+metadata:
+  name: commerce-outbox-events
+  labels:
+    strimzi.io/cluster: bhukkad-kafka
+  namespace: kafka
+spec:
+  partitions: 24
+  replicas: 3
+  config:
+    cleanup.policy: delete
+    retention.ms: "604800000"
+    segment.bytes: "1073741824"
+    segment.ms: "3600000"
+    compression.type: snappy
+    min.insync.replicas: "2"
+---
+apiVersion: kafka.strimzi.io/v1beta2
+kind: KafkaTopic
+metadata:
+  name: commerce-dead-letter
+  labels:
+    strimzi.io/cluster: bhukkad-kafka
+  namespace: kafka
+spec:
+  partitions: 6
+  replicas: 3
+  config:
+    cleanup.policy: delete
+    retention.ms: "2592000000"
+    segment.bytes: "1073741824"
+    segment.ms: "3600000"
+    compression.type: snappy
+    min.insync.replicas: "2"

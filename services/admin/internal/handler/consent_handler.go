@@ -2,6 +2,7 @@ package handler
 
 import (
 	"context"
+	pmiddleware "github.com/bhukkad/platform/middleware"
 	"net/http"
 
 	"github.com/bhukkad/admin/internal/model"
@@ -13,11 +14,11 @@ import (
 )
 
 type ConsentHandler struct {
-	service *service.AdminService
+	service service.AdminServiceInterface
 	tracer  trace.Tracer
 }
 
-func NewConsentHandler(svc *service.AdminService, tracer trace.Tracer) *ConsentHandler {
+func NewConsentHandler(svc service.AdminServiceInterface, tracer trace.Tracer) *ConsentHandler {
 	return &ConsentHandler{
 		service: svc,
 		tracer:  tracer,
@@ -44,7 +45,7 @@ func (h *ConsentHandler) CreateUserConsent(c *fiber.Ctx) error {
 
 	var req model.UserConsentRequest
 	if err := c.BodyParser(&req); err != nil {
-		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusBadRequest, err)
 	}
 
 	_, span := h.startSpan(c.Context(), "CreateUserConsent")
@@ -52,7 +53,7 @@ func (h *ConsentHandler) CreateUserConsent(c *fiber.Ctx) error {
 
 	consent, err := h.service.CreateUserConsent(c.Context(), userID, &req)
 	if err != nil {
-		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
 	}
 
 	return c.Status(http.StatusCreated).JSON(consent)
@@ -69,7 +70,7 @@ func (h *ConsentHandler) DeleteUserConsent(c *fiber.Ctx) error {
 	defer span.End()
 
 	if err := h.service.DeleteUserConsent(c.Context(), userID, c.Params("purpose")); err != nil {
-		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
 	}
 
 	return c.Status(http.StatusOK).JSON(fiber.Map{"message": "Consent deleted"})
@@ -87,7 +88,7 @@ func (h *ConsentHandler) CheckConsentSatisfied(c *fiber.Ctx) error {
 
 	satisfied, err := h.service.CheckConsentSatisfied(c.Context(), userID, c.Params("purpose"))
 	if err != nil {
-		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
 	}
 
 	return c.Status(http.StatusOK).JSON(fiber.Map{"satisfied": satisfied})

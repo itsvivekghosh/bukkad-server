@@ -11,7 +11,7 @@ import (
 )
 
 type FraudScoringEngine struct {
-	fraudRepo *repository.FraudRepository
+	fraudRepo FraudRepositoryInterface
 	db        *pgxpool.Pool
 }
 
@@ -30,7 +30,7 @@ type FraudScoreResult struct {
 	Action    string // "ALLOW", "REVIEW", "BLOCK"
 }
 
-func NewFraudScoringEngine(fraudRepo *repository.FraudRepository, db *pgxpool.Pool) *FraudScoringEngine {
+func NewFraudScoringEngine(fraudRepo FraudRepositoryInterface, db *pgxpool.Pool) *FraudScoringEngine {
 	return &FraudScoringEngine{
 		fraudRepo: fraudRepo,
 		db:        db,

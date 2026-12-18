@@ -8,10 +8,10 @@ import (
 )
 
 type MembershipHandler struct {
-	platformService *service.PlatformService
+	platformService service.PlatformServiceInterface
 }
 
-func NewMembershipHandler(platformService *service.PlatformService) *MembershipHandler {
+func NewMembershipHandler(platformService service.PlatformServiceInterface) *MembershipHandler {
 	return &MembershipHandler{platformService: platformService}
 }
 

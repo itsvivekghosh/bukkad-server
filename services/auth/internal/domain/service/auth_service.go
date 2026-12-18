@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"math/big"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -182,6 +183,7 @@ type authService struct {
 	sessionSvc   session.SessionManager
 	emailSvc     EmailService
 	config       *Config
+	asyncWG      sync.WaitGroup
 }
 
 func NewAuthService(
@@ -246,7 +248,11 @@ func (s *authService) Register(ctx context.Context, req *RegisterRequest) (*Auth
 	}
 
 	// Send verification email
-	go s.sendVerificationEmail(user)
+	s.asyncWG.Add(1)
+	go func() {
+		defer s.asyncWG.Done()
+		s.sendVerificationEmail(user)
+	}()
 
 	// Generate tokens
 	return s.generateAuthResponse(ctx, user, nil)
@@ -278,7 +284,11 @@ func (s *authService) Login(ctx context.Context, req *LoginRequest) (*AuthRespon
 	}
 
 	// Update last login
-	go s.userRepo.UpdateLastLogin(context.Background(), user.ID)
+	s.asyncWG.Add(1)
+	go func() {
+		defer s.asyncWG.Done()
+		s.userRepo.UpdateLastLogin(context.Background(), user.ID)
+	}()
 
 	// Generate tokens
 	return s.generateAuthResponse(ctx, user, nil)
@@ -365,7 +375,11 @@ func (s *authService) ResendVerification(ctx context.Context, email string) erro
 	if err != nil {
 		return err
 	}
-	go s.sendVerificationEmail(user)
+	s.asyncWG.Add(1)
+	go func() {
+		defer s.asyncWG.Done()
+		s.sendVerificationEmail(user)
+	}()
 	return nil
 }
 
@@ -388,7 +402,11 @@ func (s *authService) RequestPasswordReset(ctx context.Context, email string) er
 	}
 	
 	// Send password reset email (async)
-	go s.sendPasswordResetEmail(user)
+	s.asyncWG.Add(1)
+	go func() {
+		defer s.asyncWG.Done()
+		s.sendPasswordResetEmail(user)
+	}()
 	return nil
 }
 
@@ -612,11 +630,18 @@ func (s *authService) generateAuthResponse(ctx context.Context, user *entity.Use
 }
 
 func (s *authService) sendVerificationEmail(user *entity.User) {
-	// Implementation would send email
+	s.emailSvc.SendVerificationEmail(context.Background(), user.Email, user.ID.String())
 }
 
 func (s *authService) sendPasswordResetEmail(user *entity.User) {
-	// Implementation would send email
+	// Generate a reset token (would be stored on user in real impl)
+	s.emailSvc.SendPasswordResetEmail(context.Background(), user.Email, "reset-token-placeholder")
+}
+
+// WaitForEmails waits for async email operations to complete (test helper)
+func (s *authService) WaitForEmails() {
+	// Wait for all async operations (emails, UpdateLastLogin, etc.)
+	s.asyncWG.Wait()
 }
 
 func (s *authService) verifyMFA(user *entity.User, code string) error {

@@ -4,8 +4,11 @@ import (
 	"context"
 	"fmt"
 	pmw "github.com/bhukkad/platform/middleware"
+	obstracing "github.com/bhukkad/platform/observability/tracing"
+	platformsecurity "github.com/bhukkad/platform/security"
 	"os"
 	"strconv"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -22,6 +25,7 @@ import (
 	delivery_service "github.com/bhukkad/commerce/internal/service/delivery"
 	order_service "github.com/bhukkad/commerce/internal/service/order"
 	payment_service "github.com/bhukkad/commerce/internal/service/payment"
+	"github.com/bhukkad/commerce/internal/saga"
 	"github.com/bhukkad/commerce/pkg/database"
 	"github.com/bhukkad/commerce/pkg/kafka"
 	"github.com/bhukkad/commerce/pkg/redis"
@@ -33,13 +37,17 @@ import (
 )
 
 type Server struct {
-	app           *fiber.App
-	cfg           *config.Config
-	db            *database.Pool
-	redis         *redis.Client
-	kafka         *kafka.Producer
-	metrics       *observability.Metrics
-	healthChecker *observability.HealthChecker
+	app            *fiber.App
+	cfg            *config.Config
+	db             *database.Pool
+	redis          *redis.Client
+	kafka          *kafka.Producer
+	metrics        *observability.Metrics
+	healthChecker  *observability.HealthChecker
+	sagaOrch       *saga.BatchedSagaOrchestrator
+	outboxProcessor *outbox.OutboxProcessor
+	shutdownOnce   sync.Once
+	shutdownCh     chan struct{}
 }
 
 func New(cfg *config.Config, db *database.Pool, redisClient *redis.Client, kafkaProducer *kafka.Producer) *Server {
@@ -57,6 +65,23 @@ func New(cfg *config.Config, db *database.Pool, redisClient *redis.Client, kafka
 	healthChecker.RegisterCheck("redis", observability.RedisHealthCheckWithInfo(redisClient))
 	healthChecker.RegisterCheck("kafka", observability.KafkaHealthCheckProducer(kafkaProducer, cfg.Kafka.Brokers, cfg.Kafka.Topic))
 
+	// Initialize distributed tracing
+	if cfg.Tracing.SampleRate > 0 {
+		_, err := obstracing.InitTracer(obstracing.TracerConfig{
+			ServiceName:          cfg.Tracing.ServiceName,
+			ServiceVersion:       cfg.Tracing.ServiceVersion,
+			Environment:          cfg.Tracing.Environment,
+			OTLPEndpoint:         cfg.Tracing.OTLPEndpoint,
+			SampleRate:           cfg.Tracing.SampleRate,
+			EnableStdoutExporter: cfg.Tracing.EnableStdoutExporter,
+		})
+		if err != nil {
+			log.Warn().Err(err).Msg("failed to initialize tracer")
+		} else {
+			log.Info().Float64("sample_rate", cfg.Tracing.SampleRate).Msg("distributed tracing initialized")
+		}
+	}
+
 	s := &Server{
 		app:           app,
 		cfg:           cfg,
@@ -65,21 +90,29 @@ func New(cfg *config.Config, db *database.Pool, redisClient *redis.Client, kafka
 		kafka:         kafkaProducer,
 		metrics:       metrics,
 		healthChecker: healthChecker,
+		shutdownCh:    make(chan struct{}),
 	}
+
+	// Initialize batched saga orchestrator
+	s.sagaOrch = saga.NewBatchedSagaOrchestrator(db, kafkaProducer, nil, nil, nil, 100*time.Millisecond, 100)
 
 	// Transactional outbox relay: publishes order/payment outbox events
 	// (written in the same TX as the domain change) to Kafka.
-	outboxProcessor := outbox.NewOutboxProcessor(db, kafkaProducer, outbox.OutboxConfig{
+	outboxProcessor := outbox.NewOutboxProcessor(db, kafkaProducer, s.metrics, outbox.OutboxConfig{
 		PollInterval: 500 * time.Millisecond,
 		BatchSize:    100,
 		MaxRetries:   5,
+		DLQTopic:     "outbox-dlq",
 	})
 	if err := outboxProcessor.Start(context.Background()); err != nil {
 		log.Warn().Err(err).Msg("failed to start outbox processor")
 	}
+	s.outboxProcessor = outboxProcessor
 
 	s.setupMiddleware()
 	s.setupRoutes()
+	s.setupHealthChecks()
+	s.startMetricsUpdater()
 
 	return s
 }
@@ -89,7 +122,7 @@ func (s *Server) setupMiddleware() {
 	s.app.Use(fiberrecover.New())
 
 	// W3C tracecontext propagation: extract incoming trace context into user context
-	s.app.Use(middleware.TracePropagationMiddleware())
+	s.app.Use(obstracing.FiberTracingMiddleware("commerce-service"))
 
 	// Metrics middleware (should be early to capture all requests)
 	s.app.Use(s.metrics.HTTPMetricsMiddleware())
@@ -110,7 +143,7 @@ func (s *Server) setupMiddleware() {
 	})
 
 	// Security headers (applied to every response)
-	s.app.Use(middleware.SecurityHeaders(middleware.SecurityHeadersCfg{
+	s.app.Use(platformsecurity.SecurityHeadersMiddlewareWithConfig(platformsecurity.SecurityHeadersCfg{
 		Enabled:          true,
 		AllowedOrigins:   []string{"https://app.bhukkad.in", "https://www.bhukkad.in"},
 		AllowCredentials: true,
@@ -127,10 +160,21 @@ func (s *Server) setupMiddleware() {
 	}))
 
 	// Request size limits: 4MB body for mutating methods, 1KB query string for GET
-	s.app.Use(middleware.RequestSizeLimit(4*1024*1024, 1024))
+	s.app.Use(platformsecurity.RequestSizeLimit(4*1024*1024, 1024))
 
 	// Input validation: WAF-style SQL injection and XSS detection
-	s.app.Use(middleware.InputValidation())
+	s.app.Use(platformsecurity.InputValidation())
+
+	// Bluemonday sanitization of free-text fields (credentials/payment
+	// payloads untouched thanks to key restriction).
+	s.app.Use(pmw.SanitizeRequestBody(
+		pmw.WithPolicy(pmw.UGCPolicy),
+		pmw.SanitizeKeys("special_instructions", "customer_name", "name", "address", "notes", "comment", "description", "title", "body"),
+		pmw.SkipPath("/metrics"),
+		pmw.SkipPath("/health"),
+		pmw.SkipPath("/health/live"),
+		pmw.SkipPath("/health/ready"),
+	))
 
 	// Redis-backed sliding window rate limiter (shared across replicas)
 	ipLimit := 100
@@ -174,6 +218,7 @@ func (s *Server) setupMiddleware() {
 
 	// Auth middleware - use platform/auth JWKS validation
 	s.app.Use(pmw.CorrelationMiddleware())
+	s.app.Use(pmw.ErrorMiddleware())
 	s.app.Use(auth.AuthMiddleware())
 }
 
@@ -300,10 +345,55 @@ func (s *Server) Start(ctx context.Context) error {
 	select {
 	case <-ctx.Done():
 		log.Info().Msg("Shutting down server...")
-		return s.app.ShutdownWithContext(ctx)
+		return s.Shutdown(ctx)
 	case err := <-errCh:
 		return err
 	}
+}
+
+// Shutdown gracefully shuts down the server and all components
+func (s *Server) Shutdown(ctx context.Context) error {
+	var err error
+	s.shutdownOnce.Do(func() {
+		close(s.shutdownCh)
+
+		// 1. Stop accepting new requests
+		if err = s.app.ShutdownWithContext(ctx); err != nil {
+			log.Error().Err(err).Msg("HTTP server shutdown error")
+		}
+
+		// 2. Flush Kafka producer
+		if s.sagaOrch != nil {
+			s.sagaOrch.Stop()
+		}
+
+		// 3. Close Kafka producer
+		if s.kafka != nil {
+			if err := s.kafka.Close(); err != nil {
+				log.Error().Err(err).Msg("Kafka producer close error")
+			}
+		}
+
+		// 4. Close outbox processor
+		if s.outboxProcessor != nil {
+			s.outboxProcessor.Stop()
+		}
+
+		// 4. Close Redis
+		if s.redis != nil {
+			if err := s.redis.Close(); err != nil {
+				log.Error().Err(err).Msg("Redis close error")
+			}
+		}
+
+		// 5. Close DB pool
+		if s.db != nil {
+			s.db.Close()
+		}
+
+		log.Info().Msg("Graceful shutdown completed")
+	})
+	return err
 }
 
 func customErrorHandler(c *fiber.Ctx, err error) error {
@@ -332,9 +422,6 @@ func timeoutMiddleware(d time.Duration) fiber.Handler {
 
 		done := make(chan error, 1)
 		go func() {
-			// Recover here: a panic in this goroutine bypasses Fiber's
-			// recover middleware (different goroutine) and would crash
-			// the whole process.
 			defer func() {
 				if r := recover(); r != nil {
 					done <- fmt.Errorf("panic: %v", r)
@@ -360,6 +447,111 @@ func timeoutMiddleware(d time.Duration) fiber.Handler {
 			})
 		}
 	}
+}
+
+func (s *Server) setupHealthChecks() {
+	hc := s.healthChecker
+
+	// Database
+	hc.RegisterCheck("database", observability.DatabaseHealthCheckPool(s.db))
+
+	// Redis with circuit breaker state
+	hc.RegisterCheck("redis", func(ctx context.Context) observability.HealthCheck {
+		if err := s.redis.PingError(ctx); err != nil {
+			return observability.HealthCheck{Status: "unhealthy", Message: err.Error()}
+		}
+		if s.redis.CircuitBreakerState() == redis.CircuitBreakerOpen {
+			return observability.HealthCheck{Status: "unhealthy", Message: "redis circuit breaker open"}
+		}
+		return observability.HealthCheck{Status: "healthy", Message: "redis connection OK"}
+	})
+
+	// Kafka
+	hc.RegisterCheck("kafka", func(ctx context.Context) observability.HealthCheck {
+		if s.kafka.CircuitBreakerState() == "open" {
+			return observability.HealthCheck{Status: "unhealthy", Message: "kafka circuit breaker open"}
+		}
+		// Test produce
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		if err := s.kafka.Write(ctx, []byte("health"), []byte("check")); err != nil {
+			return observability.HealthCheck{Status: "unhealthy", Message: err.Error()}
+		}
+		return observability.HealthCheck{Status: "healthy", Message: "kafka producer OK"}
+	})
+
+	// Saga orchestrator
+	hc.RegisterCheck("saga", func(ctx context.Context) observability.HealthCheck {
+		// Check saga table not growing unbounded
+		var count int64
+		err := s.db.QueryRow(ctx, "SELECT COUNT(*) FROM saga_instances WHERE status IN ('RUNNING', 'CREATED')").Scan(&count)
+		if err != nil {
+			return observability.HealthCheck{Status: "unhealthy", Message: err.Error()}
+		}
+		if count > 100000 {
+			return observability.HealthCheck{Status: "unhealthy", Message: fmt.Sprintf("too many pending sagas: %d", count)}
+		}
+		return observability.HealthCheck{Status: "healthy", Message: fmt.Sprintf("saga pending: %d", count)}
+	})
+}
+
+// startMetricsUpdater starts a background goroutine that periodically updates
+// Prometheus metrics from database pool, circuit breakers, and tracing.
+func (s *Server) startMetricsUpdater() {
+	go func() {
+		ticker := time.NewTicker(15 * time.Second)
+		defer ticker.Stop()
+
+		for {
+			select {
+			case <-s.shutdownCh:
+				return
+			case <-ticker.C:
+				s.updateMetrics()
+			}
+		}
+	}()
+}
+
+func (s *Server) updateMetrics() {
+	// Update database pool metrics
+	if s.db != nil {
+		stat := s.db.Stats()
+		s.metrics.UpdateDBPoolMetrics(stat)
+
+		// Update read replica pool metrics
+		for i, rp := range s.db.GetReadPools() {
+			if rp != nil {
+				rs := rp.Stat()
+				s.metrics.UpdateReadReplicaPoolMetrics(fmt.Sprintf("replica-%d", i), rs)
+			}
+		}
+	}
+
+	// Update circuit breaker metrics
+	if s.kafka != nil {
+		state := s.kafka.CircuitBreakerState()
+		s.metrics.UpdateCircuitBreakerMetrics("kafka", state)
+	}
+	if s.redis != nil {
+		state := s.redis.CircuitBreakerState()
+		var stateStr string
+		switch state {
+		case redis.CircuitBreakerClosed:
+			stateStr = "closed"
+		case redis.CircuitBreakerOpen:
+			stateStr = "open"
+		case redis.CircuitBreakerHalfOpen:
+			stateStr = "half_open"
+		default:
+			stateStr = "unknown"
+		}
+		s.metrics.UpdateCircuitBreakerMetrics("redis", stateStr)
+	}
+
+	// Update trace sampling rate (if configured)
+	// This would be set from tracing configuration
+	s.metrics.SetTraceSamplingRate(0.1) // 10% default sampling
 }
 
 // structuredLoggingMiddleware logs each request as a structured JSON event

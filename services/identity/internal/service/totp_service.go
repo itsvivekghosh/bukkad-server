@@ -115,7 +115,8 @@ func (s *TotpService) Confirm(ctx context.Context, userID uuid.UUID, code string
 
 func (s *TotpService) Verify(ctx context.Context, userID uuid.UUID, code string) error {
 	if len(code) != 6 {
-		return model.ErrInvalidTOTPCode
+		// For backup codes, allow different lengths but still check if it's a backup code
+		return s.verifyBackupCode(ctx, userID, code)
 	}
 
 	var secret string

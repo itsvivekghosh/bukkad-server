@@ -2,6 +2,7 @@ package http
 
 import (
 	"errors"
+	pmiddleware "github.com/bhukkad/platform/middleware"
 
 	"github.com/bhukkad/auth/internal/domain/service"
 	"github.com/bhukkad/platform/audit"
@@ -101,7 +102,7 @@ func (h *AuthHandler) RegisterRoutes(router fiber.Router) {
 func (h *AuthHandler) Register(c *fiber.Ctx) error {
 	var req RegisterRequest
 	if err := c.BodyParser(&req); err != nil {
-		return c.Status(400).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 400, err)
 	}
 
 	if err := validateRequest(&req); err != nil {
@@ -118,7 +119,7 @@ func (h *AuthHandler) Register(c *fiber.Ctx) error {
 		TenantSlug: req.TenantSlug,
 	})
 	if err != nil {
-		return c.Status(400).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 400, err)
 	}
 
 	h.auditLogger.Log(c.Context(), "user_register", resp.User.ID, map[string]interface{}{"email": req.Email, "ip": c.IP()})
@@ -143,7 +144,7 @@ func userIDFromLocals(c *fiber.Ctx) (uuid.UUID, bool) {
 func (h *AuthHandler) Login(c *fiber.Ctx) error {
 	var req LoginRequest
 	if err := c.BodyParser(&req); err != nil {
-		return c.Status(400).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 400, err)
 	}
 
 	if err := validateRequest(&req); err != nil {
@@ -158,7 +159,7 @@ func (h *AuthHandler) Login(c *fiber.Ctx) error {
 	})
 	if err != nil {
 		h.auditLogger.Log(c.Context(), "user_login_failed", "", map[string]interface{}{"email": req.Email, "ip": c.IP()})
-		return c.Status(401).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 401, err)
 	}
 	h.auditLogger.Log(c.Context(), "user_login", resp.User.ID, map[string]interface{}{"email": req.Email, "ip": c.IP(), "mfa_used": req.MFACode != ""})
 
@@ -168,7 +169,7 @@ func (h *AuthHandler) Login(c *fiber.Ctx) error {
 func (h *AuthHandler) RefreshToken(c *fiber.Ctx) error {
 	var req RefreshTokenRequest
 	if err := c.BodyParser(&req); err != nil {
-		return c.Status(400).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 400, err)
 	}
 
 	if err := validateRequest(&req); err != nil {
@@ -177,7 +178,7 @@ func (h *AuthHandler) RefreshToken(c *fiber.Ctx) error {
 
 	resp, err := h.authSvc.RefreshToken(c.Context(), req.RefreshToken)
 	if err != nil {
-		return c.Status(401).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 401, err)
 	}
 
 	return c.JSON(resp)
@@ -191,7 +192,7 @@ func (h *AuthHandler) Logout(c *fiber.Ctx) error {
 
 	err := h.authSvc.Logout(c.Context(), accessToken)
 	if err != nil {
-		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 500, err)
 	}
 
 	return c.SendStatus(204)
@@ -200,12 +201,20 @@ func (h *AuthHandler) Logout(c *fiber.Ctx) error {
 func (h *AuthHandler) VerifyEmail(c *fiber.Ctx) error {
 	token := c.Query("token")
 	if token == "" {
+		var req struct {
+			Token string `json:"token"`
+		}
+		if err := c.BodyParser(&req); err == nil {
+			token = req.Token
+		}
+	}
+	if token == "" {
 		return c.Status(400).JSON(fiber.Map{"error": "token required"})
 	}
 
 	err := h.authSvc.VerifyEmail(c.Context(), token)
 	if err != nil {
-		return c.Status(400).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 400, err)
 	}
 
 	return c.JSON(fiber.Map{"message": "Email verified successfully"})
@@ -214,7 +223,7 @@ func (h *AuthHandler) VerifyEmail(c *fiber.Ctx) error {
 func (h *AuthHandler) ResendVerification(c *fiber.Ctx) error {
 	var req ResendVerificationRequest
 	if err := c.BodyParser(&req); err != nil {
-		return c.Status(400).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 400, err)
 	}
 
 	err := h.authSvc.ResendVerification(c.Context(), req.Email)
@@ -222,7 +231,7 @@ func (h *AuthHandler) ResendVerification(c *fiber.Ctx) error {
 		if strings.Contains(err.Error(), "record not found") {
 			return c.Status(404).JSON(fiber.Map{"error": "user not found"})
 		}
-		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 500, err)
 	}
 
 	return c.JSON(fiber.Map{"message": "Verification email sent"})
@@ -231,7 +240,7 @@ func (h *AuthHandler) ResendVerification(c *fiber.Ctx) error {
 func (h *AuthHandler) RequestPasswordReset(c *fiber.Ctx) error {
 	var req ForgotPasswordRequest
 	if err := c.BodyParser(&req); err != nil {
-		return c.Status(400).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 400, err)
 	}
 
 	if err := validateRequest(&req); err != nil {
@@ -244,7 +253,7 @@ func (h *AuthHandler) RequestPasswordReset(c *fiber.Ctx) error {
 		if strings.Contains(err.Error(), "record not found") {
 			return c.JSON(fiber.Map{"message": "If the email exists, a password reset link has been sent"})
 		}
-		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 500, err)
 	}
 
 	return c.JSON(fiber.Map{"message": "If the email exists, a password reset link has been sent"})
@@ -253,7 +262,7 @@ func (h *AuthHandler) RequestPasswordReset(c *fiber.Ctx) error {
 func (h *AuthHandler) ResetPassword(c *fiber.Ctx) error {
 	var req ResetPasswordRequest
 	if err := c.BodyParser(&req); err != nil {
-		return c.Status(400).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 400, err)
 	}
 
 	if err := validateRequest(&req); err != nil {
@@ -262,7 +271,7 @@ func (h *AuthHandler) ResetPassword(c *fiber.Ctx) error {
 
 	err := h.authSvc.ResetPassword(c.Context(), req.Token, req.NewPassword)
 	if err != nil {
-		return c.Status(400).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 400, err)
 	}
 
 	return c.JSON(fiber.Map{"message": "Password has been reset successfully"})
@@ -301,7 +310,7 @@ func (h *AuthHandler) VerifyMFA(c *fiber.Ctx) error {
 
 	var req MFAVerifyRequest
 	if err := c.BodyParser(&req); err != nil {
-		return c.Status(400).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 400, err)
 	}
 
 	if err := validateRequest(&req); err != nil {
@@ -310,7 +319,7 @@ func (h *AuthHandler) VerifyMFA(c *fiber.Ctx) error {
 
 	err := h.authSvc.VerifyMFA(c.Context(), userID, req.Code)
 	if err != nil {
-		return c.Status(400).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 400, err)
 	}
 
 	return c.JSON(fiber.Map{"message": "MFA verified successfully"})
@@ -324,7 +333,7 @@ func (h *AuthHandler) DisableMFA(c *fiber.Ctx) error {
 
 	var req DisableMFARequest
 	if err := c.BodyParser(&req); err != nil {
-		return c.Status(400).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 400, err)
 	}
 
 	if err := validateRequest(&req); err != nil {
@@ -333,7 +342,7 @@ func (h *AuthHandler) DisableMFA(c *fiber.Ctx) error {
 
 	err := h.authSvc.DisableMFA(c.Context(), userID, req.Password)
 	if err != nil {
-		return c.Status(400).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 400, err)
 	}
 
 	return c.JSON(fiber.Map{"message": "MFA disabled successfully"})
@@ -349,7 +358,7 @@ func (h *AuthHandler) ListSessions(c *fiber.Ctx) error {
 
 	sessions, err := h.authSvc.ListSessions(c.Context(), userID, limit, offset)
 	if err != nil {
-		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 500, err)
 	}
 
 	return c.JSON(sessions)
@@ -359,7 +368,7 @@ func (h *AuthHandler) RevokeSession(c *fiber.Ctx) error {
 	sessionID := c.Params("session_id")
 	err := h.authSvc.RevokeSession(c.Context(), sessionID)
 	if err != nil {
-		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 500, err)
 	}
 	return c.SendStatus(204)
 }
@@ -371,7 +380,7 @@ func (h *AuthHandler) RevokeAllSessions(c *fiber.Ctx) error {
 	}
 	err := h.authSvc.RevokeAllSessions(c.Context(), userID.String())
 	if err != nil {
-		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 500, err)
 	}
 	return c.SendStatus(204)
 }
@@ -379,7 +388,7 @@ func (h *AuthHandler) RevokeAllSessions(c *fiber.Ctx) error {
 func (h *AuthHandler) GetEncryptionKey(c *fiber.Ctx) error {
 	resp, err := h.authSvc.GetEncryptionKey(c.Context())
 	if err != nil {
-		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 500, err)
 	}
 	return c.JSON(resp)
 }
@@ -392,7 +401,7 @@ func (h *AuthHandler) ChangePassword(c *fiber.Ctx) error {
 
 	var req ChangePasswordRequest
 	if err := c.BodyParser(&req); err != nil {
-		return c.Status(400).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 400, err)
 	}
 
 	if err := validateRequest(&req); err != nil {
@@ -401,7 +410,7 @@ func (h *AuthHandler) ChangePassword(c *fiber.Ctx) error {
 
 	err := h.authSvc.ChangePassword(c.Context(), userID, req.OldPassword, req.NewPassword)
 	if err != nil {
-		return c.Status(400).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 400, err)
 	}
 
 	return c.JSON(fiber.Map{"message": "Password changed successfully"})
@@ -410,14 +419,14 @@ func (h *AuthHandler) ChangePassword(c *fiber.Ctx) error {
 func (h *AuthHandler) RegisterPhone(c *fiber.Ctx) error {
 	var req RegisterPhoneRequest
 	if err := c.BodyParser(&req); err != nil {
-		return c.Status(400).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 400, err)
 	}
 
 	resp, err := h.authSvc.RegisterPhone(c.Context(), &service.RegisterPhoneRequest{
 		PhoneNumber: req.PhoneNumber,
 	})
 	if err != nil {
-		return c.Status(400).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 400, err)
 	}
 
 	return c.Status(201).JSON(resp)
@@ -426,12 +435,12 @@ func (h *AuthHandler) RegisterPhone(c *fiber.Ctx) error {
 func (h *AuthHandler) ResendPhoneOtp(c *fiber.Ctx) error {
 	var req ResendPhoneOtpRequest
 	if err := c.BodyParser(&req); err != nil {
-		return c.Status(400).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 400, err)
 	}
 
 	err := h.authSvc.ResendPhoneOtp(c.Context(), req.PhoneNumber, req.Channel)
 	if err != nil {
-		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 500, err)
 	}
 
 	return c.JSON(fiber.Map{"message": "OTP resent"})
@@ -440,7 +449,7 @@ func (h *AuthHandler) ResendPhoneOtp(c *fiber.Ctx) error {
 func (h *AuthHandler) VerifyPhone(c *fiber.Ctx) error {
 	var req VerifyPhoneRequest
 	if err := c.BodyParser(&req); err != nil {
-		return c.Status(400).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 400, err)
 	}
 
 	resp, err := h.authSvc.VerifyPhone(c.Context(), &service.VerifyPhoneRequest{
@@ -448,7 +457,7 @@ func (h *AuthHandler) VerifyPhone(c *fiber.Ctx) error {
 		Code:        req.Code,
 	})
 	if err != nil {
-		return c.Status(401).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 401, err)
 	}
 
 	return c.JSON(resp)
@@ -457,7 +466,7 @@ func (h *AuthHandler) VerifyPhone(c *fiber.Ctx) error {
 func (h *AuthHandler) SendPhoneLoginOtp(c *fiber.Ctx) error {
 	var req SendPhoneLoginOtpRequest
 	if err := c.BodyParser(&req); err != nil {
-		return c.Status(400).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 400, err)
 	}
 
 	resp, err := h.authSvc.SendPhoneLoginOtp(c.Context(), &service.SendPhoneLoginOtpRequest{
@@ -465,7 +474,7 @@ func (h *AuthHandler) SendPhoneLoginOtp(c *fiber.Ctx) error {
 		Channel:     req.Channel,
 	})
 	if err != nil {
-		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 500, err)
 	}
 
 	return c.JSON(resp)
@@ -474,7 +483,7 @@ func (h *AuthHandler) SendPhoneLoginOtp(c *fiber.Ctx) error {
 func (h *AuthHandler) VerifyPhoneLogin(c *fiber.Ctx) error {
 	var req VerifyPhoneLoginRequest
 	if err := c.BodyParser(&req); err != nil {
-		return c.Status(400).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 400, err)
 	}
 
 	resp, err := h.authSvc.VerifyPhoneLogin(c.Context(), &service.VerifyPhoneLoginRequest{
@@ -482,7 +491,7 @@ func (h *AuthHandler) VerifyPhoneLogin(c *fiber.Ctx) error {
 		Code:        req.Code,
 	})
 	if err != nil {
-		return c.Status(401).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 401, err)
 	}
 
 	return c.JSON(resp)
@@ -496,7 +505,7 @@ func (h *AuthHandler) CompleteProfile(c *fiber.Ctx) error {
 
 	var req CompleteProfileRequest
 	if err := c.BodyParser(&req); err != nil {
-		return c.Status(400).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 400, err)
 	}
 
 	err := h.authSvc.CompleteProfile(c.Context(), userID, &service.CompleteProfileRequest{
@@ -504,7 +513,7 @@ func (h *AuthHandler) CompleteProfile(c *fiber.Ctx) error {
 		FullName: req.FullName,
 	})
 	if err != nil {
-		return c.Status(400).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 400, err)
 	}
 
 	return c.JSON(fiber.Map{"message": "Profile completed successfully"})

@@ -10,7 +10,6 @@ import (
 	"github.com/bhukkad/catalog/internal/model"
 	"github.com/google/uuid"
 	"github.com/shopspring/decimal"
-	"go.uber.org/zap"
 )
 
 // Menu item operations
@@ -202,7 +201,10 @@ func (s *CatalogService) CreateRating(ctx context.Context, rating *model.Rating)
 	// Update restaurant rating
 	if rating.EntityType == "restaurant" {
 		if err := s.updateRestaurantRating(ctx, rating.EntityID); err != nil {
-			s.logger.Error("Failed to update restaurant rating", zap.Error(err), zap.String("restaurant_id", rating.EntityID.String()))
+			s.logger.ErrorContext(ctx, "Failed to update restaurant rating",
+				"error", err,
+				"restaurant_id", rating.EntityID.String(),
+			)
 		}
 	}
 

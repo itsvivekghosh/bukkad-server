@@ -3,7 +3,7 @@ package main
 import (
 	"context"
 	"github.com/bhukkad/platform/security"
-	"log/slog"
+	"github.com/bhukkad/platform/logger"
 	"os"
 	"runtime"
 	"strings"
@@ -40,19 +40,28 @@ func main() {
 
 	ctx := context.Background()
 
+	// Initialize logger
+	log := logger.New(logger.Config{
+		Level:       logger.LevelInfo,
+		Format:      "json",
+		Output:      "stdout",
+		ServiceName: "gateway",
+	})
+	defer log.Shutdown()
+
+	// Create zap logger for platform shutdown (which expects *zap.Logger)
+	shutdownLogger, _ := zap.NewProduction()
+	defer shutdownLogger.Sync()
+
 	// Distributed tracing (no-op when OTLP_ENDPOINT unset: InitTracing still
 	// installs a provider against the env endpoint; failures are non-fatal).
 	if os.Getenv("OTLP_ENDPOINT") != "" {
 		if tp, terr := tracing.InitTracing(ctx, "gateway"); terr == nil {
 			defer tp.Shutdown(ctx)
 		} else {
-			slog.Warn("tracing init failed, continuing without", "error", terr)
+			log.WarnContext(ctx, "tracing init failed, continuing without", "error", terr)
 		}
 	}
-
-	// Initialize logger
-	logger, _ := zap.NewProduction()
-	defer logger.Sync()
 
 	// Load configuration from environment
 	dsn := os.Getenv("DATABASE_URL")
@@ -73,7 +82,7 @@ func main() {
 		ReadReplicaWeight: []int{1, 1, 1},
 	})
 	if err != nil {
-		slog.Error("failed to connect to database", "error", err)
+		log.ErrorContext(ctx, "failed to connect to database", "error", err)
 		os.Exit(1)
 	}
 	defer db.Close()
@@ -86,17 +95,17 @@ func main() {
 			break
 		}
 		if attempt >= 15 {
-			slog.Error("failed to ping database after retries", "error", err)
+			log.ErrorContext(ctx, "failed to ping database after retries", "error", err)
 			os.Exit(1)
 		}
-		slog.Warn("database ping failed, retrying", "attempt", attempt, "error", err)
+		log.WarnContext(ctx, "database ping failed, retrying", "attempt", attempt, "error", err)
 		time.Sleep(2 * time.Second)
 	}
 
 	// Initialize Redis client
 	redisClient, err := redis.NewClient(redis.DefaultConfig())
 	if err != nil {
-		slog.Error("failed to connect to Redis", "error", err)
+		log.ErrorContext(ctx, "failed to connect to Redis", "error", err)
 		os.Exit(1)
 	}
 	defer redisClient.Close()
@@ -115,7 +124,7 @@ func main() {
 		audience = "bhukkad-api"
 	}
 	if err := auth.InitJWKSManager(jwksURL, issuer, audience); err != nil {
-		slog.Warn("failed to initialize JWKS manager at startup; will retry lazily on first authenticated request", "error", err)
+		log.WarnContext(ctx, "failed to initialize JWKS manager at startup; will retry lazily on first authenticated request", "error", err)
 	}
 
 	// Initialize feature flag store
@@ -129,7 +138,7 @@ func main() {
 	// Initialize route table
 	routeTable := routes.NewRouteTable(sseRelay)
 	if err := routeTable.LoadConfigs(routes.DefaultRouteConfigs()); err != nil {
-		slog.Error("failed to load route configs", "error", err)
+		log.ErrorContext(ctx, "failed to load route configs", "error", err)
 		os.Exit(1)
 	}
 
@@ -200,9 +209,9 @@ func main() {
 			ErrorRate:       0.01,
 			ErrorStatus:     503,
 			SkipPaths: map[string]bool{
-				"/health":      true,
-				"/metrics":     true,
-				"/health/live": true,
+				"/health":       true,
+				"/metrics":      true,
+				"/health/live":  true,
 				"/health/ready": true,
 			},
 		}))
@@ -331,12 +340,12 @@ func main() {
 	app.Get("/api/v1/health/detailed", func(c *fiber.Ctx) error {
 		checks := fiber.Map{}
 		if err := db.Ping(ctx); err != nil {
-			checks["database"] = fiber.Map{"status": "error", "error": err.Error()}
+			checks["database"] = fiber.Map{"status": "error", "error": "unavailable"}
 		} else {
 			checks["database"] = fiber.Map{"status": "ok"}
 		}
 		if err := redisClient.Ping(ctx); err != nil {
-			checks["redis"] = fiber.Map{"status": "error", "error": err.Error()}
+			checks["redis"] = fiber.Map{"status": "error", "error": "unavailable"}
 		} else {
 			checks["redis"] = fiber.Map{"status": "ok"}
 		}
@@ -344,13 +353,13 @@ func main() {
 	})
 	app.Get("/api/v1/health/db", func(c *fiber.Ctx) error {
 		if err := db.Ping(ctx); err != nil {
-			return c.Status(fiber.StatusServiceUnavailable).JSON(fiber.Map{"status": "error", "error": err.Error()})
+			return c.Status(fiber.StatusServiceUnavailable).JSON(fiber.Map{"status": "error", "error": "unavailable"})
 		}
 		return c.JSON(fiber.Map{"status": "ok", "database": "ok"})
 	})
 	app.Get("/api/v1/health/db/replica", func(c *fiber.Ctx) error {
 		if err := db.Ping(ctx); err != nil {
-			return c.Status(fiber.StatusServiceUnavailable).JSON(fiber.Map{"status": "error", "error": err.Error()})
+			return c.Status(fiber.StatusServiceUnavailable).JSON(fiber.Map{"status": "error", "error": "unavailable"})
 		}
 		return c.JSON(fiber.Map{"status": "ok", "database": "ok", "replica": true})
 	})
@@ -378,7 +387,7 @@ func main() {
 	})
 	app.Get("/api/v1/cache/health", func(c *fiber.Ctx) error {
 		if err := redisClient.Ping(ctx); err != nil {
-			return c.Status(fiber.StatusServiceUnavailable).JSON(fiber.Map{"status": "error", "error": err.Error()})
+			return c.Status(fiber.StatusServiceUnavailable).JSON(fiber.Map{"status": "error", "error": "unavailable"})
 		}
 		return c.JSON(fiber.Map{"status": "ok", "cache": "ok"})
 	})
@@ -413,11 +422,11 @@ func main() {
 		}
 		keys, err := redisClient.Keys(ctx, "*restaurant*").Result()
 		if err != nil {
-			return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+			return pmiddleware.RespondError(c, fiber.StatusInternalServerError, err)
 		}
 		if len(keys) > 0 {
 			if err := redisClient.Del(ctx, keys...).Err(); err != nil {
-				return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+				return pmiddleware.RespondError(c, fiber.StatusInternalServerError, err)
 			}
 		}
 		return c.JSON(fiber.Map{"cleared": len(keys), "pattern": "*restaurant*"})
@@ -446,23 +455,23 @@ func main() {
 	})
 
 	// Initialize graceful shutdown
-	gs := platformShutdown.NewGracefulShutdown(10*time.Second, logger)
+	gs := platformShutdown.NewGracefulShutdown(10*time.Second, shutdownLogger)
 	gs.AddShutdownFunc(func(ctx context.Context) error {
-		slog.Info("Shutting down HTTP server...")
+		log.InfoContext(ctx, "Shutting down HTTP server...")
 		return app.ShutdownWithContext(ctx)
 	})
 	gs.AddShutdownFunc(func(ctx context.Context) error {
-		slog.Info("Closing database connection...")
+		log.InfoContext(ctx, "Closing database connection...")
 		db.Close()
 		return nil
 	})
 	gs.AddShutdownFunc(func(ctx context.Context) error {
-		slog.Info("Closing Redis connection...")
+		log.InfoContext(ctx, "Closing Redis connection...")
 		redisClient.Close()
 		return nil
 	})
 	gs.AddShutdownFunc(func(ctx context.Context) error {
-		slog.Info("Stopping SSE relay...")
+		log.InfoContext(ctx, "Stopping SSE relay...")
 		sseRelay.Stop()
 		return nil
 	})
@@ -473,9 +482,9 @@ func main() {
 		if port == "" {
 			port = "8000"
 		}
-		slog.Info("starting gateway server", "port", port)
+		log.InfoContext(ctx, "starting gateway server", "port", port)
 		if err := app.Listen(":" + port); err != nil {
-			slog.Error("server failed to start", "error", err)
+			log.ErrorContext(ctx, "server failed to start", "error", err)
 			os.Exit(1)
 		}
 	}()

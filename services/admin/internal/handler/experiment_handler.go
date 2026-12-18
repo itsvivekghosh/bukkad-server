@@ -2,6 +2,7 @@ package handler
 
 import (
 	"context"
+	pmiddleware "github.com/bhukkad/platform/middleware"
 	"net/http"
 	"sort"
 
@@ -12,7 +13,7 @@ import (
 )
 
 type ExperimentHandler struct {
-	service *service.AdminService
+	service service.AdminServiceInterface
 	tracer  trace.Tracer
 }
 
@@ -25,7 +26,7 @@ func (s *SpanEnder) End() {
 	s.span.End()
 }
 
-func NewExperimentHandler(svc *service.AdminService, tracer trace.Tracer) *ExperimentHandler {
+func NewExperimentHandler(svc service.AdminServiceInterface, tracer trace.Tracer) *ExperimentHandler {
 	return &ExperimentHandler{
 		service: svc,
 		tracer:  tracer,
@@ -56,7 +57,7 @@ func (h *ExperimentHandler) ListExposures(c *fiber.Ctx) error {
 
 	counts, err := h.service.GetExperimentExposures(ctx, key)
 	if err != nil {
-		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
 	}
 	variants := make([]string, 0, len(counts))
 	total := 0

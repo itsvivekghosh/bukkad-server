@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	pmiddleware "github.com/bhukkad/platform/middleware"
 	"net/http"
 	"strconv"
 
@@ -19,22 +20,47 @@ import (
 	"go.opentelemetry.io/otel/trace"
 )
 
+// MenuServiceInterface defines the subset of CatalogServiceInterface used by MenuHandler.
+type MenuServiceInterface interface {
+	CreateMenuItem(ctx context.Context, item *model.MenuItem) error
+	GetMenuItem(ctx context.Context, id uuid.UUID) (*model.MenuItem, error)
+	UpdateMenuItem(ctx context.Context, item *model.MenuItem) error
+	DeleteMenuItem(ctx context.Context, id uuid.UUID) error
+	UpdateMenuItemAvailability(ctx context.Context, id uuid.UUID, isAvailable bool) error
+	GetMenuItems(ctx context.Context, restaurantID uuid.UUID, filter model.MenuItemSearchFilter) ([]*model.MenuItem, int64, error)
+	SearchMenuItems(ctx context.Context, query string, limit int) ([]*model.MenuItem, error)
+	CreateMenuItemVariant(ctx context.Context, variant *model.MenuItemVariant) error
+	GetMenuItemVariants(ctx context.Context, menuItemID uuid.UUID) ([]*model.MenuItemVariant, error)
+	UpdateMenuItemVariant(ctx context.Context, variant *model.MenuItemVariant) error
+	DeleteMenuItemVariant(ctx context.Context, id uuid.UUID) error
+	GetMenuItemsByIDs(ctx context.Context, ids []uuid.UUID) (map[uuid.UUID]*model.MenuItem, error)
+	GetImageUploadURL(ctx context.Context, id uuid.UUID, contentType string) (string, error)
+	GetLowStockItems(ctx context.Context, restaurantID uuid.UUID) ([]*model.Inventory, error)
+	CreateMenuCategory(ctx context.Context, category *model.MenuCategory) error
+	ListMenuCategories(ctx context.Context, filter model.MenuCategoryFilter) ([]*model.MenuCategory, error)
+	UpdateMenuCategory(ctx context.Context, category *model.MenuCategory) error
+	DeleteMenuCategory(ctx context.Context, id uuid.UUID) error
+	GetMenuCategoriesByRestaurant(ctx context.Context, restaurantID uuid.UUID) ([]*model.MenuCategory, error)
+	GetCuisineByID(ctx context.Context, id uuid.UUID) (*model.Cuisine, error)
+	BulkUpsertMenuItems(ctx context.Context, restaurantID uuid.UUID, items []model.BulkMenuItem) error
+}
+
 // MenuHandler handles menu-related HTTP endpoints.
 type MenuHandler struct {
-	service  *service.CatalogService
-	authSvc  AuthServiceInterface
-	metrics  interface{}
-	tracer   trace.Tracer
+	service     MenuServiceInterface
+	authSvc     AuthServiceInterface
+	metrics     interface{}
+	tracer      trace.Tracer
 	authzEngine *authz.PolicyEngine
 }
 
 // NewMenuHandler creates a new MenuHandler.
-func NewMenuHandler(svc *service.CatalogService, authSvc AuthServiceInterface, metrics interface{}, tracer trace.Tracer) *MenuHandler {
+func NewMenuHandler(svc MenuServiceInterface, authSvc AuthServiceInterface, metrics interface{}, tracer trace.Tracer) *MenuHandler {
 	return &MenuHandler{
-		service:  svc,
-		authSvc:  authSvc,
-		metrics:  metrics,
-		tracer:   tracer,
+		service: svc,
+		authSvc: authSvc,
+		metrics: metrics,
+		tracer:  tracer,
 	}
 }
 
@@ -51,7 +77,7 @@ func (h *MenuHandler) startSpan(ctx context.Context, name string) (context.Conte
 func (h *MenuHandler) CreateMenuItem(c *fiber.Ctx) error {
 	var req model.MenuItem
 	if err := c.BodyParser(&req); err != nil {
-		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusBadRequest, err)
 	}
 	if req.RestaurantID == uuid.Nil || req.Name == "" {
 		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "restaurant_id and name are required"})
@@ -61,7 +87,7 @@ func (h *MenuHandler) CreateMenuItem(c *fiber.Ctx) error {
 	defer span.End()
 
 	if err := h.service.CreateMenuItem(ctx, &req); err != nil {
-		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
 	}
 
 	return c.Status(http.StatusCreated).JSON(req)
@@ -219,7 +245,7 @@ func (h *MenuHandler) DeleteMenuItem(c *fiber.Ctx) error {
 	defer span.End()
 
 	if err := h.service.DeleteMenuItem(ctx, id); err != nil {
-		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
 	}
 
 	return c.Status(http.StatusOK).JSON(fiber.Map{"message": "Menu item deleted"})
@@ -248,7 +274,7 @@ func (h *MenuHandler) SearchMenuItems(c *fiber.Ctx) error {
 	ctx := c.Context()
 	result, err := h.service.SearchMenuItems(ctx, query, limit)
 	if err != nil {
-		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
 	}
 
 	return c.JSON(result)
@@ -264,7 +290,7 @@ func (h *MenuHandler) GetMenuItemsByCategory(c *fiber.Ctx) error {
 	defer span.End()
 	items, _, err := h.service.GetMenuItems(ctx, uuid.Nil, model.MenuItemSearchFilter{CategoryID: categoryID, Page: 1, PageSize: 100})
 	if err != nil {
-		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
 	}
 	return c.Status(http.StatusOK).JSON(fiber.Map{"data": items})
 }
@@ -342,9 +368,9 @@ func (h *MenuHandler) GetLowStockMenuItems(c *fiber.Ctx) error {
 	defer span.End()
 	inventory, err := h.service.GetLowStockItems(ctx, restaurantID)
 	if err != nil {
-		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
 	}
-	
+
 	// Collect menu item IDs for batch lookup (eliminate N+1)
 	itemIDs := make([]uuid.UUID, 0, len(inventory))
 	for _, inv := range inventory {
@@ -352,7 +378,7 @@ func (h *MenuHandler) GetLowStockMenuItems(c *fiber.Ctx) error {
 			itemIDs = append(itemIDs, inv.MenuItemID)
 		}
 	}
-	
+
 	items := make([]*model.MenuItem, 0, len(itemIDs))
 	if len(itemIDs) > 0 {
 		itemMap, err := h.service.GetMenuItemsByIDs(ctx, itemIDs)
@@ -371,7 +397,7 @@ func (h *MenuHandler) GetLowStockMenuItems(c *fiber.Ctx) error {
 func (h *MenuHandler) CreateMenuCategory(c *fiber.Ctx) error {
 	var req model.MenuCategory
 	if err := c.BodyParser(&req); err != nil {
-		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusBadRequest, err)
 	}
 	if req.RestaurantID == uuid.Nil || req.Name == "" {
 		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "restaurant_id and name are required"})
@@ -381,7 +407,7 @@ func (h *MenuHandler) CreateMenuCategory(c *fiber.Ctx) error {
 	defer span.End()
 
 	if err := h.service.CreateMenuCategory(ctx, &req); err != nil {
-		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
 	}
 	return c.Status(http.StatusCreated).JSON(req)
 }
@@ -408,7 +434,7 @@ func (h *MenuHandler) ListMenuCategories(c *fiber.Ctx) error {
 
 	categories, err := h.service.ListMenuCategories(ctx, filter)
 	if err != nil {
-		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
 	}
 	return c.Status(http.StatusOK).JSON(fiber.Map{"data": categories})
 }
@@ -422,7 +448,7 @@ func (h *MenuHandler) UpdateMenuCategory(c *fiber.Ctx) error {
 
 	var req model.MenuCategory
 	if err := c.BodyParser(&req); err != nil {
-		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusBadRequest, err)
 	}
 	req.ID = id
 
@@ -430,7 +456,7 @@ func (h *MenuHandler) UpdateMenuCategory(c *fiber.Ctx) error {
 	defer span.End()
 
 	if err := h.service.UpdateMenuCategory(ctx, &req); err != nil {
-		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
 	}
 	return c.Status(http.StatusOK).JSON(req)
 }
@@ -446,7 +472,7 @@ func (h *MenuHandler) DeleteMenuCategory(c *fiber.Ctx) error {
 	defer span.End()
 
 	if err := h.service.DeleteMenuCategory(ctx, id); err != nil {
-		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
 	}
 	return c.Status(http.StatusOK).JSON(fiber.Map{"message": "Menu category deleted"})
 }
@@ -461,7 +487,7 @@ func (h *MenuHandler) GetMenuCategoriesForRestaurant(c *fiber.Ctx) error {
 	defer span.End()
 	categories, err := h.service.GetMenuCategoriesByRestaurant(ctx, restaurantID)
 	if err != nil {
-		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
 	}
 	return c.Status(http.StatusOK).JSON(fiber.Map{"data": categories})
 }
@@ -474,7 +500,7 @@ func (h *MenuHandler) BulkUpsertMenuItemsHandler(c *fiber.Ctx) error {
 	}
 	var items []model.BulkMenuItem
 	if err := c.BodyParser(&items); err != nil {
-		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusBadRequest, err)
 	}
 	if len(items) == 0 {
 		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "Bulk list must not be empty"})
@@ -493,11 +519,11 @@ func (h *MenuHandler) BulkUpsertMenuItemsHandler(c *fiber.Ctx) error {
 	ctx, span := h.startSpan(c.Context(), "BulkUpsertMenuItems")
 	defer span.End()
 	if err := h.service.BulkUpsertMenuItems(ctx, restaurantID, items); err != nil {
-		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
 	}
 	saved, _, err := h.service.GetMenuItems(ctx, restaurantID, model.MenuItemSearchFilter{Page: 1, PageSize: 200})
 	if err != nil {
-		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
 	}
 	return c.Status(http.StatusOK).JSON(saved)
 }
@@ -532,7 +558,7 @@ func (h *MenuHandler) BatchMenuItems(c *fiber.Ctx) error {
 func (h *MenuHandler) CreateMenuItemVariant(c *fiber.Ctx) error {
 	var req model.MenuItemVariant
 	if err := c.BodyParser(&req); err != nil {
-		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusBadRequest, err)
 	}
 	if req.MenuItemID == uuid.Nil || req.Name == "" {
 		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "menu_item_id and name are required"})
@@ -542,7 +568,7 @@ func (h *MenuHandler) CreateMenuItemVariant(c *fiber.Ctx) error {
 	defer span.End()
 
 	if err := h.service.CreateMenuItemVariant(ctx, &req); err != nil {
-		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
 	}
 
 	return c.Status(http.StatusCreated).JSON(req)
@@ -558,7 +584,7 @@ func (h *MenuHandler) UpdateMenuItemVariant(c *fiber.Ctx) error {
 
 	var req model.MenuItemVariant
 	if err := c.BodyParser(&req); err != nil {
-		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusBadRequest, err)
 	}
 
 	req.ID = id
@@ -567,7 +593,7 @@ func (h *MenuHandler) UpdateMenuItemVariant(c *fiber.Ctx) error {
 	defer span.End()
 
 	if err := h.service.UpdateMenuItemVariant(ctx, &req); err != nil {
-		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
 	}
 
 	return c.Status(http.StatusOK).JSON(req)
@@ -585,7 +611,7 @@ func (h *MenuHandler) DeleteMenuItemVariant(c *fiber.Ctx) error {
 	defer span.End()
 
 	if err := h.service.DeleteMenuItemVariant(ctx, id); err != nil {
-		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
 	}
 
 	return c.Status(http.StatusOK).JSON(fiber.Map{"message": "Menu item variant deleted"})
@@ -616,7 +642,7 @@ func (h *MenuHandler) GetMenuCategoriesByRestaurant(c *fiber.Ctx) error {
 	defer span.End()
 	categories, err := h.service.GetMenuCategoriesByRestaurant(ctx, restaurantID)
 	if err != nil {
-		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
 	}
 	return c.Status(http.StatusOK).JSON(fiber.Map{"data": categories})
 }

@@ -2,6 +2,7 @@ package controller
 
 import (
 	"errors"
+	pmiddleware "github.com/bhukkad/platform/middleware"
 	"strings"
 
 	"github.com/bhukkad/engagement/internal/service"
@@ -9,10 +10,10 @@ import (
 )
 
 type PostController struct {
-	service *service.EngagementService
+	service service.EngagementServiceInterface
 }
 
-func NewPostController(s *service.EngagementService) *PostController {
+func NewPostController(s service.EngagementServiceInterface) *PostController {
 	return &PostController{service: s}
 }
 
@@ -51,7 +52,7 @@ func mapPostError(c *fiber.Ctx, err error) error {
 	if errors.Is(err, service.ErrUnauthorized) {
 		return c.Status(403).JSON(fiber.Map{"error": "unauthorized"})
 	}
-	return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+	return pmiddleware.RespondError(c, 500, err)
 }
 
 func (c *PostController) CreatePost(ctx *fiber.Ctx) error {
@@ -63,7 +64,7 @@ func (c *PostController) CreatePost(ctx *fiber.Ctx) error {
 		MediaURLs    []string `json:"media_urls"`
 	}
 	if err := ctx.BodyParser(&req); err != nil {
-		return ctx.Status(400).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(ctx, 400, err)
 	}
 	if req.UserID == "" || req.Content == "" {
 		return ctx.Status(400).JSON(fiber.Map{"error": "user_id and content are required"})
@@ -81,7 +82,7 @@ func (c *PostController) CreatePost(ctx *fiber.Ctx) error {
 
 	post, err := c.service.CreatePost(ctx.Context(), req.UserID, req.Content, req.RestaurantID, req.MediaURLs)
 	if err != nil {
-		return ctx.Status(500).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(ctx, 500, err)
 	}
 	return ctx.Status(201).JSON(post)
 }
@@ -115,7 +116,7 @@ func (c *PostController) AddComment(ctx *fiber.Ctx) error {
 		Content string `json:"content" validate:"required"`
 	}
 	if err := ctx.BodyParser(&req); err != nil {
-		return ctx.Status(400).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(ctx, 400, err)
 	}
 	if req.UserID == "" || req.Content == "" {
 		return ctx.Status(400).JSON(fiber.Map{"error": "user_id and content are required"})
@@ -133,7 +134,7 @@ func (c *PostController) GetComments(ctx *fiber.Ctx) error {
 	postID := ctx.Params("postId")
 	comments, err := c.service.GetComments(ctx.Context(), postID)
 	if err != nil {
-		return ctx.Status(500).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(ctx, 500, err)
 	}
 	return ctx.JSON(fiber.Map{"comments": comments})
 }
@@ -145,7 +146,7 @@ func (c *PostController) LikePost(ctx *fiber.Ctx) error {
 		UserID string `json:"user_id" validate:"required"`
 	}
 	if err := ctx.BodyParser(&req); err != nil {
-		return ctx.Status(400).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(ctx, 400, err)
 	}
 
 	err := c.service.LikePost(ctx.Context(), postID, req.UserID)
@@ -162,7 +163,7 @@ func (c *PostController) UnlikePost(ctx *fiber.Ctx) error {
 		UserID string `json:"user_id" validate:"required"`
 	}
 	if err := ctx.BodyParser(&req); err != nil {
-		return ctx.Status(400).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(ctx, 400, err)
 	}
 
 	err := c.service.UnlikePost(ctx.Context(), postID, req.UserID)
@@ -188,7 +189,7 @@ func (c *PostController) GetPostsByRestaurant(ctx *fiber.Ctx) error {
 	restaurantID := ctx.Params("restaurantId")
 	posts, err := c.service.GetPostsByRestaurant(ctx.Context(), restaurantID)
 	if err != nil {
-		return ctx.Status(500).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(ctx, 500, err)
 	}
 	return ctx.JSON(fiber.Map{"posts": posts})
 }
@@ -198,7 +199,7 @@ func (c *PostController) GetPostsByUser(ctx *fiber.Ctx) error {
 	userID := ctx.Params("userId")
 	posts, err := c.service.GetPostsByUser(ctx.Context(), userID)
 	if err != nil {
-		return ctx.Status(500).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(ctx, 500, err)
 	}
 	return ctx.JSON(fiber.Map{"posts": posts})
 }
@@ -210,7 +211,7 @@ func (c *PostController) GetNearbyFeed(ctx *fiber.Ctx) error {
 	radius := ctx.QueryFloat("radius", 5)
 	posts, err := c.service.GetNearbyFeed(ctx.Context(), lat, lng, radius)
 	if err != nil {
-		return ctx.Status(500).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(ctx, 500, err)
 	}
 	return ctx.JSON(fiber.Map{"posts": posts})
 }

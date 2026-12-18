@@ -3,90 +3,119 @@ package database
 import (
 	"context"
 	"fmt"
-	"os"
 	"time"
 
+	"github.com/bhukkad/commerce/internal/infrastructure/database"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
+// Pool wraps the internal database pool with read replica support.
 type Pool struct {
-	*pgxpool.Pool
+	*database.Pool
 }
 
+// DatabaseConfig holds the configuration for the database connection.
 type DatabaseConfig struct {
-	Host            string
-	Port            int
-	User            string
-	Password        string
-	Name            string
-	SSLMode         string
-	MaxConns        int32
-	MinConns        int32
-	MaxConnLifetime time.Duration
-	MigrationPath   string
+	Host              string
+	Port              int
+	User              string
+	Password          string
+	Name              string
+	SSLMode           string
+	MaxConns          int32
+	MinConns          int32
+	MaxConnLifetime   time.Duration
+	MigrationPath     string
+	// Read replicas for scaling read operations
+	ReadReplicaDSNs   []string
+	ReadReplicaWeight []int
+	ReadMaxConns      int32
+	ReadMinConns      int32
 }
 
+// New creates a new database pool with optional read replicas.
 func New(cfg DatabaseConfig) (*Pool, error) {
-	dsn := fmt.Sprintf(
-		"postgres://%s:%s@%s:%d/%s?sslmode=%s",
-		cfg.User, cfg.Password, cfg.Host, cfg.Port, cfg.Name, cfg.SSLMode,
-	)
+	internalCfg := database.Config{
+		Host:            cfg.Host,
+		Port:            cfg.Port,
+		User:            cfg.User,
+		Password:        cfg.Password,
+		Name:            cfg.Name,
+		SSLMode:         cfg.SSLMode,
+		MaxConns:        cfg.MaxConns,
+		MinConns:        cfg.MinConns,
+		MaxConnLifetime: cfg.MaxConnLifetime,
+		MaxConnIdleTime: 30 * time.Minute,
+		EnableStats:     true,
+		StatsInterval:   30 * time.Second,
+		ReadReplicaDSNs:   cfg.ReadReplicaDSNs,
+		ReadReplicaWeight: cfg.ReadReplicaWeight,
+		ReadMaxConns:      cfg.ReadMaxConns,
+		ReadMinConns:      cfg.ReadMinConns,
+	}
 
-	config, err := pgxpool.ParseConfig(dsn)
+	internalPool, err := database.NewPool(context.Background(), internalCfg)
 	if err != nil {
-		return nil, fmt.Errorf("parse config: %w", err)
+		return nil, fmt.Errorf("create database pool: %w", err)
 	}
 
-	config.MaxConns = cfg.MaxConns
-	config.MinConns = cfg.MinConns
-	config.MaxConnLifetime = cfg.MaxConnLifetime
-	config.HealthCheckPeriod = 1 * time.Minute
-	config.MaxConnIdleTime = 5 * time.Minute
-	if config.ConnConfig.RuntimeParams == nil {
-		config.ConnConfig.RuntimeParams = map[string]string{}
-	}
-	if _, ok := config.ConnConfig.RuntimeParams["statement_timeout"]; !ok {
-		config.ConnConfig.RuntimeParams["statement_timeout"] = "5000"
-	}
-	if _, ok := config.ConnConfig.RuntimeParams["lock_timeout"]; !ok {
-		config.ConnConfig.RuntimeParams["lock_timeout"] = "2000"
-	}
-	if os.Getenv("PGBOUNCER_TRANSACTION_MODE") == "true" {
-		config.ConnConfig.DefaultQueryExecMode = pgx.QueryExecModeSimpleProtocol
-	}
-
-	pool, err := pgxpool.NewWithConfig(context.Background(), config)
-	if err != nil {
-		return nil, fmt.Errorf("create pool: %w", err)
-	}
-
-	// Test connection. A single 5s ping is too tight for cold starts
-	// under load (many services connecting at once); retry with a
-	// generous deadline instead of failing the process immediately.
-	var pingErr error
-	for attempt := 0; attempt < 6; attempt++ {
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		pingErr = pool.Ping(ctx)
-		cancel()
-		if pingErr == nil {
-			break
-		}
-		if attempt < 5 {
-			time.Sleep(time.Duration(attempt+1) * time.Second)
-		}
-	}
-	if pingErr != nil {
-		return nil, fmt.Errorf("ping: %w", pingErr)
-	}
-
-	return &Pool{pool}, nil
+	return &Pool{internalPool}, nil
 }
 
+// GetReadPool returns a read replica pool (weighted round-robin).
+// Returns primary pool if no read replicas available.
+func (p *Pool) GetReadPool() *pgxpool.Pool {
+	return p.Pool.GetReadPool()
+}
+
+// GetReadPools returns all read replica pools for monitoring.
+func (p *Pool) GetReadPools() []*pgxpool.Pool {
+	return p.Pool.GetReadPools()
+}
+
+// QueryRow executes a query that is expected to return at most one row.
+func (p *Pool) QueryRow(ctx context.Context, sql string, args ...interface{}) pgx.Row {
+	return p.Pool.GetPool().QueryRow(ctx, sql, args...)
+}
+
+// Query executes a query that returns multiple rows.
+func (p *Pool) Query(ctx context.Context, sql string, args ...interface{}) (pgx.Rows, error) {
+	return p.Pool.GetPool().Query(ctx, sql, args...)
+}
+
+// Exec executes a query without returning any rows.
+func (p *Pool) Exec(ctx context.Context, sql string, args ...interface{}) (pgconn.CommandTag, error) {
+	return p.Pool.GetPool().Exec(ctx, sql, args...)
+}
+
+// Begin starts a new transaction.
+func (p *Pool) Begin(ctx context.Context) (pgx.Tx, error) {
+	return p.Pool.GetPool().Begin(ctx)
+}
+
+// Close closes the database pool and all read replica pools.
 func (p *Pool) Close() {
 	p.Pool.Close()
+	for _, rp := range p.Pool.GetReadPools() {
+		if rp != nil {
+			rp.Close()
+		}
+	}
 }
 
+// Ping checks the database connection.
+func (p *Pool) Ping(ctx context.Context) error {
+	return p.Pool.HealthCheck(ctx)
+}
+
+// Stats returns the primary pool statistics.
+func (p *Pool) Stats() *pgxpool.Stat {
+	return p.Pool.Stats()
+}
+
+// Migrate runs database migrations.
 func Migrate(p *Pool, migrationPath string) error {
 	ctx := context.Background()
 

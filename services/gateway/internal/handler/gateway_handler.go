@@ -3,6 +3,7 @@ package gateway
 import (
 	"github.com/bhukkad/gateway/internal/models"
 	"github.com/bhukkad/gateway/internal/service"
+	pmiddleware "github.com/bhukkad/platform/middleware"
 	"github.com/gofiber/fiber/v2"
 )
 
@@ -45,20 +46,20 @@ func (h *GatewayHandler) RegisterService(c *fiber.Ctx) error {
 	if h.service == nil {
 		return c.Status(503).JSON(fiber.Map{"error": "service unavailable"})
 	}
-	
+
 	var req struct {
-		Name        string            `json:"name" validate:"required"`
-		URL         string            `json:"url" validate:"required,url"`
-		HealthPath  string            `json:"health_path"`
-		Metadata    map[string]string `json:"metadata"`
+		Name       string            `json:"name" validate:"required"`
+		URL        string            `json:"url" validate:"required,url"`
+		HealthPath string            `json:"health_path"`
+		Metadata   map[string]string `json:"metadata"`
 	}
 	if err := c.BodyParser(&req); err != nil {
-		return c.Status(400).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 400, err)
 	}
 
 	serviceInfo, err := h.service.RegisterService(c.Context(), req.Name, req.URL, req.HealthPath, req.Metadata)
 	if err != nil {
-		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 500, err)
 	}
 	return c.Status(201).JSON(serviceInfo)
 }
@@ -69,7 +70,7 @@ func (h *GatewayHandler) ListServices(c *fiber.Ctx) error {
 	}
 	services, err := h.service.ListServices(c.Context())
 	if err != nil {
-		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 500, err)
 	}
 	return c.JSON(services)
 }
@@ -92,7 +93,7 @@ func (h *GatewayHandler) DeregisterService(c *fiber.Ctx) error {
 	}
 	name := c.Params("name")
 	if err := h.service.DeregisterService(c.Context(), name); err != nil {
-		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 500, err)
 	}
 	return c.SendStatus(204)
 }
@@ -103,12 +104,12 @@ func (h *GatewayHandler) CreateRoute(c *fiber.Ctx) error {
 	}
 	var req models.RouteRequest
 	if err := c.BodyParser(&req); err != nil {
-		return c.Status(400).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 400, err)
 	}
 
 	route, err := h.service.CreateRoute(c.Context(), &req)
 	if err != nil {
-		return c.Status(400).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 400, err)
 	}
 	return c.Status(201).JSON(route)
 }
@@ -119,7 +120,7 @@ func (h *GatewayHandler) ListRoutes(c *fiber.Ctx) error {
 	}
 	routes, err := h.service.ListRoutes(c.Context())
 	if err != nil {
-		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 500, err)
 	}
 	return c.JSON(routes)
 }
@@ -143,12 +144,12 @@ func (h *GatewayHandler) UpdateRoute(c *fiber.Ctx) error {
 	id := c.Params("id")
 	var req models.RouteRequest
 	if err := c.BodyParser(&req); err != nil {
-		return c.Status(400).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 400, err)
 	}
 
 	route, err := h.service.UpdateRoute(c.Context(), id, &req)
 	if err != nil {
-		return c.Status(400).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 400, err)
 	}
 	return c.JSON(route)
 }
@@ -159,7 +160,7 @@ func (h *GatewayHandler) DeleteRoute(c *fiber.Ctx) error {
 	}
 	id := c.Params("id")
 	if err := h.service.DeleteRoute(c.Context(), id); err != nil {
-		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 500, err)
 	}
 	return c.SendStatus(204)
 }
@@ -171,7 +172,7 @@ func (h *GatewayHandler) ServiceHealth(c *fiber.Ctx) error {
 	name := c.Params("service")
 	health, err := h.service.GetServiceHealth(c.Context(), name)
 	if err != nil {
-		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 500, err)
 	}
 	return c.JSON(health)
 }

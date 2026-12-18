@@ -954,6 +954,9 @@ func (s *Service) DeleteCoupon(ctx context.Context, id int64) error {
 func (s *Service) ApplyCoupon(ctx context.Context, couponCode string, customerID int64, orderID *int64) error {
 	coupon, err := s.repo.GetCouponByCode(ctx, couponCode)
 	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return fmt.Errorf("coupon not found")
+		}
 		return err
 	}
 	if coupon == nil {

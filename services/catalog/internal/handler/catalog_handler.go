@@ -38,7 +38,7 @@ type CatalogHandler struct {
 }
 
 // NewCatalogHandler creates a new CatalogHandler with all sub-handlers.
-func NewCatalogHandler(svc *service.CatalogService, authSvc AuthServiceInterface, metrics interface{}, tracer trace.Tracer) *CatalogHandler {
+func NewCatalogHandler(svc service.CatalogServiceInterface, authSvc AuthServiceInterface, metrics interface{}, tracer trace.Tracer) *CatalogHandler {
 	h := &CatalogHandler{
 		authSvc:   authSvc,
 		metrics:   metrics,

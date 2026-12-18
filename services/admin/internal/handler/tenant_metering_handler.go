@@ -2,6 +2,7 @@ package handler
 
 import (
 	"context"
+	pmiddleware "github.com/bhukkad/platform/middleware"
 	"net/http"
 
 	"github.com/bhukkad/admin/internal/model"
@@ -13,11 +14,11 @@ import (
 )
 
 type TenantMeteringHandler struct {
-	service *service.AdminService
+	service service.AdminServiceInterface
 	tracer  trace.Tracer
 }
 
-func NewTenantMeteringHandler(svc *service.AdminService, tracer trace.Tracer) *TenantMeteringHandler {
+func NewTenantMeteringHandler(svc service.AdminServiceInterface, tracer trace.Tracer) *TenantMeteringHandler {
 	return &TenantMeteringHandler{
 		service: svc,
 		tracer:  tracer,
@@ -54,7 +55,7 @@ func (h *TenantMeteringHandler) listRecords(c *fiber.Ctx, tenantID uuid.UUID) er
 	}
 	records, total, err := h.service.ListMeteringRecords(ctx, filter)
 	if err != nil {
-		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
 	}
 	return c.Status(http.StatusOK).JSON(fiber.Map{"data": records, "total": total})
 }
@@ -98,7 +99,7 @@ func (h *TenantMeteringHandler) RecordUsage(c *fiber.Ctx) error {
 		Metric:   req.Metric,
 		Count:    req.Count,
 	}); err != nil {
-		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
 	}
 	return c.Status(http.StatusCreated).JSON(fiber.Map{"message": "usage recorded", "tenant_id": tenantID, "metric": req.Metric, "count": req.Count})
 }

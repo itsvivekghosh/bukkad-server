@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"log/slog"
 	"os"
 	"os/signal"
 	"syscall"
@@ -16,14 +15,16 @@ import (
 	"github.com/bhukkad/platform/authz"
 	"github.com/bhukkad/platform/cache"
 	"github.com/bhukkad/platform/config"
-	platformdb "github.com/bhukkad/platform/database"
-	platformmetrics "github.com/bhukkad/platform/metrics"
+	"github.com/bhukkad/platform/logger"
+	"github.com/bhukkad/platform/database"
+	"github.com/bhukkad/platform/metrics"
 	"github.com/bhukkad/platform/observability"
 	obstracing "github.com/bhukkad/platform/observability/tracing"
 	"github.com/bhukkad/platform/outbox"
-	platformratelimit "github.com/bhukkad/platform/ratelimit"
+	"github.com/bhukkad/platform/ratelimit"
 	"github.com/bhukkad/platform/redis"
 	"github.com/bhukkad/platform/secrets"
+	"github.com/bhukkad/platform/security"
 	"github.com/gofiber/fiber/v2"
 	"github.com/gofiber/fiber/v2/middleware/cors"
 	"github.com/gofiber/fiber/v2/middleware/limiter"
@@ -33,7 +34,6 @@ import (
 
 	pmiddleware "github.com/bhukkad/platform/middleware"
 	platformRuntime "github.com/bhukkad/platform/runtime"
-	"github.com/bhukkad/platform/security"
 )
 
 func main() {
@@ -42,22 +42,31 @@ func main() {
 
 	ctx := context.Background()
 
+	// Initialize logger
+	log := logger.New(logger.Config{
+		Level:       logger.LevelInfo,
+		Format:      "json",
+		Output:      "stdout",
+		ServiceName: "identity-service",
+	})
+	defer log.Shutdown()
+
 	// Load configuration
 	cfg, err := config.Load()
 	if err != nil {
-		slog.Error("failed to load config", "error", err)
+		log.ErrorContext(ctx, "failed to load config", "error", err)
 		os.Exit(1)
 	}
 
-	slog.Info("config loaded")
+	log.InfoContext(ctx, "config loaded")
 
 	// Database connection with 500 connections for 100K TPS
 	dsn := os.Getenv("DATABASE_URL")
 	if dsn == "" {
 		dsn = config.GetDatabaseDSN(cfg.Database)
 	}
-	maxConns, minConns := platformdb.PoolBudgetFromEnv("IDENTITY_DB_MAX_CONNS", 500, false)
-	db, err := platformdb.NewPoolFromDSNWithConfig(ctx, dsn, platformdb.PoolConfig{
+	maxConns, minConns := database.PoolBudgetFromEnv("IDENTITY_DB_MAX_CONNS", 500, false)
+	db, err := database.NewPoolFromDSNWithConfig(ctx, dsn, database.PoolConfig{
 		MaxConns:          maxConns,
 		MinConns:          minConns,
 		MaxConnLifetime:   30 * time.Minute,
@@ -68,29 +77,25 @@ func main() {
 		ReadReplicaWeight: []int{1, 1, 1},
 	})
 	if err != nil {
-		slog.Error("failed to connect to database", "error", err)
+		log.ErrorContext(ctx, "failed to connect to database", "error", err)
 		os.Exit(1)
 	}
 	defer db.Close()
 
-	slog.Info("database connected")
+	log.InfoContext(ctx, "database connected")
 
 	// Create sql.DB wrapper for pgxpool (for outbox)
 	sqlDB := stdlib.OpenDBFromPool(db)
 	defer sqlDB.Close()
 
-	// Initialize logger
-	logger, _ := zap.NewProduction()
-	defer logger.Sync()
-
 	// Redis connection
 	redisClient, err := redis.NewRedisClient(cfg.Redis)
 	if err != nil {
-		slog.Warn("failed to connect to Redis, continuing without cache", "error", err)
+		log.WarnContext(ctx, "failed to connect to Redis, continuing without cache", "error", err)
 	} else {
 		defer redisClient.Close()
 		auth.SetTokenDenylist(auth.NewTokenDenylist(redisClient))
-		slog.Info("redis connected")
+		log.InfoContext(ctx, "redis connected")
 	}
 
 	// Initialize multi-level cache (L1 local -> L2 Redis)
@@ -99,29 +104,54 @@ func main() {
 		localCache := cache.NewLocalCache(10000, time.Minute, nil)
 		redisCache := cache.NewRedisCache(redisClient, "identity", 5*time.Minute)
 		multiLevelCache = cache.NewMultiLevelCache(localCache, redisCache)
-		slog.Info("multi-level cache initialized")
+		log.InfoContext(ctx, "multi-level cache initialized")
 	}
 
 	// Initialize ABAC policy engine (Phase 3A)
 	if redisClient != nil && os.Getenv("AUTHZ_ENABLED") == "true" {
 		policyStore := authz.NewRedisPolicyStore(redisClient)
 		authzEngine := authz.NewPolicyEngine(policyStore)
-		slog.Info("authz ABAC engine enabled (Redis policy store)")
+		log.InfoContext(ctx, "authz ABAC engine enabled (Redis policy store)")
 		_ = authzEngine
 	}
 
 	// Secret manager
-	secretManager := secrets.NewSecretsManager(logger)
-	envBackend := secrets.NewEnvSecretsBackend("BHUKKAD_", logger)
+	secretsLogger, _ := zap.NewProduction()
+	defer secretsLogger.Sync()
+	secretManager := secrets.NewSecretsManager(secretsLogger)
+	envBackend := secrets.NewEnvSecretsBackend("BHUKKAD_", secretsLogger)
 	secretManager.RegisterBackend("env", envBackend)
 
-	slog.Info("secrets initialized")
+	// Vault backend (optional): when VAULT_ADDR is set, secrets (incl. the JWT
+	// signing key loaded by RsaSigningKeys) come from Vault KV instead of env.
+	// SetSecret/GetSecret then go through SecretsManager default backend.
+	if vaultAddr := os.Getenv("VAULT_ADDR"); vaultAddr != "" {
+		vaultBackend, verr := secrets.NewVaultBackend(ctx, secrets.VaultConfig{
+			Address:    vaultAddr,
+			Token:      os.Getenv("VAULT_TOKEN"),
+			AuthMethod: "token",
+			MountPath:  os.Getenv("VAULT_KV_MOUNT"),
+			Logger:     secretsLogger,
+		})
+			if verr != nil {
+				log.ErrorContext(ctx, "failed to initialize Vault secrets backend", "error", verr)
+				os.Exit(1)
+			}
+			secretManager.RegisterBackend("vault", vaultBackend)
+			if err := secretManager.SetDefaultBackend("vault"); err != nil {
+				log.ErrorContext(ctx, "failed to set Vault as default backend", "error", err)
+				os.Exit(1)
+			}
+			log.InfoContext(ctx, "vault secrets backend enabled", "addr", vaultAddr)
+		}
+
+	log.InfoContext(ctx, "secrets initialized")
 
 	// Outbox
 	outboxRepo := outbox.NewSQLRepository(sqlDB)
 	outboxClient := outbox.NewClient(outboxRepo)
 
-	slog.Info("outbox initialized")
+	log.InfoContext(ctx, "outbox initialized")
 
 	// Initialize repositories
 	userRepo := repository.NewUserRepository(db)
@@ -133,7 +163,7 @@ func main() {
 	platformRepo := repository.NewPlatformRepository(db)
 	notificationPrefsRepo := repository.NewNotificationPreferencesRepository(db)
 
-	slog.Info("repositories initialized")
+	log.InfoContext(ctx, "repositories initialized")
 
 	// Initialize services
 	userService := service.NewUserService(userRepo)
@@ -151,20 +181,20 @@ func main() {
 	notificationPrefsService := service.NewNotificationPreferencesService(notificationPrefsRepo)
 	devAdminBootstrap := service.NewDevAdminBootstrap(db, userRepo, affiliateRepo)
 
-	slog.Info("services initialized")
+	log.InfoContext(ctx, "services initialized")
 
 	// Initialize RSA signing keys
 	if err := rsaSigningKeys.Initialize(ctx); err != nil {
-		slog.Error("failed to initialize RSA signing keys", "error", err)
+		log.ErrorContext(ctx, "failed to initialize RSA signing keys", "error", err)
 		os.Exit(1)
 	}
 
-	slog.Info("RSA keys initialized")
+	log.InfoContext(ctx, "RSA keys initialized")
 
 	// Initialize JWT repository with keys
 	jwtRepo.InitializeKeys(rsaSigningKeys.GetPrivateKey(), rsaSigningKeys.GetPublicKey(), rsaSigningKeys.GetKeyID())
 
-	slog.Info("JWT repo initialized")
+	log.InfoContext(ctx, "JWT repo initialized")
 
 	// Fiber app
 	app := fiber.New(fiber.Config{
@@ -189,15 +219,25 @@ func main() {
 		return c.JSON(fiber.Map{"status": "ok"})
 	})
 	app.Get("/health/ready", func(c *fiber.Ctx) error {
+		pingCtx, cancel := context.WithTimeout(c.Context(), 2*time.Second)
+		defer cancel()
+		if err := db.Ping(pingCtx); err != nil {
+			return c.Status(fiber.StatusServiceUnavailable).JSON(fiber.Map{"status": "not ready", "reason": "database unavailable"})
+		}
+		if redisClient != nil {
+			if err := redisClient.Ping(pingCtx).Err(); err != nil {
+				return c.Status(fiber.StatusServiceUnavailable).JSON(fiber.Map{"status": "not ready", "reason": "redis unavailable"})
+			}
+		}
 		return c.JSON(fiber.Map{"status": "ready"})
 	})
 
 	// Run dev admin bootstrap (only in development)
 	if err := devAdminBootstrap.Initialize(ctx); err != nil {
-		slog.Warn("dev admin bootstrap failed", "error", err)
+		log.WarnContext(ctx, "dev admin bootstrap failed", "error", err)
 	}
 
-	slog.Info("dev admin bootstrap complete")
+	log.InfoContext(ctx, "dev admin bootstrap complete")
 
 	app.Use(pmiddleware.CorrelationMiddleware())
 	app.Use(pmiddleware.ErrorMiddleware())
@@ -210,8 +250,8 @@ func main() {
 
 	// Distributed Redis-backed rate limiting (Phase 1E)
 	if redisClient != nil && os.Getenv("DISTRIBUTED_RATELIMIT_ENABLED") == "true" {
-		app.Use(platformratelimit.MiddlewareWithFailClosed(
-			platformratelimit.NewAdaptiveLimiter(platformratelimit.NewRedisSlidingWindowLimiter(redisClient)),
+		app.Use(ratelimit.MiddlewareWithFailClosed(
+			ratelimit.NewAdaptiveLimiter(ratelimit.NewRedisSlidingWindowLimiter(redisClient)),
 			1000, time.Minute, 100*time.Millisecond, false,
 		))
 	}
@@ -220,9 +260,9 @@ func main() {
 	app.Use(obstracing.FiberTracingMiddleware("identity-service"))
 
 	// Request duration + queue-depth metrics (Phase 6.3)
-	app.Use(platformmetrics.MetricsMiddleware("identity-service", 10000))
-	identitySLO := platformmetrics.NewSLOTracker(platformmetrics.SLOConfig{Service: "identity-service", Endpoint: "*", Target: 0.999, Window: time.Hour})
-	app.Use(platformmetrics.SLOMiddleware(identitySLO, "identity-service"))
+	app.Use(metrics.MetricsMiddleware("identity-service", 10000))
+	identitySLO := metrics.NewSLOTracker(metrics.SLOConfig{Service: "identity-service", Endpoint: "*", Target: 0.999, Window: time.Hour})
+	app.Use(metrics.SLOMiddleware(identitySLO, "identity-service"))
 
 	// Bluemonday input sanitization (Phase 3B)
 	app.Use(pmiddleware.SanitizeRequestBody(
@@ -234,18 +274,18 @@ func main() {
 
 	app.Use(cors.New())
 
-	slog.Info("middleware registered")
+	log.InfoContext(ctx, "middleware registered")
 
 	// Observability
-	slog.Info("setting up observability...")
+	log.InfoContext(ctx, "setting up observability...")
 	_, obsShutdown, err := observability.SetupObservability("identity-service", os.Getenv("OTLP_ENDPOINT"))
 	if err != nil {
-		slog.Error("failed to setup observability", "error", err)
+		log.ErrorContext(ctx, "failed to setup observability", "error", err)
 		os.Exit(1)
 	}
 	defer obsShutdown()
 
-	slog.Info("observability setup complete")
+	log.InfoContext(ctx, "observability setup complete")
 
 	// Register routes
 	router := app.Group("/api/v1")
@@ -264,7 +304,7 @@ func main() {
 	router.Post("/customers/membership/subscribe", auth.AuthMiddleware(), membershipHandler.SubscribeMembership)
 	handler.NewAuthHandler(identityService, userService, refreshTokenService).RegisterRoutes(router)
 
-	slog.Info("routes registered")
+	log.InfoContext(ctx, "routes registered")
 
 	// Start server
 	go func() {
@@ -273,18 +313,18 @@ func main() {
 			port = "8080"
 		}
 		if err := app.Listen(":" + port); err != nil {
-			slog.Error("server error", "error", err)
+			log.ErrorContext(ctx, "server error", "error", err)
 		}
 	}()
 
-	slog.Info("server started")
+	log.InfoContext(ctx, "server started")
 
 	// Block until shutdown signal (otherwise main returns and the
 	// goroutine server dies immediately).
 	shutdown := make(chan os.Signal, 1)
 	signal.Notify(shutdown, syscall.SIGINT, syscall.SIGTERM)
 	sig := <-shutdown
-	slog.Info("received signal, shutting down gracefully...", "signal", sig)
+	log.InfoContext(ctx, "received signal, shutting down gracefully...", "signal", sig)
 	obsShutdown()
 }
 

@@ -224,6 +224,17 @@ return {1, 0, maxAttempts - attempts}
 `
 
 // NewAccountLockoutMiddleware creates account lockout middleware
+
+// shortRedisCtx bounds a best-effort Redis call so a sick/frozen Redis can
+// never stall a request for seconds (dial+read retries). Cache, kill-switch,
+// and lockout checks are fail-open: on timeout they fall through fast.
+func shortRedisCtx(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithTimeout(ctx, d)
+}
+
 func NewAccountLockoutMiddleware(cfg AccountLockoutConfig) fiber.Handler {
 	if cfg.MaxAttempts <= 0 {
 		cfg.MaxAttempts = 5
@@ -278,7 +289,10 @@ func NewAccountLockoutMiddleware(cfg AccountLockoutConfig) fiber.Handler {
 		now := time.Now().UnixMilli()
 
 		// Fast path: currently locked?
-		if lockedUntilStr, err := cfg.RedisClient.Universal().Get(ctx, key+":locked").Result(); err == nil && lockedUntilStr != "" {
+		lkCtx, lkCancel := shortRedisCtx(ctx, 250*time.Millisecond)
+		lockedUntilStr, lkErr := cfg.RedisClient.Universal().Get(lkCtx, key+":locked").Result()
+		lkCancel()
+		if lkErr == nil && lockedUntilStr != "" {
 			var lockedUntil int64
 			if _, scanErr := fmt.Sscan(lockedUntilStr, &lockedUntil); scanErr == nil && lockedUntil > now {
 				accountLockouts.WithLabelValues("blocked").Inc()
@@ -474,9 +488,15 @@ func NewCacheMiddleware(cfg CacheConfig) fiber.Handler {
 		if cfg.WriteOnMiss {
 			lockHash := sha256.Sum256([]byte(key))
 			lockKey := "gateway:cachelock:" + hex.EncodeToString(lockHash[:16])
-			acquired, _ := cfg.RedisClient.Universal().SetNX(ctx, lockKey, "1", 5*time.Second).Result()
+			lockCtx, lockCancel := shortRedisCtx(ctx, 250*time.Millisecond)
+			acquired, _ := cfg.RedisClient.Universal().SetNX(lockCtx, lockKey, "1", 5*time.Second).Result()
+			lockCancel()
 			if acquired {
-				defer func() { _ = cfg.RedisClient.Universal().Del(context.Background(), lockKey).Err() }()
+				defer func() {
+					delCtx, delCancel := shortRedisCtx(context.Background(), 250*time.Millisecond)
+					defer delCancel()
+					_ = cfg.RedisClient.Universal().Del(delCtx, lockKey).Err()
+				}()
 			} else {
 				deadline := time.Now().Add(2 * time.Second)
 				for time.Now().Before(deadline) {
@@ -702,7 +722,9 @@ func NewKillSwitchMiddleware(cfg KillSwitchConfig) fiber.Handler {
 				ctx = context.Background()
 			}
 
-			val, err := cfg.RedisClient.Universal().Get(ctx, key).Result()
+			ksCtx, ksCancel := shortRedisCtx(ctx, 150*time.Millisecond)
+			val, err := cfg.RedisClient.Universal().Get(ksCtx, key).Result()
+			ksCancel()
 			if err == nil && val == "1" {
 				killSwitchActivations.WithLabelValues(rule.Name).Inc()
 				return handleKillSwitchAction(c, rule)
@@ -1821,7 +1843,10 @@ func NewAPIDeprecationMiddleware(cfg APIDeprecationConfig) fiber.Handler {
 		now := time.Now()
 		daysUntilSunset := 0
 		if !rule.SunsetDate.IsZero() {
-			daysUntilSunset = int(rule.SunsetDate.Sub(now).Hours() / 24)
+			hoursUntilSunset := rule.SunsetDate.Sub(now).Hours()
+			if hoursUntilSunset > 0 {
+				daysUntilSunset = int((hoursUntilSunset + 23.999) / 24)
+			}
 		}
 
 		// Check if sunset has passed

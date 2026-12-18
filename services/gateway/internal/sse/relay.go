@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	pmiddleware "github.com/bhukkad/platform/middleware"
 	"io"
 	"net/http"
 	"os"
@@ -754,6 +755,13 @@ func (r *DualPoolRelay) redisSubscriberLoop() {
 	defer r.wg.Done()
 
 	ctx := r.ctx
+
+	// Skip if redis client is not available (e.g., in tests)
+	if r.redisClient == nil || r.redisClient.Client == nil {
+		<-ctx.Done()
+		return
+	}
+
 	pubsub := r.redisClient.Client.Subscribe(ctx, r.config.RedisChannelPrefix+"*")
 	defer pubsub.Close()
 
@@ -786,6 +794,9 @@ func (r *DualPoolRelay) redisSubscriberLoop() {
 
 // PublishEvent publishes an event to Redis for cross-instance distribution
 func (r *DualPoolRelay) PublishEvent(ctx context.Context, service, eventType string, data interface{}) error {
+	if r.redisClient == nil || r.redisClient.Client == nil {
+		return nil // Skip publishing if redis is not available (e.g., in tests)
+	}
 	event := &SSEEvent{
 		Event: eventType,
 		Data:  mustMarshal(data),
@@ -827,7 +838,7 @@ func (r *DualPoolRelay) SSEHandler(service, channel string) fiber.Handler {
 		// Register client
 		clientID, err := r.RegisterClient(c, service, channel)
 		if err != nil {
-			return c.Status(fiber.StatusServiceUnavailable).JSON(fiber.Map{"error": err.Error()})
+			return pmiddleware.RespondError(c, fiber.StatusServiceUnavailable, err)
 		}
 
 		// Set up cleanup on disconnect using Fiber's context

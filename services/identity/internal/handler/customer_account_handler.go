@@ -12,17 +12,17 @@ import (
 )
 
 type CustomerAccountHandler struct {
-	userService              *service.UserService
-	complianceService        *service.ComplianceService
-	refreshTokenService      *service.RefreshTokenService
-	notificationPrefsService *service.NotificationPreferencesService
+	userService              service.UserServiceInterface
+	complianceService        service.ComplianceServiceInterface
+	refreshTokenService      service.RefreshTokenServiceInterface
+	notificationPrefsService service.NotificationPreferencesServiceInterface
 }
 
 func NewCustomerAccountHandler(
-	userService *service.UserService,
-	complianceService *service.ComplianceService,
-	refreshTokenService *service.RefreshTokenService,
-	notificationPrefsService *service.NotificationPreferencesService,
+	userService service.UserServiceInterface,
+	complianceService service.ComplianceServiceInterface,
+	refreshTokenService service.RefreshTokenServiceInterface,
+	notificationPrefsService service.NotificationPreferencesServiceInterface,
 ) *CustomerAccountHandler {
 	return &CustomerAccountHandler{
 		userService:              userService,

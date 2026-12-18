@@ -12,100 +12,100 @@ import (
 )
 
 type Config struct {
-	Server   ServerConfig
-	Database DatabaseConfig
-	Redis    RedisConfig
-	JWT      JWTConfig
-	Email    EmailConfig
-	Kafka    KafkaConfig
-	Metrics  MetricsConfig
-	Tracing  TracingConfig
-	Vault    VaultConfig
+	Server   ServerConfig   `mapstructure:"server"`
+	Database DatabaseConfig `mapstructure:"database"`
+	Redis    RedisConfig    `mapstructure:"redis"`
+	JWT      JWTConfig      `mapstructure:"jwt"`
+	Email    EmailConfig    `mapstructure:"email"`
+	Kafka    KafkaConfig    `mapstructure:"kafka"`
+	Metrics  MetricsConfig  `mapstructure:"metrics"`
+	Tracing  TracingConfig  `mapstructure:"tracing"`
+	Vault    VaultConfig    `mapstructure:"vault"`
 }
 
 type ServerConfig struct {
-	Host         string
-	Port         int
-	GRPCPort     int
-	ReadTimeout  time.Duration
-	WriteTimeout time.Duration
-	IdleTimeout  time.Duration
+	Host         string        `mapstructure:"host"`
+	Port         int           `mapstructure:"port"`
+	GRPCPort     int           `mapstructure:"grpc_port"`
+	ReadTimeout  time.Duration `mapstructure:"read_timeout"`
+	WriteTimeout time.Duration `mapstructure:"write_timeout"`
+	IdleTimeout  time.Duration `mapstructure:"idle_timeout"`
 }
 
 type DatabaseConfig struct {
-	Host            string
-	Port            int
-	User            string
-	Password        string
-	Database        string
-	SSLMode         string
-	MaxOpenConns    int
-	MaxIdleConns    int
-	ConnMaxLifetime time.Duration
-	ConnMaxIdleTime time.Duration
-	LogLevel        string
+	Host            string        `mapstructure:"host"`
+	Port            int           `mapstructure:"port"`
+	User            string        `mapstructure:"user"`
+	Password        string        `mapstructure:"password"`
+	Database        string        `mapstructure:"database"`
+	SSLMode         string        `mapstructure:"ssl_mode"`
+	MaxOpenConns    int           `mapstructure:"max_open_conns"`
+	MaxIdleConns    int           `mapstructure:"max_idle_conns"`
+	ConnMaxLifetime time.Duration `mapstructure:"conn_max_lifetime"`
+	ConnMaxIdleTime time.Duration `mapstructure:"conn_max_idle_time"`
+	LogLevel        string        `mapstructure:"log_level"`
 	// Read replica configuration
-	ReadReplicaDSNs   []string
-	ReadReplicaWeight []int
+	ReadReplicaDSNs   []string `mapstructure:"read_replica_dsns"`
+	ReadReplicaWeight []int    `mapstructure:"read_replica_weight"`
 }
 
 type RedisConfig struct {
-	Host           string
-	Port           int
-	Password       string
-	DB             int
-	PoolSize       int
-	ClusterEnabled bool
-	ClusterNodes   string
-	TLSEnabled     bool
-	TLSCAFile      string
-	TLSCertFile    string
-	TLSKeyFile     string
-	TLSSkipVerify  bool
+	Host           string `mapstructure:"host"`
+	Port           int    `mapstructure:"port"`
+	Password       string `mapstructure:"password"`
+	DB             int    `mapstructure:"db"`
+	PoolSize       int    `mapstructure:"pool_size"`
+	ClusterEnabled bool   `mapstructure:"cluster_enabled"`
+	ClusterNodes   string `mapstructure:"cluster_nodes"`
+	TLSEnabled     bool   `mapstructure:"tls_enabled"`
+	TLSCAFile      string `mapstructure:"tls_ca_file"`
+	TLSCertFile    string `mapstructure:"tls_cert_file"`
+	TLSKeyFile     string `mapstructure:"tls_key_file"`
+	TLSSkipVerify  bool   `mapstructure:"tls_skip_verify"`
 }
 
 type JWTConfig struct {
-	AccessTokenTTL  time.Duration
-	RefreshTokenTTL time.Duration
-	SigningKey      string
-	Issuer          string
-	Audience        string
+	AccessTokenTTL  time.Duration `mapstructure:"access_token_ttl"`
+	RefreshTokenTTL time.Duration `mapstructure:"refresh_token_ttl"`
+	SigningKey      string        `mapstructure:"signing_key"`
+	Issuer          string        `mapstructure:"issuer"`
+	Audience        string        `mapstructure:"audience"`
 }
 
 type EmailConfig struct {
-	SMTPHost     string
-	SMTPPort     int
-	SMTPUser     string
-	SMTPPassword string
-	FromEmail    string
-	FromName     string
+	SMTPHost     string `mapstructure:"smtp_host"`
+	SMTPPort     int    `mapstructure:"smtp_port"`
+	SMTPUser     string `mapstructure:"smtp_user"`
+	SMTPPassword string `mapstructure:"smtp_password"`
+	FromEmail    string `mapstructure:"from_email"`
+	FromName     string `mapstructure:"from_name"`
 }
 
 type KafkaConfig struct {
-	Brokers []string
-	Topic   string
-	GroupID string
+	Brokers []string `mapstructure:"brokers"`
+	Topic   string   `mapstructure:"topic"`
+	GroupID string   `mapstructure:"group_id"`
 }
 
 type MetricsConfig struct {
-	Enabled bool
-	Port    int
-	Path    string
+	Enabled bool   `mapstructure:"enabled"`
+	Port    int    `mapstructure:"port"`
+	Path    string `mapstructure:"path"`
 }
 
 type TracingConfig struct {
-	Enabled             bool
-	OTLPEndpoint        string
-	SampleRate          float64
-	EnableStdoutExporter bool
+	Enabled             bool    `mapstructure:"enabled"`
+	OTLPEndpoint        string  `mapstructure:"otlp_endpoint"`
+	SampleRate          float64 `mapstructure:"sample_rate"`
+	EnableStdoutExporter bool   `mapstructure:"enable_stdout_exporter"`
 }
 
 type VaultConfig struct {
-	Address  string
-	RoleID   string
-	SecretID string
-	MountPath string
-	AuthPath string
+	Address  string `mapstructure:"address"`
+	RoleID   string `mapstructure:"role_id"`
+	SecretID string `mapstructure:"secret_id"`
+	MountPath string `mapstructure:"mount_path"`
+	AuthPath string `mapstructure:"auth_path"`
 }
 
 func Load() (*Config, error) {
@@ -116,6 +116,9 @@ func Load() (*Config, error) {
 	viper.AddConfigPath("/etc/auth-service")
 	viper.AutomaticEnv()
 	viper.SetEnvKeyReplacer(strings.NewReplacer(".", "_"))
+
+	// Bind environment variables explicitly for nested config
+	bindEnvs()
 
 	setDefaults()
 
@@ -194,10 +197,88 @@ func loadSecretsFromVault(cfg *Config) error {
 	return nil
 }
 
+func bindEnvs() {
+	// Server
+	viper.BindEnv("server.host", "SERVER_HOST")
+	viper.BindEnv("server.port", "SERVER_PORT")
+	viper.BindEnv("server.grpc_port", "SERVER_GRPC_PORT")
+	viper.BindEnv("server.read_timeout", "SERVER_READ_TIMEOUT")
+	viper.BindEnv("server.write_timeout", "SERVER_WRITE_TIMEOUT")
+	viper.BindEnv("server.idle_timeout", "SERVER_IDLE_TIMEOUT")
+
+	// Database
+	viper.BindEnv("database.host", "DATABASE_HOST")
+	viper.BindEnv("database.port", "DATABASE_PORT")
+	viper.BindEnv("database.user", "DATABASE_USER")
+	viper.BindEnv("database.password", "DATABASE_PASSWORD")
+	viper.BindEnv("database.database", "DATABASE_DATABASE")
+	viper.BindEnv("database.ssl_mode", "DATABASE_SSLMODE")
+	viper.BindEnv("database.max_open_conns", "DATABASE_MAX_OPEN_CONNS")
+	viper.BindEnv("database.max_idle_conns", "DATABASE_MAX_IDLE_CONNS")
+	viper.BindEnv("database.conn_max_lifetime", "DATABASE_CONN_MAX_LIFETIME")
+	viper.BindEnv("database.conn_max_idle_time", "DATABASE_CONN_MAX_IDLE_TIME")
+	viper.BindEnv("database.log_level", "DATABASE_LOG_LEVEL")
+
+	// Redis
+	viper.BindEnv("redis.host", "REDIS_HOST")
+	viper.BindEnv("redis.port", "REDIS_PORT")
+	viper.BindEnv("redis.password", "REDIS_PASSWORD")
+	viper.BindEnv("redis.db", "REDIS_DB")
+	viper.BindEnv("redis.pool_size", "REDIS_POOL_SIZE")
+	viper.BindEnv("redis.cluster_enabled", "REDIS_CLUSTER_ENABLED")
+	viper.BindEnv("redis.cluster_nodes", "REDIS_CLUSTER_NODES")
+	viper.BindEnv("redis.tls_enabled", "REDIS_TLS_ENABLED")
+	viper.BindEnv("redis.tls_ca_file", "REDIS_TLS_CA_FILE")
+	viper.BindEnv("redis.tls_cert_file", "REDIS_TLS_CERT_FILE")
+	viper.BindEnv("redis.tls_key_file", "REDIS_TLS_KEY_FILE")
+	viper.BindEnv("redis.tls_skip_verify", "REDIS_TLS_SKIP_VERIFY")
+
+	// JWT
+	viper.BindEnv("jwt.access_token_ttl", "JWT_ACCESS_TOKEN_TTL")
+	viper.BindEnv("jwt.refresh_token_ttl", "JWT_REFRESH_TOKEN_TTL")
+	viper.BindEnv("jwt.signing_key", "JWT_SIGNING_KEY")
+	viper.BindEnv("jwt.issuer", "JWT_ISSUER")
+	viper.BindEnv("jwt.audience", "JWT_AUDIENCE")
+
+	// Email
+	viper.BindEnv("email.smtp_host", "EMAIL_SMTP_HOST")
+	viper.BindEnv("email.smtp_port", "EMAIL_SMTP_PORT")
+	viper.BindEnv("email.smtp_user", "EMAIL_SMTP_USER")
+	viper.BindEnv("email.smtp_password", "EMAIL_SMTP_PASSWORD")
+	viper.BindEnv("email.from_email", "EMAIL_FROM_EMAIL")
+	viper.BindEnv("email.from_name", "EMAIL_FROM_NAME")
+
+	// Kafka
+	viper.BindEnv("kafka.brokers", "KAFKA_BROKERS")
+	viper.BindEnv("kafka.topic", "KAFKA_TOPIC")
+	viper.BindEnv("kafka.group_id", "KAFKA_GROUP_ID")
+
+	// Metrics
+	viper.BindEnv("metrics.enabled", "METRICS_ENABLED")
+	viper.BindEnv("metrics.port", "METRICS_PORT")
+	viper.BindEnv("metrics.path", "METRICS_PATH")
+
+	// Tracing
+	viper.BindEnv("tracing.enabled", "TRACING_ENABLED")
+	viper.BindEnv("tracing.otlp_endpoint", "TRACING_OTLP_ENDPOINT")
+	viper.BindEnv("tracing.sample_rate", "TRACING_SAMPLE_RATE")
+	viper.BindEnv("tracing.enable_stdout_exporter", "TRACING_ENABLE_STDOUT_EXPORTER")
+
+	// Vault
+	viper.BindEnv("vault.address", "VAULT_ADDRESS")
+	viper.BindEnv("vault.role_id", "VAULT_ROLE_ID")
+	viper.BindEnv("vault.secret_id", "VAULT_SECRET_ID")
+	viper.BindEnv("vault.mount_path", "VAULT_MOUNT_PATH")
+	viper.BindEnv("vault.auth_path", "VAULT_AUTH_PATH")
+}
+
 func setDefaults() {
 	viper.SetDefault("server.host", "0.0.0.0")
 	viper.SetDefault("server.port", 8080)
 	viper.SetDefault("server.grpc_port", 9090)
+	viper.SetDefault("server.read_timeout", "30s")
+	viper.SetDefault("server.write_timeout", "30s")
+	viper.SetDefault("server.idle_timeout", "120s")
 	viper.SetDefault("database.max_open_conns", 500)
 	viper.SetDefault("database.max_idle_conns", 100)
 	viper.SetDefault("database.conn_max_lifetime", "30m")

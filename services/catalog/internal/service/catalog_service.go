@@ -14,10 +14,10 @@ import (
 	"github.com/bhukkad/catalog/internal/repository"
 	"github.com/bhukkad/platform/cache"
 	"github.com/bhukkad/platform/kafka"
+	"github.com/bhukkad/platform/logger"
 	"github.com/bhukkad/platform/outbox"
 	"github.com/google/uuid"
 	"github.com/redis/go-redis/v9"
-	"go.uber.org/zap"
 )
 
 func boolPtr(b bool) *bool {
@@ -39,7 +39,7 @@ type CatalogService struct {
 	kafkaProducer   *kafka.Producer
 	outboxClient    *outbox.Client
 	multiLevelCache *cache.MultiLevelCache
-	logger          *zap.Logger
+	logger          *logger.Logger
 
 	// Extended repositories (optional; set via NewCatalogServiceExtended).
 	menuCategoryRepo        repository.MenuCategoryRepository
@@ -87,7 +87,7 @@ func NewCatalogService(
 	promoBannerRepo *repository.PromoBannerRepository,
 	searchRepo *repository.SearchRepository,
 	kafkaProducer *kafka.Producer,
-	logger *zap.Logger,
+	logger *logger.Logger,
 ) *CatalogService {
 	return &CatalogService{
 		restaurantRepo:  restaurantRepo,
@@ -139,7 +139,7 @@ func NewCatalogServiceExtended(
 	searchRepo *repository.SearchRepository,
 	deps CatalogServiceDeps,
 	kafkaProducer *kafka.Producer,
-	logger *zap.Logger,
+	logger *logger.Logger,
 ) *CatalogService {
 	svc := NewCatalogService(restaurantRepo, categoryRepo, cuisineRepo, menuItemRepo, inventoryRepo, ratingRepo, imageRepo, reviewRepo, promoBannerRepo, searchRepo, kafkaProducer, logger)
 	svc.menuCategoryRepo = deps.MenuCategoryRepo
@@ -170,7 +170,11 @@ func (s *CatalogService) publishOutbox(ctx context.Context, aggregateID, aggrega
 	}
 	if err := s.outboxClient.Enqueue(ctx, aggregateID, aggregateType, eventType, payload); err != nil {
 		if s.logger != nil {
-			s.logger.Warn("failed to enqueue outbox event", zap.String("event_type", eventType), zap.String("aggregate_id", aggregateID), zap.Error(err))
+			s.logger.WarnContext(ctx, "failed to enqueue outbox event",
+				"event_type", eventType,
+				"aggregate_id", aggregateID,
+				"error", err,
+			)
 		}
 	}
 }
@@ -186,7 +190,9 @@ func (s *CatalogService) publishEvent(ctx context.Context, eventType, entityID s
 
 	eventBytes, err := json.Marshal(event)
 	if err != nil {
-		s.logger.Error("failed to marshal event", zap.Error(err))
+		s.logger.ErrorContext(ctx, "failed to marshal event",
+			"error", err,
+		)
 		return
 	}
 
@@ -195,7 +201,9 @@ func (s *CatalogService) publishEvent(ctx context.Context, eventType, entityID s
 	pubCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 	if err := s.kafkaProducer.Publish(pubCtx, []byte(entityID), eventBytes); err != nil {
-		s.logger.Error("failed to publish event", zap.Error(err))
+		s.logger.ErrorContext(ctx, "failed to publish event",
+			"error", err,
+		)
 	}
 }
 

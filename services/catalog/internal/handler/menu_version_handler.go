@@ -3,9 +3,10 @@ package handler
 import (
 	"context"
 	"encoding/json"
+	pmiddleware "github.com/bhukkad/platform/middleware"
 	"net/http"
 
-	"github.com/bhukkad/catalog/internal/service"
+	"github.com/bhukkad/catalog/internal/model"
 	"github.com/bhukkad/platform/authz"
 	"github.com/bhukkad/platform/observability/tracing"
 	"github.com/gofiber/fiber/v2"
@@ -13,22 +14,33 @@ import (
 	"go.opentelemetry.io/otel/trace"
 )
 
+// MenuVersionServiceInterface defines the subset of CatalogServiceInterface used by MenuVersionHandler.
+type MenuVersionServiceInterface interface {
+	SnapshotMenuVersion(ctx context.Context, restaurantID uuid.UUID, label string, snapshot map[string]interface{}) (*model.MenuVersion, error)
+	GetMenuVersion(ctx context.Context, id uuid.UUID) (*model.MenuVersion, error)
+	GetMenuVersionHistory(ctx context.Context, restaurantID uuid.UUID) ([]*model.MenuVersion, error)
+	PublishMenuVersion(ctx context.Context, id uuid.UUID) (*model.MenuVersion, error)
+	PreviewMenuVersion(ctx context.Context, id uuid.UUID) (map[string]interface{}, error)
+	GetMenuSnapshot(ctx context.Context, restaurantID string) (interface{}, error)
+	GetRestaurantOwner(ctx context.Context, restaurantID string) (interface{}, error)
+}
+
 // MenuVersionHandler handles menu version-related HTTP endpoints.
 type MenuVersionHandler struct {
-	service  *service.CatalogService
-	authSvc  AuthServiceInterface
-	metrics  interface{}
-	tracer   trace.Tracer
+	service     MenuVersionServiceInterface
+	authSvc     AuthServiceInterface
+	metrics     interface{}
+	tracer      trace.Tracer
 	authzEngine *authz.PolicyEngine
 }
 
 // NewMenuVersionHandler creates a new MenuVersionHandler.
-func NewMenuVersionHandler(svc *service.CatalogService, authSvc AuthServiceInterface, metrics interface{}, tracer trace.Tracer) *MenuVersionHandler {
+func NewMenuVersionHandler(svc MenuVersionServiceInterface, authSvc AuthServiceInterface, metrics interface{}, tracer trace.Tracer) *MenuVersionHandler {
 	return &MenuVersionHandler{
-		service:  svc,
-		authSvc:  authSvc,
-		metrics:  metrics,
-		tracer:   tracer,
+		service: svc,
+		authSvc: authSvc,
+		metrics: metrics,
+		tracer:  tracer,
 	}
 }
 
@@ -52,7 +64,7 @@ func (h *MenuVersionHandler) SnapshotMenuVersion(c *fiber.Ctx) error {
 	var snapshot map[string]interface{}
 	if c.Request().Header.ContentLength() != 0 {
 		if err := c.BodyParser(&snapshot); err != nil {
-			return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": err.Error()})
+			return pmiddleware.RespondError(c, http.StatusBadRequest, err)
 		}
 	}
 
@@ -61,7 +73,7 @@ func (h *MenuVersionHandler) SnapshotMenuVersion(c *fiber.Ctx) error {
 
 	version, err := h.service.SnapshotMenuVersion(ctx, restaurantID, label, snapshot)
 	if err != nil {
-		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
 	}
 	return c.Status(http.StatusCreated).JSON(version)
 }
@@ -78,7 +90,7 @@ func (h *MenuVersionHandler) GetMenuVersionHistory(c *fiber.Ctx) error {
 
 	versions, err := h.service.GetMenuVersionHistory(ctx, restaurantID)
 	if err != nil {
-		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
 	}
 	return c.Status(http.StatusOK).JSON(fiber.Map{"data": versions})
 }
@@ -94,7 +106,7 @@ func (h *MenuVersionHandler) GetMenuVersion(c *fiber.Ctx) error {
 	ctx := c.Context()
 	version, err := h.service.GetMenuVersion(ctx, menuVersionID)
 	if err != nil {
-		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
 	}
 
 	return c.JSON(version)
@@ -111,7 +123,7 @@ func (h *MenuVersionHandler) PublishMenuVersion(c *fiber.Ctx) error {
 	ctx := c.Context()
 	version, err := h.service.PublishMenuVersion(ctx, menuVersionID)
 	if err != nil {
-		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
 	}
 
 	return c.JSON(version)
@@ -133,7 +145,7 @@ func (h *MenuVersionHandler) PreviewMenuVersion(c *fiber.Ctx) error {
 
 	preview, err := h.service.PreviewMenuVersion(ctx, menuVersionID)
 	if err != nil {
-		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
 	}
 	return c.Status(http.StatusOK).JSON(preview)
 }
@@ -148,7 +160,7 @@ func (h *MenuVersionHandler) GetInternalMenuSnapshot(c *fiber.Ctx) error {
 	defer span.End()
 	snapshot, err := h.service.GetMenuSnapshot(ctx, restaurantID)
 	if err != nil {
-		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
 	}
 	return c.Status(http.StatusOK).JSON(snapshot)
 }
@@ -160,7 +172,7 @@ func (h *MenuVersionHandler) GetInternalRestaurantOwner(c *fiber.Ctx) error {
 	defer span.End()
 	owner, err := h.service.GetRestaurantOwner(ctx, restaurantID)
 	if err != nil {
-		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
 	}
 	return c.Status(http.StatusOK).JSON(owner)
 }

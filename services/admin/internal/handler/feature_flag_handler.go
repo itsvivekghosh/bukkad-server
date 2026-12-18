@@ -2,6 +2,7 @@ package handler
 
 import (
 	"context"
+	pmiddleware "github.com/bhukkad/platform/middleware"
 	"net/http"
 
 	"github.com/bhukkad/admin/internal/model"
@@ -12,11 +13,11 @@ import (
 )
 
 type FeatureFlagHandler struct {
-	service *service.AdminService
+	service service.AdminServiceInterface
 	tracer  trace.Tracer
 }
 
-func NewFeatureFlagHandler(svc *service.AdminService, tracer trace.Tracer) *FeatureFlagHandler {
+func NewFeatureFlagHandler(svc service.AdminServiceInterface, tracer trace.Tracer) *FeatureFlagHandler {
 	return &FeatureFlagHandler{
 		service: svc,
 		tracer:  tracer,
@@ -51,7 +52,7 @@ func (h *FeatureFlagHandler) ListFeatureFlags(c *fiber.Ctx) error {
 
 	flags, _, err := h.service.GetFeatureFlags(c.Context(), filter)
 	if err != nil {
-		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
 	}
 	if flags == nil {
 		flags = []*model.FeatureFlag{}
@@ -68,7 +69,7 @@ func (h *FeatureFlagHandler) GetFeatureFlag(c *fiber.Ctx) error {
 
 	flag, err := h.service.GetFeatureFlag(c.Context(), name)
 	if err != nil {
-		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
 	}
 	if flag == nil {
 		return c.Status(http.StatusNotFound).JSON(fiber.Map{"error": "Feature flag not found"})
@@ -80,14 +81,14 @@ func (h *FeatureFlagHandler) GetFeatureFlag(c *fiber.Ctx) error {
 func (h *FeatureFlagHandler) CreateFeatureFlag(c *fiber.Ctx) error {
 	var req model.FeatureFlag
 	if err := c.BodyParser(&req); err != nil {
-		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusBadRequest, err)
 	}
 
 	_, span := h.startSpan(c.Context(), "CreateFeatureFlag")
 	defer span.End()
 
 	if err := h.service.CreateFeatureFlag(c.Context(), &req); err != nil {
-		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
 	}
 
 	return c.Status(http.StatusCreated).JSON(req)
@@ -97,7 +98,7 @@ func (h *FeatureFlagHandler) UpdateFeatureFlag(c *fiber.Ctx) error {
 	name := c.Params("name")
 	var req model.FeatureFlag
 	if err := c.BodyParser(&req); err != nil {
-		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusBadRequest, err)
 	}
 
 	req.Key = name
@@ -106,7 +107,7 @@ func (h *FeatureFlagHandler) UpdateFeatureFlag(c *fiber.Ctx) error {
 	defer span.End()
 
 	if err := h.service.UpdateFeatureFlag(c.Context(), &req); err != nil {
-		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
 	}
 
 	return c.Status(http.StatusOK).JSON(fiber.Map{"message": "Feature flag updated"})

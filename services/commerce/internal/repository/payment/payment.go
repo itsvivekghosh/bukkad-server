@@ -19,7 +19,7 @@ type Repository struct {
 }
 
 func New(db *database.Pool) *Repository {
-	return &Repository{db: db.Pool}
+	return &Repository{db: db.GetPool()}
 }
 
 func (r *Repository) CreatePayment(ctx context.Context, p *payment.Payment) (*payment.Payment, error) {

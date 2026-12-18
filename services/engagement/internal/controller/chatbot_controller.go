@@ -3,17 +3,18 @@ package controller
 import (
 	"github.com/bhukkad/engagement/internal/service"
 	"github.com/bhukkad/engagement/internal/service/ai"
+	pmiddleware "github.com/bhukkad/platform/middleware"
 	"github.com/gofiber/fiber/v2"
 	"github.com/google/uuid"
 )
 
 type ChatBotController struct {
-	service       *service.EngagementService
+	service       service.EngagementServiceInterface
 	supportBot    ai.SupportBotService
-	chatbotStream *service.ChatbotSSEHandler
+	chatbotStream service.ChatbotSSEHandlerInterface
 }
 
-func NewChatBotController(s *service.EngagementService, bot ai.SupportBotService, streamHandler *service.ChatbotSSEHandler) *ChatBotController {
+func NewChatBotController(s service.EngagementServiceInterface, bot ai.SupportBotService, streamHandler service.ChatbotSSEHandlerInterface) *ChatBotController {
 	return &ChatBotController{
 		service:       s,
 		supportBot:    bot,
@@ -39,12 +40,12 @@ func (c *ChatBotController) CreateSession(ctx *fiber.Ctx) error {
 		AgentID      string `json:"agent_id,omitempty"`
 	}
 	if err := ctx.BodyParser(&req); err != nil {
-		return ctx.Status(400).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(ctx, 400, err)
 	}
 
 	session, err := c.service.CreateChatSession(ctx.Context(), req.UserID, req.RestaurantID, req.AgentID)
 	if err != nil {
-		return ctx.Status(500).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(ctx, 500, err)
 	}
 
 	return ctx.Status(201).JSON(fiber.Map{
@@ -81,7 +82,7 @@ func (c *ChatBotController) SendMessage(ctx *fiber.Ctx) error {
 		Message string `json:"message" validate:"required"`
 	}
 	if err := ctx.BodyParser(&req); err != nil {
-		return ctx.Status(400).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(ctx, 400, err)
 	}
 
 	// Extract user ID from session or context
@@ -93,7 +94,7 @@ func (c *ChatBotController) SendMessage(ctx *fiber.Ctx) error {
 	// Process message through support bot
 	response, err := c.supportBot.ProcessMessage(ctx.Context(), sessionID, userID, req.Message)
 	if err != nil {
-		return ctx.Status(500).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(ctx, 500, err)
 	}
 
 	// Also save the message to chat history
@@ -116,7 +117,7 @@ func (c *ChatBotController) SendMessage(ctx *fiber.Ctx) error {
 func (c *ChatBotController) CloseSession(ctx *fiber.Ctx) error {
 	sessionID := ctx.Params("sessionId")
 	if err := c.service.CloseChatSession(ctx.Context(), sessionID); err != nil {
-		return ctx.Status(500).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(ctx, 500, err)
 	}
 	return ctx.JSON(fiber.Map{"message": "session closed", "session_id": sessionID})
 }

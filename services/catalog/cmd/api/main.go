@@ -6,8 +6,8 @@ import (
 	"database/sql"
 	"fmt"
 	pmiddleware "github.com/bhukkad/platform/middleware"
+	"github.com/bhukkad/platform/logger"
 	"github.com/bhukkad/platform/security"
-	"log/slog"
 	"os"
 	"os/signal"
 	"strings"
@@ -38,7 +38,6 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/common/expfmt"
 	"github.com/redis/go-redis/v9"
-	"go.uber.org/zap"
 )
 
 var db *database.Pool
@@ -71,6 +70,15 @@ func main() {
 
 	ctx := context.Background()
 
+	// Initialize logger
+	log := logger.New(logger.Config{
+		Level:       logger.LevelInfo,
+		Format:      "json",
+		Output:      "stdout",
+		ServiceName: "catalog-service",
+	})
+	defer log.Shutdown()
+
 	catalogMaxConns, catalogMinConns := platformdb.PoolBudgetFromEnv("DB_MAX_CONNS", 500, false)
 	poolConfig := database.Config{
 		Host:            getEnv("DB_HOST", "localhost"),
@@ -93,11 +101,16 @@ func main() {
 		if err == nil {
 			break
 		}
-		slog.Warn("db connect failed, retrying", "attempt", attempt, "error", err)
+		log.WarnContext(ctx, "db connect failed, retrying",
+			"attempt", attempt,
+			"error", err,
+		)
 		time.Sleep(2 * time.Second)
 	}
 	if err != nil {
-		slog.Error("db connect failed after retries", "error", err)
+		log.ErrorContext(ctx, "db connect failed after retries",
+			"error", err,
+		)
 		os.Exit(1)
 	}
 	defer db.Close()
@@ -141,10 +154,14 @@ func main() {
 		if replicaPool, err := database.NewPool(ctx, replicaCfg); err == nil {
 			searchDB = replicaPool
 			defer replicaPool.Close()
-			slog.Info("catalog search using read replica", "host", replicaHost)
+			log.InfoContext(ctx, "catalog search using read replica",
+				"host", replicaHost,
+			)
 			db.WithReplicaPool(replicaPool)
 		} else {
-			slog.Warn("failed to connect catalog read replica; falling back to primary", "error", err)
+			log.WarnContext(ctx, "failed to connect catalog read replica; falling back to primary",
+				"error", err,
+			)
 		}
 	}
 	searchRepo := repository.NewSearchRepository(searchDB)
@@ -162,10 +179,6 @@ func main() {
 	customizationOptionRepo := repository.NewCustomizationOptionRepository(db)
 	tenantRepo := repository.NewTenantRepository(db)
 	stockReservationRepo := repository.NewStockReservationRepository(db, redisClient)
-
-	// Initialize logger
-	logger, _ := zap.NewProduction()
-	defer logger.Sync()
 
 	// Initialize outbox for reliable event publishing
 	outboxRepo := outbox.NewSQLRepository(sqlDB)
@@ -209,7 +222,7 @@ func main() {
 		searchRepo,
 		deps,
 		kafkaProducer,
-		logger,
+		log,
 	)
 
 	// Only wire the presigner when storage is actually configured;
@@ -219,7 +232,9 @@ func main() {
 		if awsFactory, err := platformaws.NewClientFactoryFromEnv(ctx); err == nil {
 			catalogService.SetImagePresigner(awsFactory.S3(), getEnv("CATALOG_IMAGE_BUCKET", "catalog-images"))
 		} else {
-			slog.Warn("image presigner unavailable", "error", err)
+			log.WarnContext(ctx, "image presigner unavailable",
+				"error", err,
+			)
 		}
 	}
 
@@ -231,7 +246,9 @@ func main() {
 	issuer := os.Getenv("JWT_ISSUER")
 	audience := os.Getenv("JWT_AUDIENCE")
 	if err := auth.InitJWKSManager(jwksURL, issuer, audience); err != nil {
-		slog.Warn("failed to initialize JWKS manager", "error", err)
+		log.WarnContext(ctx, "failed to initialize JWKS manager",
+			"error", err,
+		)
 	}
 
 	// Real auth middleware (replaces stub)
@@ -244,17 +261,19 @@ func main() {
 		Environment:    "development",
 	})
 	if err != nil {
-		slog.Error("failed to setup tracing", "error", err)
+		log.ErrorContext(ctx, "failed to setup tracing",
+			"error", err,
+		)
 		os.Exit(1)
 	}
 	tracer := tracing.Tracer("catalog-service")
 
 	// Initialize handler
 	catalogHandler := handler.NewCatalogHandler(catalogService, authSvc, nil, tracer)
-	if os.Getenv("AUTHZ_ENABLED") == "true" {
-		catalogHandler.SetAuthzEngine(authz.NewPolicyEngine(authz.NewRedisPolicyStore(cacheRedisClient(redisClient))))
-		slog.Info("catalog ABAC authorization enabled (Redis policy store)")
-	}
+		if os.Getenv("AUTHZ_ENABLED") == "true" {
+			catalogHandler.SetAuthzEngine(authz.NewPolicyEngine(authz.NewRedisPolicyStore(cacheRedisClient(redisClient))))
+			log.InfoContext(ctx, "catalog ABAC authorization enabled (Redis policy store)")
+		}
 
 	app := fiber.New(fiber.Config{
 		Prefork:     false, // disabled: prefork multiplies pgx pools xN and re-executes main (extra listeners collide)
@@ -306,8 +325,10 @@ func main() {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
-		if err := warmCatalogCache(ctx, catalogService); err != nil {
-			slog.Warn("cache warming failed", "error", err)
+		if err := warmCatalogCache(ctx, log, catalogService); err != nil {
+			log.WarnContext(ctx, "cache warming failed",
+				"error", err,
+			)
 		}
 	}()
 
@@ -341,9 +362,13 @@ func main() {
 	app.Get("/internal/menu/snapshot", catalogHandler.InternalHandler.GetInternalMenuSnapshot)
 
 	go func() {
-		slog.Info("starting catalog", "port", "8101")
+		log.InfoContext(ctx, "starting catalog",
+			"port", "8101",
+		)
 		if err := app.Listen(":8101"); err != nil {
-			slog.Error("server failed", "error", err)
+			log.ErrorContext(ctx, "server failed",
+				"error", err,
+			)
 			os.Exit(1)
 		}
 	}()
@@ -352,7 +377,7 @@ func main() {
 	signal.Notify(quit, syscall.SIGINT, syscall.SIGTERM)
 	<-quit
 
-	slog.Info("shutting down catalog")
+	log.InfoContext(ctx, "shutting down catalog")
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	app.ShutdownWithContext(ctx)
@@ -388,15 +413,19 @@ func getEnvInt(key string, fallback int) int {
 
 // warmCatalogCache preloads frequently accessed data into the multi-level
 // cache to prevent cold-start stampedes at 100K TPS (Phase 2B).
-func warmCatalogCache(ctx context.Context, svc *service.CatalogService) error {
+func warmCatalogCache(ctx context.Context, log *logger.Logger, svc *service.CatalogService) error {
 	// Warm popular cuisines list
 	if _, err := svc.GetAllCuisines(ctx); err != nil {
-		slog.Warn("failed to warm cuisines cache", "error", err)
+		log.WarnContext(ctx, "failed to warm cuisines cache",
+			"error", err,
+		)
 	}
 	// Warm feed
 	if _, err := svc.GetFeed(ctx); err != nil {
-		slog.Warn("failed to warm feed cache", "error", err)
+		log.WarnContext(ctx, "failed to warm feed cache",
+			"error", err,
+		)
 	}
-	slog.Info("catalog cache warming complete")
+	log.InfoContext(ctx, "catalog cache warming complete")
 	return nil
 }
