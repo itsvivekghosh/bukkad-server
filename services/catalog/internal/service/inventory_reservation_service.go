@@ -10,7 +10,6 @@ import (
 	"github.com/bhukkad/catalog/internal/model"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"go.uber.org/zap"
 )
 
 // Inventory reservation operations
@@ -60,13 +59,17 @@ func (s *CatalogService) ReserveStockItems(ctx context.Context, items []model.St
 func (s *CatalogService) compensateReservations(ctx context.Context, held []reservationHold) {
 	for _, h := range held {
 		if err := s.inventoryRepo.ReleaseStock(ctx, h.menuItemID, h.quantity); err != nil {
-			s.logger.Error("reservation compensation release failed",
-				zap.Error(err), zap.String("menu_item_id", h.menuItemID.String()))
+			s.logger.ErrorContext(ctx, "reservation compensation release failed",
+				"error", err,
+				"menu_item_id", h.menuItemID.String(),
+			)
 		}
 		if h.reservationID != uuid.Nil {
 			if err := s.reservationRepo.MarkReleased(ctx, h.reservationID); err != nil {
-				s.logger.Error("reservation compensation mark released failed",
-					zap.Error(err), zap.String("reservation_id", h.reservationID.String()))
+				s.logger.ErrorContext(ctx, "reservation compensation mark released failed",
+					"error", err,
+					"reservation_id", h.reservationID.String(),
+				)
 			}
 		}
 	}
@@ -98,13 +101,17 @@ func (s *CatalogService) ExpireReservations(ctx context.Context) (int, error) {
 	count := 0
 	for _, reservation := range expired {
 		if err := s.inventoryRepo.ReleaseStock(ctx, reservation.MenuItemID, reservation.Quantity); err != nil {
-			s.logger.Error("failed to release stock for expired reservation",
-				zap.Error(err), zap.String("reservation_id", reservation.ID.String()))
+			s.logger.ErrorContext(ctx, "failed to release stock for expired reservation",
+				"error", err,
+				"reservation_id", reservation.ID.String(),
+			)
 			continue
 		}
 		if err := s.reservationRepo.MarkExpired(ctx, reservation.ID); err != nil {
-			s.logger.Error("failed to mark reservation expired",
-				zap.Error(err), zap.String("reservation_id", reservation.ID.String()))
+			s.logger.ErrorContext(ctx, "failed to mark reservation expired",
+				"error", err,
+				"reservation_id", reservation.ID.String(),
+			)
 			continue
 		}
 		count++

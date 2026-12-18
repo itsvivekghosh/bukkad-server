@@ -1,0 +1,188 @@
+# HA infrastructure overlay — standalone topology definition.
+# Usage with docker-compose.prod.yml in the target environment:
+#   1. Disable single-instance services in prod compose (postgres, redis, kafka, zookeeper)
+#      by using this file INSTEAD of their definitions (compose merge keeps same-named
+#      services; prefer `--profile ha` on prod services and `-f docker-compose.ha.yml`).
+#   2. Point apps at: PgBouncer -> haproxy:5000 (patroni leader), REDIS_SENTINEL_ADDRS,
+#      KAFKA_BROKERS=kafka-ha-1:9092,kafka-ha-2:9092,kafka-ha-3:9092
+# Validate (offline): docker compose -f docker-compose.ha.yml config
+# NOTE: pin all images by digest in the prod registry before use.
+
+x-postgres-env: &postgres-env
+  POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD required}
+  ETCD_HOSTS: etcd-ha-1:2379,etcd-ha-2:2379,etcd-ha-3:2379
+  PGPASSWORD_LIFETIME: "3650"
+  PGROOT: /var/lib/postgresql/data/pgroot
+
+services:
+  # --- etcd (Patroni DCS) ---
+  etcd-ha-1:
+    image: quay.io/coreos/etcd:v3.5.12
+    command: ["etcd", "--name=etcd-ha-1", "--initial-cluster=etcd-ha-1=http://etcd-ha-1:2380,etcd-ha-2=http://etcd-ha-2:2380,etcd-ha-3=http://etcd-ha-3:2380", "--initial-advertise-peer-urls=http://etcd-ha-1:2380", "--listen-peer-urls=http://0.0.0.0:2380", "--listen-client-urls=http://0.0.0.0:2379", "--advertise-client-urls=http://etcd-ha-1:2379", "--initial-cluster-state=new", "--enable-v2=true"]
+    volumes: ["etcd1_data:/etcd-data"]
+  etcd-ha-2:
+    image: quay.io/coreos/etcd:v3.5.12
+    command: ["etcd", "--name=etcd-ha-2", "--initial-cluster=etcd-ha-1=http://etcd-ha-1:2380,etcd-ha-2=http://etcd-ha-2:2380,etcd-ha-3=http://etcd-ha-3:2380", "--initial-advertise-peer-urls=http://etcd-ha-2:2380", "--listen-peer-urls=http://0.0.0.0:2380", "--listen-client-urls=http://0.0.0.0:2379", "--advertise-client-urls=http://etcd-ha-2:2379", "--initial-cluster-state=new", "--enable-v2=true"]
+    volumes: ["etcd2_data:/etcd-data"]
+  etcd-ha-3:
+    image: quay.io/coreos/etcd:v3.5.12
+    command: ["etcd", "--name=etcd-ha-3", "--initial-cluster=etcd-ha-1=http://etcd-ha-1:2380,etcd-ha-2=http://etcd-ha-2:2380,etcd-ha-3=http://etcd-ha-3:2380", "--initial-advertise-peer-urls=http://etcd-ha-3:2380", "--listen-peer-urls=http://0.0.0.0:2380", "--listen-client-urls=http://0.0.0.0:2379", "--advertise-client-urls=http://etcd-ha-3:2379", "--initial-cluster-state=new", "--enable-v2=true"]
+    volumes: ["etcd3_data:/etcd-data"]
+
+  # --- Patroni PostgreSQL (Spilo distribution) ---
+  patroni-1:
+    build:
+      context: ./infra/patroni
+    image: bhukkad-patroni:16
+    environment:
+      <<: *postgres-env
+      PATRONI_NAME: patroni-1
+      PATRONI_SCOPE: bhukkad-ha
+      ETCD_HOSTS: etcd-ha-1:2379,etcd-ha-2:2379,etcd-ha-3:2379
+      REPLICATION_PASSWORD: ${REPLICATION_PASSWORD:-replpass}
+    volumes: ["patroni1_data:/var/lib/postgresql/data"]
+    ports: ["8008:8008"]
+  patroni-2:
+    build:
+      context: ./infra/patroni
+    image: bhukkad-patroni:16
+    environment:
+      <<: *postgres-env
+      PATRONI_NAME: patroni-2
+      PATRONI_SCOPE: bhukkad-ha
+      ETCD_HOSTS: etcd-ha-1:2379,etcd-ha-2:2379,etcd-ha-3:2379
+      REPLICATION_PASSWORD: ${REPLICATION_PASSWORD:-replpass}
+    volumes: ["patroni2_data:/var/lib/postgresql/data"]
+    ports: ["8009:8008"]
+  patroni-3:
+    build:
+      context: ./infra/patroni
+    image: bhukkad-patroni:16
+    environment:
+      <<: *postgres-env
+      PATRONI_NAME: patroni-3
+      PATRONI_SCOPE: bhukkad-ha
+      ETCD_HOSTS: etcd-ha-1:2379,etcd-ha-2:2379,etcd-ha-3:2379
+      REPLICATION_PASSWORD: ${REPLICATION_PASSWORD:-replpass}
+    volumes: ["patroni3_data:/var/lib/postgresql/data"]
+    ports: ["8010:8008"]
+
+  # --- HAProxy in front of Patroni (primary :5000, replicas :5001) ---
+  haproxy-ha:
+    image: haproxy:2.8-alpine
+    command: haproxy -f /usr/local/etc/haproxy/haproxy.cfg
+    volumes:
+      - ./infra/haproxy/haproxy.cfg:/usr/local/etc/haproxy/haproxy.cfg:ro
+    ports: ["5500:5000", "5501:5001"]
+
+  # --- Redis master + 2 replicas + 3 sentinels ---
+  redis-ha-master:
+    image: redis:7-alpine
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 2s
+      timeout: 2s
+      retries: 15
+    command: ["redis-server", "--appendonly", "yes", "--requirepass", "${REDIS_PASSWORD:-}", "--masterauth", "${REDIS_PASSWORD:-}"]
+    volumes: ["redis_ha_data:/data"]
+  redis-ha-r1:
+    image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "yes", "--requirepass", "${REDIS_PASSWORD:-}", "--masterauth", "${REDIS_PASSWORD:-}", "--replicaof", "redis-ha-master", "6379"]
+    volumes: ["redis_r1_data:/data"]
+  redis-ha-r2:
+    image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "yes", "--requirepass", "${REDIS_PASSWORD:-}", "--masterauth", "${REDIS_PASSWORD:-}", "--replicaof", "redis-ha-master", "6379"]
+    volumes: ["redis_r2_data:/data"]
+  redis-sentinel-1:
+    image: redis:7-alpine
+    depends_on:
+      redis-ha-master:
+        condition: service_healthy
+    command: >
+      sh -c 'IP=$$(getent hosts redis-ha-master | cut -d" " -f1); sed "s/redis-ha-master/$$IP/" /etc/redis/sentinel.conf > /tmp/sentinel.conf; exec redis-sentinel /tmp/sentinel.conf'
+    volumes: ["./infra/redis/sentinel.conf:/etc/redis/sentinel.conf:ro"]
+    ports: ["26379:26379"]
+  redis-sentinel-2:
+    image: redis:7-alpine
+    depends_on:
+      redis-ha-master:
+        condition: service_healthy
+    command: >
+      sh -c 'IP=$$(getent hosts redis-ha-master | cut -d" " -f1); sed "s/redis-ha-master/$$IP/" /etc/redis/sentinel.conf > /tmp/sentinel.conf; exec redis-sentinel /tmp/sentinel.conf'
+    volumes: ["./infra/redis/sentinel.conf:/etc/redis/sentinel.conf:ro"]
+    ports: ["26380:26379"]
+  redis-sentinel-3:
+    image: redis:7-alpine
+    depends_on:
+      redis-ha-master:
+        condition: service_healthy
+    command: >
+      sh -c 'IP=$$(getent hosts redis-ha-master | cut -d" " -f1); sed "s/redis-ha-master/$$IP/" /etc/redis/sentinel.conf > /tmp/sentinel.conf; exec redis-sentinel /tmp/sentinel.conf'
+    volumes: ["./infra/redis/sentinel.conf:/etc/redis/sentinel.conf:ro"]
+    ports: ["26381:26379"]
+
+  # --- Kafka KRaft (3 brokers, no Zookeeper) ---
+  kafka-ha-1:
+    image: apache/kafka:3.7.0
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka-ha-1:9092
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka-ha-1:9093,2@kafka-ha-2:9093,3@kafka-ha-3:9093
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 3
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 3
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 2
+      CLUSTER_ID: "bhukkad-kraft-2026"
+    volumes: ["kafka1_data:/var/lib/kafka/data"]
+  kafka-ha-2:
+    image: apache/kafka:3.7.0
+    environment:
+      KAFKA_NODE_ID: 2
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka-ha-2:9092
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka-ha-1:9093,2@kafka-ha-2:9093,3@kafka-ha-3:9093
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 3
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 3
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 2
+      CLUSTER_ID: "bhukkad-kraft-2026"
+    volumes: ["kafka2_data:/var/lib/kafka/data"]
+  kafka-ha-3:
+    image: apache/kafka:3.7.0
+    environment:
+      KAFKA_NODE_ID: 3
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka-ha-3:9092
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka-ha-1:9093,2@kafka-ha-2:9093,3@kafka-ha-3:9093
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 3
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 3
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 2
+      CLUSTER_ID: "bhukkad-kraft-2026"
+    volumes: ["kafka3_data:/var/lib/kafka/data"]
+
+  # --- HashiCorp Vault (dev profile; prod = 3-5 node Raft + auto-unseal) ---
+  vault:
+    image: hashicorp/vault:1.17
+    profiles: ["devvault"]
+    command: ["server", "-dev", "-dev-root-token-id=${VAULT_ROOT_TOKEN:-root-token}", "-dev-listen-address=0.0.0.0:8200"]
+    ports: ["8200:8200"]
+    cap_add: [IPC_LOCK]
+
+volumes:
+  etcd1_data:
+  etcd2_data:
+  etcd3_data:
+  patroni1_data:
+  patroni2_data:
+  patroni3_data:
+  redis_ha_data:
+  redis_r1_data:
+  redis_r2_data:
+  kafka1_data:
+  kafka2_data:
+  kafka3_data:

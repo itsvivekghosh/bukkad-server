@@ -1,6 +1,7 @@
 package handler
 
 import (
+	pmiddleware "github.com/bhukkad/platform/middleware"
 	"net/http"
 
 	"github.com/bhukkad/admin/internal/service"
@@ -9,10 +10,10 @@ import (
 )
 
 type FraudRiskScoringHandler struct {
-	service *service.AdminService
+	service service.AdminServiceInterface
 }
 
-func NewFraudRiskScoringHandler(svc *service.AdminService) *FraudRiskScoringHandler {
+func NewFraudRiskScoringHandler(svc service.AdminServiceInterface) *FraudRiskScoringHandler {
 	return &FraudRiskScoringHandler{service: svc}
 }
 
@@ -37,7 +38,7 @@ func (h *FraudRiskScoringHandler) GetFraudScore(c *fiber.Ctx) error {
 	}
 	score, err := h.service.GetFraudScoreDetail(c.Context(), userID)
 	if err != nil {
-		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
 	}
 	factors := score.Factors
 	if factors == nil {

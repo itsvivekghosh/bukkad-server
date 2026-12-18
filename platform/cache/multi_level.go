@@ -37,8 +37,11 @@ func (m *MultiLevelCache) Get(ctx context.Context, key string, dest interface{},
 		return copyToDest(val, dest)
 	}
 	
-	// L2: Redis
-	valStr, err := m.l2.Get(ctx, key)
+	// L2: Redis (short timeout: a sick Redis must never stall a request;
+	// fall through to L3 compute instead of waiting out dial/read retries)
+	l2Ctx, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
+	valStr, err := m.l2.Get(l2Ctx, key)
+	cancel()
 	if err == nil {
 		atomic.AddInt64(&m.stats.l2Hits, 1)
 		// Populate L1
@@ -62,9 +65,11 @@ func (m *MultiLevelCache) Get(ctx context.Context, key string, dest interface{},
 	
 	atomic.AddInt64(&m.stats.l3Hits, 1)
 	
-	// Populate L1 and L2
+	// Populate L1 and L2 (L2 best-effort with short timeout)
 	m.l1.Set(key, loadedVal, time.Minute)
-	m.l2.Set(ctx, key, loadedVal, 5*time.Minute)
+	setCtx, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
+	_ = m.l2.Set(setCtx, key, loadedVal, 5*time.Minute)
+	cancel()
 	
 	// Copy to destination
 	return copyToDest(loadedVal, dest)

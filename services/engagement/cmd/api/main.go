@@ -5,9 +5,9 @@ import (
 	"database/sql"
 	platformmetrics "github.com/bhukkad/platform/metrics"
 	pmiddleware "github.com/bhukkad/platform/middleware"
+	"github.com/bhukkad/platform/logger"
 	platformRuntime "github.com/bhukkad/platform/runtime"
 	"github.com/bhukkad/platform/security"
-	"log/slog"
 	"os"
 	"os/signal"
 	"strings"
@@ -46,9 +46,18 @@ func main() {
 
 	ctx := context.Background()
 
+	// Initialize logger
+	log := logger.New(logger.Config{
+		Level:       logger.LevelInfo,
+		Format:      "json",
+		Output:      "stdout",
+		ServiceName: "engagement-service",
+	})
+	defer log.Shutdown()
+
 	dsn := os.Getenv("DATABASE_URL")
 	if dsn == "" {
-		slog.Error("DATABASE_URL is required")
+		log.ErrorContext(ctx, "DATABASE_URL is required")
 		os.Exit(1)
 	}
 	var err error
@@ -64,7 +73,7 @@ func main() {
 		ReadReplicaWeight: []int{1, 1, 1},
 	})
 	if err != nil {
-		slog.Error("failed to connect to database", "error", err)
+		log.ErrorContext(ctx, "failed to connect to database", "error", err)
 		os.Exit(1)
 	}
 	defer db.Close()
@@ -97,7 +106,7 @@ func main() {
 		audience = "bhukkad-api"
 	}
 	if err := auth.InitJWKSManager(jwksURL, issuer, audience); err != nil {
-		slog.Warn("failed to initialize JWKS manager at startup; will retry lazily on first authenticated request", "error", err)
+		log.WarnContext(ctx, "failed to initialize JWKS manager at startup; will retry lazily on first authenticated request", "error", err)
 	}
 
 	// Initialize outbox for reliable event publishing
@@ -270,7 +279,7 @@ func main() {
 	// Observability: tracing and metrics
 	_, obsShutdown, err := observability.SetupObservability("engagement-service", os.Getenv("OTLP_ENDPOINT"))
 	if err != nil {
-		slog.Error("failed to setup observability", "error", err)
+		log.ErrorContext(ctx, "failed to setup observability", "error", err)
 		os.Exit(1)
 	}
 	defer obsShutdown()
@@ -310,7 +319,7 @@ func main() {
 	listSupportTickets := func(c *fiber.Ctx) error {
 		tickets, err := engagementService.ListSupportTickets(c.Context())
 		if err != nil {
-			return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+			return pmiddleware.RespondError(c, 500, err)
 		}
 		return c.JSON(fiber.Map{"tickets": tickets})
 	}
@@ -322,14 +331,14 @@ func main() {
 			Subject string `json:"subject" binding:"required"`
 		}
 		if err := c.BodyParser(&req); err != nil {
-			return c.Status(400).JSON(fiber.Map{"error": err.Error()})
+			return pmiddleware.RespondError(c, 400, err)
 		}
 		if req.Subject == "" {
 			return c.Status(400).JSON(fiber.Map{"error": "subject is required"})
 		}
 		ticket, err := engagementService.CreateSupportTicket(c.Context(), req.UserID, req.Subject)
 		if err != nil {
-			return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+			return pmiddleware.RespondError(c, 500, err)
 		}
 		return c.Status(201).JSON(ticket)
 	}
@@ -344,7 +353,7 @@ func main() {
 			Template string `json:"template" validate:"required"`
 		}
 		if err := c.BodyParser(&req); err != nil {
-			return c.Status(400).JSON(fiber.Map{"error": err.Error()})
+			return pmiddleware.RespondError(c, 400, err)
 		}
 		if req.Channel == "" {
 			req.Channel = "email"
@@ -363,7 +372,7 @@ func main() {
 			CreatedAt: time.Now(),
 		})
 		if err != nil {
-			return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+			return pmiddleware.RespondError(c, 500, err)
 		}
 		return c.JSON(fiber.Map{"message": "notification sent"})
 	})
@@ -382,9 +391,9 @@ func main() {
 	})
 
 	go func() {
-		slog.Info("starting engagement service", "port", "8104")
+		log.InfoContext(ctx, "starting engagement service", "port", "8104")
 		if err := app.Listen(":8104"); err != nil {
-			slog.Error("server failed to start", "error", err)
+			log.ErrorContext(ctx, "server failed to start", "error", err)
 			os.Exit(1)
 		}
 	}()
@@ -393,7 +402,7 @@ func main() {
 	signal.Notify(quit, syscall.SIGINT, syscall.SIGTERM)
 	<-quit
 
-	slog.Info("shutting down engagement service...")
+	log.InfoContext(ctx, "shutting down engagement service...")
 	app.ShutdownWithTimeout(60 * time.Second)
 }
 

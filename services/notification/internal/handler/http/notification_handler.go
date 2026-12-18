@@ -1,11 +1,9 @@
 package http
 
 import (
-	"encoding/json"
-	"time"
-
 	"github.com/bhukkad/notification/internal/domain"
 	"github.com/bhukkad/notification/internal/service"
+	"github.com/bhukkad/platform/errors"
 	"github.com/gofiber/fiber/v2"
 	"github.com/google/uuid"
 )
@@ -18,118 +16,75 @@ func NewNotificationHandler(svc *service.NotificationService) *NotificationHandl
 	return &NotificationHandler{service: svc}
 }
 
-func (h *NotificationHandler) RegisterRoutes(router fiber.Router) {
-	api := router.Group("/api/v1/notifications")
-
+func (h *NotificationHandler) RegisterRoutes(app *fiber.App) {
+	api := app.Group("/api/v1/notifications")
 	api.Post("/", h.SendNotification)
-	api.Get("/", h.ListNotifications)
+	api.Post("/batch", h.SendBatchNotification)
 	api.Get("/:id", h.GetNotification)
-	api.Post("/batch", h.SendBatch)
+	api.Get("/", h.ListNotifications)
 
-	// Template management
-	templates := router.Group("/api/v1/templates")
+	templates := app.Group("/api/v1/templates")
 	templates.Post("/", h.CreateTemplate)
+	templates.Get("/:id", h.GetTemplate)
 	templates.Get("/", h.ListTemplates)
-	templates.Get("/:name", h.GetTemplate)
+	templates.Put("/:id", h.UpdateTemplate)
+	templates.Delete("/:id", h.DeleteTemplate)
 }
 
 func (h *NotificationHandler) SendNotification(c *fiber.Ctx) error {
 	var req domain.SendNotificationRequest
 	if err := c.BodyParser(&req); err != nil {
-		return c.Status(400).JSON(fiber.Map{"error": "Invalid request body"})
+		return errors.NewWithStatus(errors.CodeInvalidArgument, "invalid request body", 400, false)
 	}
+
 	if req.Recipient.ID == "" {
-		return c.Status(400).JSON(fiber.Map{"error": "recipient.id is required"})
-	}
-	if req.Channel == "" {
-		return c.Status(400).JSON(fiber.Map{"error": "channel is required"})
-	}
-	if req.Subject == "" {
-		return c.Status(400).JSON(fiber.Map{"error": "subject is required"})
-	}
-	if req.Body == "" {
-		return c.Status(400).JSON(fiber.Map{"error": "body is required"})
-	}
-	// domain.Recipient has no Type field; validate the wire-level
-	// recipient.type when clients send it.
-	var raw struct {
-		Recipient struct {
-			Type string `json:"type"`
-		} `json:"recipient"`
-	}
-	_ = json.Unmarshal(c.Body(), &raw)
-	switch raw.Recipient.Type {
-	case "", "user", "phone", "email", "device_token":
-	default:
-		return c.Status(400).JSON(fiber.Map{"error": "invalid recipient type"})
+		req.Recipient.ID = uuid.NewString()
 	}
 
-	notification := &domain.Notification{
-		ID:        uuid.New(),
-		Type:      req.Type,
-		Channel:   req.Channel,
-		Subject:   req.Subject,
-		Body:      req.Body,
-		Template:  req.Template,
-		Data:      req.Data,
-		Recipient: req.Recipient,
-		Status:    domain.StatusPending,
-		CreatedAt: time.Now(),
+	notification, err := h.service.Send(c.Context(), &req)
+	if err != nil {
+		return err
 	}
 
-	if err := h.service.Send(c.Context(), notification); err != nil {
-		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
-	}
-
-	return c.Status(201).JSON(fiber.Map{
+	return c.Status(fiber.StatusAccepted).JSON(fiber.Map{
 		"id":      notification.ID,
 		"status":  notification.Status,
-		"message": "Notification sent",
+		"message": "notification queued for delivery",
 	})
 }
 
-func (h *NotificationHandler) SendBatch(c *fiber.Ctx) error {
+func (h *NotificationHandler) SendBatchNotification(c *fiber.Ctx) error {
 	var req domain.SendBatchRequest
 	if err := c.BodyParser(&req); err != nil {
-		return c.Status(400).JSON(fiber.Map{"error": "Invalid request body"})
+		return errors.NewWithStatus(errors.CodeInvalidArgument, "invalid request body", 400, false)
 	}
 
-	notifications := make([]*domain.Notification, len(req.Notifications))
-	for i, n := range req.Notifications {
-		notifications[i] = &domain.Notification{
-			ID:        uuid.New(),
-			Type:      n.Type,
-			Channel:   n.Channel,
-			Subject:   n.Subject,
-			Body:      n.Body,
-			Template:  n.Template,
-			Data:      n.Data,
-			Recipient: n.Recipient,
-			Status:    domain.StatusPending,
-			CreatedAt: time.Now(),
+	for i := range req.Notifications {
+		if req.Notifications[i].Recipient.ID == "" {
+			req.Notifications[i].Recipient.ID = uuid.NewString()
 		}
 	}
 
-	if err := h.service.SendBatch(c.Context(), notifications); err != nil {
-		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+	notifications, err := h.service.SendBatch(c.Context(), &req)
+	if err != nil {
+		return err
 	}
 
-	return c.Status(201).JSON(fiber.Map{
-		"sent":    len(notifications),
-		"message": "Batch sent successfully",
+	return c.Status(fiber.StatusAccepted).JSON(fiber.Map{
+		"count":   len(notifications),
+		"message": "notifications queued for delivery",
 	})
 }
 
 func (h *NotificationHandler) GetNotification(c *fiber.Ctx) error {
-	idStr := c.Params("id")
-	id, err := uuid.Parse(idStr)
-	if err != nil {
-		return c.Status(400).JSON(fiber.Map{"error": "Invalid notification ID"})
+	id := c.Params("id")
+	if id == "" {
+		return errors.NewWithStatus(errors.CodeInvalidArgument, "notification ID is required", 400, false)
 	}
 
-	notification, err := h.service.Get(c.Context(), id)
+	notification, err := h.service.GetNotification(c.Context(), id)
 	if err != nil {
-		return c.Status(404).JSON(fiber.Map{"error": "Notification not found"})
+		return errors.NewWithStatus(errors.CodeNotFound, "notification not found", 404, false)
 	}
 
 	return c.JSON(notification)
@@ -138,44 +93,105 @@ func (h *NotificationHandler) GetNotification(c *fiber.Ctx) error {
 func (h *NotificationHandler) ListNotifications(c *fiber.Ctx) error {
 	var filter domain.NotificationFilter
 	if err := c.QueryParser(&filter); err != nil {
-		return c.Status(400).JSON(fiber.Map{"error": "Invalid filter"})
+		return errors.NewWithStatus(errors.CodeInvalidArgument, "invalid query parameters", 400, false)
 	}
 
-	notifications, total, err := h.service.List(c.Context(), &filter)
+	if filter.Limit <= 0 {
+		filter.Limit = 20
+	}
+	if filter.Limit > 100 {
+		filter.Limit = 100
+	}
+
+	notifications, total, err := h.service.ListNotifications(c.Context(), filter)
 	if err != nil {
-		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+		return err
 	}
 
 	return c.JSON(fiber.Map{
 		"data":  notifications,
 		"total": total,
+		"limit": filter.Limit,
+		"offset": filter.Offset,
 	})
 }
 
 func (h *NotificationHandler) CreateTemplate(c *fiber.Ctx) error {
-	var template domain.Template
-	if err := c.BodyParser(&template); err != nil {
-		return c.Status(400).JSON(fiber.Map{"error": "Invalid template"})
+	var tmpl domain.Template
+	if err := c.BodyParser(&tmpl); err != nil {
+		return errors.NewWithStatus(errors.CodeInvalidArgument, "invalid request body", 400, false)
 	}
 
-	if err := h.service.CreateTemplate(c.Context(), &template); err != nil {
-		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+	if err := h.service.CreateTemplate(c.Context(), &tmpl); err != nil {
+		return err
 	}
 
-	return c.Status(201).JSON(template)
+	return c.Status(fiber.StatusCreated).JSON(tmpl)
 }
 
 func (h *NotificationHandler) GetTemplate(c *fiber.Ctx) error {
-	name := c.Params("name")
-	template, err := h.service.GetTemplate(c.Context(), name)
-	if err != nil {
-		return c.Status(404).JSON(fiber.Map{"error": "Template not found"})
+	id := c.Params("id")
+	if id == "" {
+		return errors.NewWithStatus(errors.CodeInvalidArgument, "template ID is required", 400, false)
 	}
 
-	return c.JSON(template)
+	tmpl, err := h.service.GetTemplate(c.Context(), id)
+	if err != nil {
+		return errors.NewWithStatus(errors.CodeNotFound, "template not found", 404, false)
+	}
+
+	return c.JSON(tmpl)
 }
 
 func (h *NotificationHandler) ListTemplates(c *fiber.Ctx) error {
-	// Implementation would go here
-	return c.JSON(fiber.Map{"templates": []string{}})
+	channel := c.Query("channel")
+	limit := c.QueryInt("limit", 20)
+	offset := c.QueryInt("offset", 0)
+
+	if limit > 100 {
+		limit = 100
+	}
+
+	templates, err := h.service.ListTemplates(c.Context(), domain.ChannelType(channel), limit, offset)
+	if err != nil {
+		return err
+	}
+
+	return c.JSON(fiber.Map{
+		"data":   templates,
+		"limit":  limit,
+		"offset": offset,
+	})
+}
+
+func (h *NotificationHandler) UpdateTemplate(c *fiber.Ctx) error {
+	id := c.Params("id")
+	if id == "" {
+		return errors.NewWithStatus(errors.CodeInvalidArgument, "template ID is required", 400, false)
+	}
+
+	var tmpl domain.Template
+	if err := c.BodyParser(&tmpl); err != nil {
+		return errors.NewWithStatus(errors.CodeInvalidArgument, "invalid request body", 400, false)
+	}
+
+	tmpl.ID, _ = uuid.Parse(id)
+	if err := h.service.UpdateTemplate(c.Context(), &tmpl); err != nil {
+		return err
+	}
+
+	return c.JSON(tmpl)
+}
+
+func (h *NotificationHandler) DeleteTemplate(c *fiber.Ctx) error {
+	id := c.Params("id")
+	if id == "" {
+		return errors.NewWithStatus(errors.CodeInvalidArgument, "template ID is required", 400, false)
+	}
+
+	if err := h.service.DeleteTemplate(c.Context(), id); err != nil {
+		return err
+	}
+
+	return c.SendStatus(fiber.StatusNoContent)
 }

@@ -13,10 +13,10 @@ import (
 )
 
 type TenantHandler struct {
-	platformService *service.PlatformService
+	platformService service.PlatformServiceInterface
 }
 
-func NewTenantHandler(platformService *service.PlatformService) *TenantHandler {
+func NewTenantHandler(platformService service.PlatformServiceInterface) *TenantHandler {
 	return &TenantHandler{platformService: platformService}
 }
 

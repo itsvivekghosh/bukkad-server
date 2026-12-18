@@ -3,6 +3,7 @@ package operations
 import (
 	"bytes"
 	"encoding/json"
+	pmiddleware "github.com/bhukkad/platform/middleware"
 	"net/http"
 	"os"
 	"strconv"
@@ -16,10 +17,10 @@ import (
 )
 
 type OperationsHandler struct {
-	service *service.AdminService
+	service service.AdminServiceInterface
 }
 
-func NewOperationsHandler(svc *service.AdminService) *OperationsHandler {
+func NewOperationsHandler(svc service.AdminServiceInterface) *OperationsHandler {
 	return &OperationsHandler{
 		service: svc,
 	}
@@ -50,7 +51,7 @@ func (h *OperationsHandler) GetDashboard(c *fiber.Ctx) error {
 
 	dashboard, err := h.service.GetDashboard(ctx)
 	if err != nil {
-		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
 	}
 	return c.Status(http.StatusOK).JSON(dashboard)
 }
@@ -58,14 +59,14 @@ func (h *OperationsHandler) GetDashboard(c *fiber.Ctx) error {
 func (h *OperationsHandler) GetFraudEvents(c *fiber.Ctx) error {
 	var filter model.AdminFraudEventFilter
 	if err := c.QueryParser(&filter); err != nil {
-		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusBadRequest, err)
 	}
 
 	ctx := c.Context()
 
 	events, total, err := h.service.ListFraudEvents(ctx, filter)
 	if err != nil {
-		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
 	}
 	if events == nil {
 		events = []*model.FraudEvent{}
@@ -82,14 +83,14 @@ func (h *OperationsHandler) GetFraudEvents(c *fiber.Ctx) error {
 func (h *OperationsHandler) GetRevenue(c *fiber.Ctx) error {
 	var filter model.RevenueFilter
 	if err := c.QueryParser(&filter); err != nil {
-		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusBadRequest, err)
 	}
 
 	ctx := c.Context()
 
 	revenue, err := h.service.GetRevenueData(ctx, filter)
 	if err != nil {
-		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
 	}
 	return c.Status(http.StatusOK).JSON(revenue)
 }
@@ -108,7 +109,7 @@ func (h *OperationsHandler) RunSettlements(c *fiber.Ctx) error {
 	createBody, _ := json.Marshal(fiber.Map{"run_date": runDate})
 	createReq, err := http.NewRequestWithContext(ctx, http.MethodPost, base+"/api/v1/settlements/runs", bytes.NewReader(createBody))
 	if err != nil {
-		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
 	}
 	createReq.Header.Set("Content-Type", "application/json")
 	if h := platformhttp.ServiceAuthHeader("COMMERCE_SERVICE_TOKEN", c.Get("Authorization")); h != "" {
@@ -133,7 +134,7 @@ func (h *OperationsHandler) RunSettlements(c *fiber.Ctx) error {
 	}
 	processReq, err := http.NewRequestWithContext(ctx, http.MethodPost, base+"/api/v1/settlements/runs/"+strconv.FormatInt(run.ID, 10)+"/process", nil)
 	if err != nil {
-		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
 	}
 	if h := platformhttp.ServiceAuthHeader("COMMERCE_SERVICE_TOKEN", c.Get("Authorization")); h != "" {
 		processReq.Header.Set("Authorization", h)
@@ -156,7 +157,7 @@ func (h *OperationsHandler) GetAdminOrders(c *fiber.Ctx) error {
 	pageSize := c.QueryInt("pageSize", 20)
 	orders, total, err := h.service.ListAdminOrders(ctx, page, pageSize, c.Query("status"))
 	if err != nil {
-		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
 	}
 	return c.Status(http.StatusOK).JSON(fiber.Map{"data": orders, "total": total, "page": page, "size": pageSize})
 }
@@ -171,7 +172,7 @@ func (h *OperationsHandler) TestNotification(c *fiber.Ctx) error {
 	body := c.Body()
 	req, err := http.NewRequestWithContext(c.Context(), http.MethodPost, strings.TrimRight(base, "/")+"/api/v1/notifications/test", bytes.NewReader(body))
 	if err != nil {
-		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
 	}
 	req.Header.Set("Content-Type", "application/json")
 	if h := platformhttp.ServiceAuthHeader("ENGAGEMENT_SERVICE_TOKEN", c.Get("Authorization")); h != "" {
@@ -205,7 +206,7 @@ func (h *OperationsHandler) ModerateReview(c *fiber.Ctx) error {
 	}
 	req, err := http.NewRequestWithContext(c.Context(), http.MethodPut, strings.TrimRight(base, "/")+path, bytes.NewReader(c.Body()))
 	if err != nil {
-		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
 	}
 	req.Header.Set("Content-Type", "application/json")
 	if h := platformhttp.ServiceAuthHeader("CATALOG_SERVICE_TOKEN", c.Get("Authorization")); h != "" {
@@ -233,7 +234,7 @@ func (h *OperationsHandler) ProxyCities(c *fiber.Ctx) error {
 	}
 	req, err := http.NewRequestWithContext(c.Context(), c.Method(), strings.TrimRight(base, "/")+path, bytes.NewReader(c.Body()))
 	if err != nil {
-		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
 	}
 	req.Header.Set("Content-Type", "application/json")
 	if h := platformhttp.ServiceAuthHeader("IDENTITY_SERVICE_TOKEN", c.Get("Authorization")); h != "" {

@@ -43,15 +43,32 @@ type MenuItemPrice struct {
 
 // Repository is the main repository struct that holds the database connection.
 type Repository struct {
-	db *pgxpool.Pool
+	db       *pgxpool.Pool
+	readPool *pgxpool.Pool
 }
 
 // New creates a new Repository instance.
 func New(db *database.Pool) *Repository {
-	return &Repository{db: db.Pool}
+	return &Repository{
+		db:       db.GetPool(),
+		readPool: db.GetReadPool(),
+	}
 }
 
 // withTimeout returns a copy of ctx with a 5s query deadline applied to every database call.
 func (r *Repository) withTimeout(ctx context.Context) (context.Context, context.CancelFunc) {
 	return context.WithTimeout(ctx, defaultQueryTimeout)
+}
+
+// getReadQuerier returns a querier for read operations (uses read replica if available)
+func (r *Repository) getReadQuerier() querier {
+	if r.readPool != nil {
+		return r.readPool
+	}
+	return r.db
+}
+
+// getWriteQuerier returns a querier for write operations (always uses primary)
+func (r *Repository) getWriteQuerier() querier {
+	return r.db
 }

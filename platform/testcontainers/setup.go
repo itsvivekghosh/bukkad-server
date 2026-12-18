@@ -2,6 +2,7 @@ package testcontainers
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"sort"
@@ -20,7 +21,9 @@ import (
 	"github.com/testcontainers/testcontainers-go/wait"
 )
 
-// TestContainers holds all test containers for integration tests
+// TestContainers holds whichever test containers were started. Use the
+// granular constructors (NewPostgresOnly, ...) to avoid paying for
+// Kafka when a test only needs PostgreSQL/Redis.
 type TestContainers struct {
 	Postgres *tcPostgres.PostgresContainer
 	Redis    *tcRedis.RedisContainer
@@ -30,84 +33,82 @@ type TestContainers struct {
 	RedisClient  *redis.Client
 	KafkaReader  *kafka.Reader
 	KafkaWriter  *kafka.Writer
+
 	// MigrationDirs optionally lists directories containing *.sql files to
 	// execute in lexical order from SetupSchema.
 	MigrationDirs []string
 }
 
-// NewTestContainers creates and starts all test containers
-func NewTestContainers(ctx context.Context, t *testing.T) *TestContainers {
+func disableRyuk() {
+	// Ryuk (reaper) costs an extra image pull; every container here is
+	// terminated explicitly in Cleanup. CI can re-enable by setting
+	// TESTCONTAINERS_RYUK_DISABLED=false.
+	if _, ok := os.LookupEnv("TESTCONTAINERS_RYUK_DISABLED"); !ok {
+		_ = os.Setenv("TESTCONTAINERS_RYUK_DISABLED", "true")
+	}
+}
+
+func (tc *TestContainers) startPostgres(ctx context.Context, t *testing.T) {
 	t.Helper()
-
-	tc := &TestContainers{}
-
-	// Start PostgreSQL container
 	pgContainer, err := tcPostgres.Run(ctx,
-		"postgres:16-alpine",
+		"postgres:15-alpine",
 		tcPostgres.WithDatabase("bhukkad_test"),
 		tcPostgres.WithUsername("test"),
 		tcPostgres.WithPassword("test"),
 		testcontainers.WithWaitStrategy(
 			wait.ForLog("database system is ready to accept connections").
 				WithOccurrence(2).
-				WithStartupTimeout(30*time.Second),
+				WithStartupTimeout(envDuration("TESTCONTAINERS_STARTUP_TIMEOUT", 30*time.Second)),
 		),
 	)
 	require.NoError(t, err)
 	tc.Postgres = pgContainer
 
-	// Start Redis container
-	redisContainer, err := tcRedis.Run(ctx,
-		"redis:7-alpine",
-		testcontainers.WithEnv(map[string]string{"REDIS_PASSWORD": "test"}),
-		testcontainers.WithWaitStrategy(
-			wait.ForLog("Ready to accept connections").
-				WithStartupTimeout(30*time.Second),
-		),
-	)
-	require.NoError(t, err)
-	tc.Redis = redisContainer
-
-	// Start Kafka container
-	kafkaContainer, err := tcKafka.Run(ctx,
-		"confluentinc/cp-kafka:7.5.0",
-		testcontainers.WithEnv(map[string]string{
-			"KAFKA_BROKER_ID":           "1",
-			"KAFKA_ZOOKEEPER_CONNECT":   "zookeeper:2181",
-			"KAFKA_ADVERTISED_LISTENERS": "PLAINTEXT://localhost:9092",
-			"KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR": "1",
-		}),
-		testcontainers.WithWaitStrategy(
-			wait.ForLog("Kafka Server started").
-				WithStartupTimeout(60*time.Second),
-		),
-	)
-	require.NoError(t, err)
-	tc.Kafka = kafkaContainer
-
-	// Connect to PostgreSQL
 	pgConnStr, err := pgContainer.ConnectionString(ctx, "sslmode=disable")
 	require.NoError(t, err)
-
 	pgPool, err := pgxpool.New(ctx, pgConnStr)
 	require.NoError(t, err)
 	require.NoError(t, pgPool.Ping(ctx))
 	tc.PostgresPool = pgPool
+}
 
-	// Connect to Redis
-	redisAddr, err := redisContainer.ConnectionString(ctx)
+func (tc *TestContainers) startRedis(ctx context.Context, t *testing.T) {
+	t.Helper()
+	redisContainer, err := tcRedis.Run(ctx, "redis:7-alpine")
 	require.NoError(t, err)
+	tc.Redis = redisContainer
+
+	// ConnectionString already carries host:port (mapped). No password:
+	// the module starts redis without requirepass unless configured.
+	addr, err := redisContainer.Host(ctx)
+	require.NoError(t, err)
+	port, err := redisContainer.MappedPort(ctx, "6379")
+	require.NoError(t, err)
+
 	redisClient := redis.NewClient(&redis.Options{
-		Addr:     redisAddr,
-		Password: "test",
-		DB:       0,
+		Addr: fmt.Sprintf("%s:%s", addr, port.Port()),
+		DB:   0,
 	})
 	require.NoError(t, redisClient.Ping(ctx).Err())
 	tc.RedisClient = redisClient
+}
 
-	// Connect to Kafka
+func (tc *TestContainers) startKafka(ctx context.Context, t *testing.T) {
+	t.Helper()
+	// NOTE: the testcontainers kafka module configures KRaft itself for
+	// confluentinc/cp-kafka (listeners, controller quorum, storage
+	// format). Do NOT set KAFKA_LISTENERS/KAFKA_ZOOKEEPER_CONNECT here:
+	// overriding them breaks the module's advertised-listener wiring.
+	kafkaContainer, err := tcKafka.Run(ctx,
+		"confluentinc/cp-kafka:7.5.0",
+		tcKafka.WithClusterID("bhukkad-test-cluster"),
+	)
+	require.NoError(t, err)
+	tc.Kafka = kafkaContainer
+
 	brokers, err := kafkaContainer.Brokers(ctx)
 	require.NoError(t, err)
+	require.NotEmpty(t, brokers)
 
 	tc.KafkaReader = kafka.NewReader(kafka.ReaderConfig{
 		Brokers:  brokers,
@@ -116,50 +117,154 @@ func NewTestContainers(ctx context.Context, t *testing.T) *TestContainers {
 		MinBytes: 1,
 		MaxBytes: 10e6,
 	})
-
 	tc.KafkaWriter = &kafka.Writer{
 		Addr:     kafka.TCP(brokers...),
 		Topic:    "test-topic",
 		Balancer: &kafka.LeastBytes{},
 	}
+	tc.createTestTopic(ctx, t, brokers[0])
+}
 
+// createTestTopic explicitly creates the default test topic. The
+// testcontainers Kafka module runs KRaft with topic auto-creation
+// disabled, so writing to a non-existent topic fails with
+// UNKNOWN_TOPIC_OR_PARTITION unless it is created first.
+func (tc *TestContainers) createTestTopic(ctx context.Context, t *testing.T, broker string) {
+	t.Helper()
+	deadline := time.Now().Add(envDuration("TESTCONTAINERS_STARTUP_TIMEOUT", 30*time.Second))
+	var lastErr error
+	for time.Now().Before(deadline) {
+		conn, err := kafka.DialContext(ctx, "tcp", broker)
+		if err != nil {
+			lastErr = err
+			time.Sleep(time.Second)
+			continue
+		}
+		_ = conn.SetDeadline(time.Now().Add(10 * time.Second))
+		err = conn.CreateTopics(kafka.TopicConfig{
+			Topic:             "test-topic",
+			NumPartitions:     1,
+			ReplicationFactor: 1,
+		})
+		_ = conn.Close()
+		if err == nil {
+			return
+		}
+		// TopicExists is acceptable — another test/helper already made it.
+		if strings.Contains(err.Error(), "already exists") {
+			return
+		}
+		lastErr = err
+		time.Sleep(time.Second)
+	}
+	t.Logf("warning: could not create test-topic (%v); tests using KafkaWriter may fail", lastErr)
+}
+
+// NewTestContainers creates and starts all three containers (PostgreSQL,
+// Redis, Kafka). Prefer the granular constructors in tests that do not
+// need every dependency — Kafka alone takes most of the startup time.
+func NewTestContainers(ctx context.Context, t *testing.T) *TestContainers {
+	t.Helper()
+	RequireDocker(t)
+	disableRyuk()
+
+	tc := &TestContainers{}
+	tc.startPostgres(ctx, t)
+	tc.startRedis(ctx, t)
+	tc.startKafka(ctx, t)
 	return tc
 }
 
-// Cleanup stops all containers and closes connections
+// NewPostgresOnly starts only PostgreSQL.
+func NewPostgresOnly(ctx context.Context, t *testing.T) *TestContainers {
+	t.Helper()
+	RequireDocker(t)
+	disableRyuk()
+	tc := &TestContainers{}
+	tc.startPostgres(ctx, t)
+	return tc
+}
+
+// NewRedisOnly starts only Redis.
+func NewRedisOnly(ctx context.Context, t *testing.T) *TestContainers {
+	t.Helper()
+	RequireDocker(t)
+	disableRyuk()
+	tc := &TestContainers{}
+	tc.startRedis(ctx, t)
+	return tc
+}
+
+// NewKafkaOnly starts only Kafka (KRaft mode, no Zookeeper).
+func NewKafkaOnly(ctx context.Context, t *testing.T) *TestContainers {
+	t.Helper()
+	RequireDocker(t)
+	disableRyuk()
+	tc := &TestContainers{}
+	tc.startKafka(ctx, t)
+	return tc
+}
+
+// Cleanup stops all started containers and closes connections.
 func (tc *TestContainers) Cleanup(ctx context.Context) {
+	if tc == nil {
+		return
+	}
 	if tc.KafkaWriter != nil {
-		tc.KafkaWriter.Close()
+		_ = tc.KafkaWriter.Close()
 	}
 	if tc.KafkaReader != nil {
-		tc.KafkaReader.Close()
+		_ = tc.KafkaReader.Close()
 	}
 	if tc.RedisClient != nil {
-		tc.RedisClient.Close()
+		_ = tc.RedisClient.Close()
 	}
 	if tc.PostgresPool != nil {
 		tc.PostgresPool.Close()
 	}
+	// Terminate in reverse startup order; errors are non-fatal here
+	// (best-effort teardown) but containers must not leak on success paths.
 	if tc.Kafka != nil {
-		tc.Kafka.Terminate(ctx)
+		_ = tc.Kafka.Terminate(ctx)
 	}
 	if tc.Redis != nil {
-		tc.Redis.Terminate(ctx)
+		_ = tc.Redis.Terminate(ctx)
 	}
 	if tc.Postgres != nil {
-		tc.Postgres.Terminate(ctx)
+		_ = tc.Postgres.Terminate(ctx)
 	}
 }
 
-// TruncateTables truncates all tables in the test database
+// TruncateTables truncates every user table in the test database
+// (discovered dynamically — no hardcoded, possibly-missing table list).
 func (tc *TestContainers) TruncateTables(ctx context.Context) {
-	tables := []string{
-		"users", "sessions", "tenants", "restaurants", "menu_items",
-		"orders", "order_items", "payments", "wallets", "notifications",
-		"posts", "comments", "likes", "referrals", "audit_logs",
+	if tc.PostgresPool == nil {
+		return
 	}
+	rows, err := tc.PostgresPool.Query(ctx, `
+		SELECT tablename FROM pg_tables
+		WHERE schemaname = 'public' AND tablename NOT LIKE 'pg_%'`)
+	if err != nil {
+		return
+	}
+	defer rows.Close()
+
+	var tables []string
+	for rows.Next() {
+		var table string
+		if err := rows.Scan(&table); err == nil {
+			tables = append(tables, table)
+		}
+	}
+	_ = rows.Err()
+	// Close rows before running TRUNCATE on the same pool connection set.
+	rows.Close()
+
 	for _, table := range tables {
-		tc.PostgresPool.Exec(ctx, "TRUNCATE TABLE "+table+" CASCADE")
+		// Table names come from pg_tables (trusted metadata), but quote
+		// defensively with double quotes.
+		quoted := `"` + strings.ReplaceAll(table, `"`, `""`) + `"`
+		_, _ = tc.PostgresPool.Exec(ctx, "TRUNCATE TABLE "+quoted+" RESTART IDENTITY CASCADE")
 	}
 }
 
@@ -188,7 +293,7 @@ func (tc *TestContainers) SetupSchema(ctx context.Context) error {
 			return err
 		}
 		if _, err := tc.PostgresPool.Exec(ctx, string(content)); err != nil {
-			return err
+			return fmt.Errorf("%s: %w", file, err)
 		}
 	}
 	return nil

@@ -42,18 +42,11 @@ func NewLoggerWithHandler(h slog.Handler) *Logger {
 	return &Logger{logger: slog.New(h)}
 }
 
-// Log records an audit event. details are sanitized: keys containing
-// password/token/secret are redacted before logging.
+// Log records an audit event. details are sanitized: sensitive keys are
+// redacted recursively (including nested maps/slices) and obvious secret
+// patterns in string values are redacted.
 func (a *Logger) Log(ctx context.Context, action, userID string, details map[string]any) {
-	clean := make(map[string]any, len(details)+4)
-	for k, v := range details {
-		lk := strings.ToLower(k)
-		if strings.Contains(lk, "password") || strings.Contains(lk, "token") || strings.Contains(lk, "secret") {
-			clean[k] = "[REDACTED]"
-			continue
-		}
-		clean[k] = v
-	}
+	clean := redactAuditDetails(details)
 	a.logger.Info("audit_event",
 		slog.String("event_type", "audit"),
 		slog.String("action", action),
@@ -62,4 +55,74 @@ func (a *Logger) Log(ctx context.Context, action, userID string, details map[str
 		slog.String("request_id", logger.GetCorrelationID(ctx)),
 		slog.Any("details", clean),
 	)
+}
+
+var auditSensitiveKeyParts = []string{
+	"password", "passwd", "token", "secret", "authorization", "cookie",
+	"api_key", "apikey", "private_key", "credit_card", "card_number",
+	"cvv", "ssn", "account_number", "iban",
+}
+
+func isSensitiveAuditKey(key string) bool {
+	lower := strings.ToLower(key)
+	for _, part := range auditSensitiveKeyParts {
+		if strings.Contains(lower, part) {
+			return true
+		}
+	}
+	return false
+}
+
+func redactAuditDetails(details map[string]any) map[string]any {
+	clean := make(map[string]any, len(details)+4)
+	for k, v := range details {
+		clean[k] = redactAuditValue(k, v)
+	}
+	return clean
+}
+
+func redactAuditValue(key string, value any) any {
+	if isSensitiveAuditKey(key) {
+		return "[REDACTED]"
+	}
+	switch v := value.(type) {
+	case map[string]any:
+		return redactAuditDetails(v)
+	case map[string]string:
+		result := make(map[string]string, len(v))
+		for k, val := range v {
+			result[k] = redactAuditString(k, val)
+		}
+		return result
+	case []any:
+		result := make([]any, len(v))
+		for i, item := range v {
+			result[i] = redactAuditValue("", item)
+		}
+		return result
+	case []string:
+		result := make([]string, len(v))
+		for i, val := range v {
+			result[i] = redactAuditString("", val)
+		}
+		return result
+	case string:
+		return redactAuditString(key, v)
+	default:
+		return value
+	}
+}
+
+func redactAuditString(key, value string) string {
+	if isSensitiveAuditKey(key) {
+		return "[REDACTED]"
+	}
+	lower := strings.ToLower(value)
+	if strings.Contains(lower, "bearer ") ||
+		strings.Contains(lower, "password=") ||
+		strings.Contains(lower, "secret=") ||
+		(len(strings.Split(value, ".")) == 3 && len(value) > 40) {
+		return "[REDACTED]"
+	}
+	return value
 }

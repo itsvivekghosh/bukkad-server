@@ -534,6 +534,10 @@ func (s *AdminService) GetSystemHealth(ctx context.Context) (*model.SystemHealth
 	return AggregateSystemHealth(samples), nil
 }
 
+func (s *AdminService) GetSystemHealthSummary(ctx context.Context) (*model.SystemHealthSummary, error) {
+	return s.GetSystemHealth(ctx)
+}
+
 func (s *AdminService) AssignExperiment(ctx context.Context, req *model.ExperimentAssignmentRequest) (*model.ExperimentAssignmentResponse, error) {
 	if s.experimentRepo == nil {
 		return nil, fmt.Errorf("experiment repository not configured")
@@ -665,6 +669,13 @@ func (s *AdminService) GetDataExportJobs(ctx context.Context, filter model.DataE
 		return nil, 0, fmt.Errorf("gdpr repository not configured")
 	}
 	return s.gdprRepo.ListDataExportJobs(ctx, filter)
+}
+
+func (s *AdminService) GetDataExportJob(ctx context.Context, id uuid.UUID) (*model.DataExportJob, error) {
+	if s.gdprRepo == nil {
+		return nil, fmt.Errorf("gdpr repository not configured")
+	}
+	return s.gdprRepo.GetDataExportJob(ctx, id)
 }
 
 func (s *AdminService) CreateExperiment(ctx context.Context, exp *model.Experiment) error {

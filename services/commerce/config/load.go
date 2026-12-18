@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -24,24 +25,24 @@ func Load() (*Config, error) {
 		},
 		Database: DatabaseConfig{
 			Host: getEnv("DB_HOST", "localhost"), Port: getInt("DB_PORT", 5432),
-			User: getEnv("DB_USER", "postgres"), Password: getEnv("DB_PASSWORD", "postgres"),
+			User: getEnv("DB_USER", "postgres"), Password: getRequiredEnv("DB_PASSWORD"),
 			Name: getEnv("DB_NAME", "bhukkad"), SSLMode: getEnv("DB_SSLMODE", "disable"),
-			MaxOpenConns: getInt("DB_MAX_OPEN_CONNS", 500), MaxIdleConns: getInt("DB_MAX_IDLE_CONNS", 100),
+			MaxOpenConns: getInt("DB_MAX_OPEN_CONNS", 1000), MaxIdleConns: getInt("DB_MAX_IDLE_CONNS", 200),
 			ConnMaxLifetime: getDuration("DB_CONN_MAX_LIFETIME", 5*time.Minute),
 			ConnMaxIdleTime: getDuration("DB_CONN_MAX_IDLE_TIME", 1*time.Minute),
 			MigrationPath:   getEnv("DB_MIGRATION_PATH", "migrations"),
 		},
 		Redis: RedisConfig{
 			Host: getEnv("REDIS_HOST", "localhost"), Port: getInt("REDIS_PORT", 6379),
-			Password: getEnv("REDIS_PASSWORD", ""), DB: getInt("REDIS_DB", 0),
-			PoolSize: getInt("REDIS_POOL_SIZE", 200), MinIdleConns: getInt("REDIS_MIN_IDLE_CONNS", 50),
+			Password: getRequiredEnv("REDIS_PASSWORD"), DB: getInt("REDIS_DB", 0),
+			PoolSize: getInt("REDIS_POOL_SIZE", 500), MinIdleConns: getInt("REDIS_MIN_IDLE_CONNS", 100),
 		},
 		Kafka: KafkaConfig{
-			Brokers: []string{getEnv("KAFKA_BROKERS", "localhost:9092")},
+			Brokers: splitBrokers(getEnv("KAFKA_BROKERS", "localhost:9092")),
 			Topic:   getEnv("KAFKA_TOPIC", "commerce-events"),
 		},
 		Auth: AuthConfig{
-			JWTSecret: getEnv("JWT_SECRET", "change-me"), Issuer: getEnv("JWT_ISSUER", "commerce"),
+			JWTSecret: getRequiredEnv("JWT_SECRET"), Issuer: getEnv("JWT_ISSUER", "commerce"),
 			Audience: getEnv("JWT_AUDIENCE", "commerce-api"), JWTExpiry: getInt("JWT_EXPIRY", 3600),
 			RefreshExpiry: getInt("JWT_REFRESH_EXPIRY", 86400),
 		},
@@ -78,12 +79,23 @@ func (c *Config) Validate() error {
 	if c.Database.Host == "" { return fmt.Errorf("database host is required") }
 	if c.Database.User == "" { return fmt.Errorf("database user is required") }
 	if c.Database.Name == "" { return fmt.Errorf("database name is required") }
+	if c.Database.Password == "" { return fmt.Errorf("database password is required") }
+	if c.Redis.Password == "" { return fmt.Errorf("redis password is required") }
+	if c.Auth.JWTSecret == "" { return fmt.Errorf("JWT secret is required") }
 	return nil
 }
 
 func getEnv(key, def string) string {
 	if v := os.Getenv(key); v != "" { return v }
 	return def
+}
+
+func getRequiredEnv(key string) string {
+	v := os.Getenv(key)
+	if v == "" {
+		panic(fmt.Sprintf("required environment variable %s is not set", key))
+	}
+	return v
 }
 func getInt(key string, def int) int {
 	if v := os.Getenv(key); v != "" { if r, err := strconv.Atoi(v); err == nil { return r } }
@@ -100,4 +112,18 @@ func getFloat(key string, def float64) float64 {
 func getDuration(key string, def time.Duration) time.Duration {
 	if v := os.Getenv(key); v != "" { if d, err := time.ParseDuration(v); err == nil { return d } }
 	return def
+}
+
+func splitBrokers(s string) []string {
+	if s == "" {
+		return []string{}
+	}
+	parts := strings.Split(s, ",")
+	result := make([]string, 0, len(parts))
+	for _, p := range parts {
+		if trimmed := strings.TrimSpace(p); trimmed != "" {
+			result = append(result, trimmed)
+		}
+	}
+	return result
 }

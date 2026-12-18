@@ -2,6 +2,7 @@ package handler
 
 import (
 	"context"
+	pmiddleware "github.com/bhukkad/platform/middleware"
 	"net/http"
 
 	"github.com/bhukkad/admin/internal/model"
@@ -13,11 +14,11 @@ import (
 )
 
 type SupportHandler struct {
-	service *service.AdminService
+	service service.AdminServiceInterface
 	tracer  trace.Tracer
 }
 
-func NewSupportHandler(svc *service.AdminService, tracer trace.Tracer) *SupportHandler {
+func NewSupportHandler(svc service.AdminServiceInterface, tracer trace.Tracer) *SupportHandler {
 	return &SupportHandler{service: svc, tracer: tracer}
 }
 
@@ -60,7 +61,7 @@ func (h *SupportHandler) ListTickets(c *fiber.Ctx) error {
 	}
 	tickets, total, err := h.service.GetSupportTickets(ctx, filter)
 	if err != nil {
-		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
 	}
 	if tickets == nil {
 		tickets = []*model.SupportTicket{}
@@ -82,7 +83,7 @@ func (h *SupportHandler) UpdateTicketStatus(c *fiber.Ctx) error {
 		Notes           string `json:"notes"`
 	}
 	if err := c.BodyParser(&req); err != nil {
-		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusBadRequest, err)
 	}
 	notes := req.ResolutionNotes
 	if notes == "" {
@@ -90,7 +91,7 @@ func (h *SupportHandler) UpdateTicketStatus(c *fiber.Ctx) error {
 	}
 	ticket, err := h.service.UpdateSupportTicketStatus(ctx, adminIDFromContext(c), ticketID, req.Status, notes)
 	if err != nil {
-		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusBadRequest, err)
 	}
 	return c.Status(http.StatusOK).JSON(ticket)
 }

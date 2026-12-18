@@ -6,17 +6,32 @@ import (
 	"crypto/x509"
 	"fmt"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/bhukkad/platform/config"
 	"github.com/redis/go-redis/v9"
 )
 
+// RedisClientInterface defines the interface for Redis client operations
+// This enables mocking for unit tests
+type RedisClientInterface interface {
+	Universal() redis.UniversalClient
+	IsCluster() bool
+	GetClusterClient() *redis.ClusterClient
+	Close() error
+	Ping(ctx context.Context) error
+	HealthCheck(ctx context.Context) error
+}
+
 // Client wraps the Redis client with gateway-specific functionality
 type Client struct {
 	*redis.Client
 	cluster *redis.ClusterClient
 }
+
+// Ensure Client implements RedisClientInterface
+var _ RedisClientInterface = (*Client)(nil)
 
 // Config holds Redis configuration for the gateway
 type Config struct {
@@ -28,6 +43,8 @@ type Config struct {
 	MinIdleConns    int
 	UseCluster      bool
 	ClusterNodes    string
+	SentinelAddrs   []string
+	SentinelMaster  string
 	TLSEnabled      bool
 	TLSCertFile     string
 	TLSKeyFile      string
@@ -52,6 +69,8 @@ func DefaultConfig() Config {
 		MinIdleConns:    getEnvAsInt("REDIS_MIN_IDLE_CONNS", 25),
 		UseCluster:      getEnv("REDIS_USE_CLUSTER", "false") == "true",
 		ClusterNodes:    getEnv("REDIS_CLUSTER_NODES", ""),
+		SentinelAddrs:   splitCommaEnv("REDIS_SENTINEL_ADDRS"),
+		SentinelMaster:  getEnv("REDIS_SENTINEL_MASTER", "mymaster"),
 		TLSEnabled:      getEnv("REDIS_TLS_ENABLED", "false") == "true",
 		TLSCertFile:     getEnv("REDIS_TLS_CERT_FILE", ""),
 		TLSKeyFile:      getEnv("REDIS_TLS_KEY_FILE", ""),
@@ -68,10 +87,58 @@ func DefaultConfig() Config {
 
 // NewClient creates a new Redis client for the gateway
 func NewClient(cfg Config) (*Client, error) {
+	if len(cfg.SentinelAddrs) > 0 {
+		return newSentinelClient(cfg)
+	}
 	if cfg.UseCluster && cfg.ClusterNodes != "" {
 		return newClusterClient(cfg)
 	}
 	return newStandaloneClient(cfg)
+}
+
+// newSentinelClient creates a Redis Sentinel failover client. The underlying
+// *redis.Client performs automatic master discovery/failover via sentinels.
+func newSentinelClient(cfg Config) (*Client, error) {
+	master := cfg.SentinelMaster
+	if master == "" {
+		master = "mymaster"
+	}
+	client := redis.NewFailoverClient(&redis.FailoverOptions{
+		MasterName:      master,
+		SentinelAddrs:   cfg.SentinelAddrs,
+		Password:        cfg.Password,
+		DB:              cfg.DB,
+		PoolSize:        cfg.PoolSize,
+		MinIdleConns:    cfg.MinIdleConns,
+		DialTimeout:     cfg.DialTimeout,
+		ReadTimeout:     cfg.ReadTimeout,
+		WriteTimeout:    cfg.WriteTimeout,
+		MaxRetries:      cfg.MaxRetries,
+		MinRetryBackoff: cfg.MinRetryBackoff,
+		MaxRetryBackoff: cfg.MaxRetryBackoff,
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if err := client.Ping(ctx).Err(); err != nil {
+		client.Close()
+		return nil, fmt.Errorf("failed to connect to Redis via sentinels: %w", err)
+	}
+	return &Client{Client: client}, nil
+}
+
+func splitCommaEnv(key string) []string {
+	v := getEnv(key, "")
+	if v == "" {
+		return nil
+	}
+	parts := strings.Split(v, ",")
+	out := parts[:0]
+	for _, part := range parts {
+		if s := strings.TrimSpace(part); s != "" {
+			out = append(out, s)
+		}
+	}
+	return out
 }
 
 // newStandaloneClient creates a standalone Redis client
@@ -285,6 +352,8 @@ func NewClientFromPlatformConfig(cfg config.RedisConfig) (*Client, error) {
 		MaxRetries:      3,
 		MinRetryBackoff: 8 * time.Millisecond,
 		MaxRetryBackoff: 512 * time.Millisecond,
+		SentinelAddrs:   cfg.SentinelAddrs,
+		SentinelMaster:  cfg.SentinelMaster,
 	}
 	if clientCfg.MinIdleConns < 1 {
 		clientCfg.MinIdleConns = 1

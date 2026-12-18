@@ -386,6 +386,10 @@ func (e *Evaluator) Evaluate(ctx context.Context, key string, ctxEval *Evaluatio
 }
 
 func (e *Evaluator) evaluateRule(ctx *EvaluationContext, rule TargetingRule) (bool, error) {
+	if !rule.Enabled {
+		return false, nil
+	}
+
 	for _, condition := range rule.Conditions {
 		matches, err := e.evaluateCondition(ctx, condition)
 		if err != nil {

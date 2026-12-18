@@ -11,10 +11,10 @@ import (
 )
 
 type AffiliateHandler struct {
-	affiliateService *service.AffiliateService
+	affiliateService service.AffiliateServiceInterface
 }
 
-func NewAffiliateHandler(affiliateService *service.AffiliateService) *AffiliateHandler {
+func NewAffiliateHandler(affiliateService service.AffiliateServiceInterface) *AffiliateHandler {
 	return &AffiliateHandler{affiliateService: affiliateService}
 }
 

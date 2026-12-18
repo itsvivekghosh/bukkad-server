@@ -8,9 +8,17 @@ import (
 	"github.com/redis/go-redis/v9"
 )
 
+type denylistRedis interface {
+	Set(ctx context.Context, key string, value interface{}, expiration time.Duration) *redis.StatusCmd
+	Exists(ctx context.Context, keys ...string) *redis.IntCmd
+	TTL(ctx context.Context, key string) *redis.DurationCmd
+	Del(ctx context.Context, keys ...string) *redis.IntCmd
+	Scan(ctx context.Context, cursor uint64, match string, count int64) *redis.ScanCmd
+}
+
 // TokenDenylist provides token revocation via Redis with local cache fallback
 type TokenDenylist struct {
-	redis  *redis.Client
+	redis  denylistRedis
 	prefix string
 	local  *cache.LocalCache
 }

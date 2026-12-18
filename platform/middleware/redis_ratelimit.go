@@ -30,6 +30,9 @@ func NewRedisSlidingWindowRateLimiter(client redis.UniversalClient, requestsPerW
 
 // Allow checks if a request is allowed under the rate limit
 func (r *RedisSlidingWindowRateLimiter) Allow(ctx context.Context, key string) (*RateLimitResult, error) {
+	// Bounded budget: a frozen/sick Redis must fail open fast, never stall requests.
+	ctx, cancel := context.WithTimeout(ctx, 250*time.Millisecond)
+	defer cancel()
 	fullKey := r.keyPrefix + ":" + key
 	now := time.Now()
 	windowStart := now.Add(-r.windowSize)
@@ -61,10 +64,10 @@ func (r *RedisSlidingWindowRateLimiter) Allow(ctx context.Context, key string) (
 	}
 
 	return &RateLimitResult{
-		Allowed:      allowed,
-		Remaining:    int(r.requestsPerWindow) - int(count),
-		ResetTime:    now.Add(r.windowSize),
-		RetryAfter:   retryAfter,
+		Allowed:    allowed,
+		Remaining:  int(r.requestsPerWindow) - int(count),
+		ResetTime:  now.Add(r.windowSize),
+		RetryAfter: retryAfter,
 	}, nil
 }
 
@@ -99,9 +102,9 @@ func (r *RedisSlidingWindowRateLimiter) Middleware() func(*fiber.Ctx) error {
 
 			c.Set("Retry-After", strconv.Itoa(retryAfter))
 			return c.Status(fiber.StatusTooManyRequests).JSON(fiber.Map{
-				"error":        "rate limit exceeded",
-				"retry_after":  retryAfter,
-				"reset_time":   result.ResetTime.Format(time.RFC3339),
+				"error":       "rate limit exceeded",
+				"retry_after": retryAfter,
+				"reset_time":  result.ResetTime.Format(time.RFC3339),
 			})
 		}
 

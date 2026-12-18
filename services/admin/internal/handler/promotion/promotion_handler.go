@@ -1,6 +1,7 @@
 package promotion
 
 import (
+	pmiddleware "github.com/bhukkad/platform/middleware"
 	"net/http"
 	"time"
 
@@ -11,10 +12,10 @@ import (
 )
 
 type PromotionHandler struct {
-	service *service.AdminService
+	service service.AdminServiceInterface
 }
 
-func NewPromotionHandler(svc *service.AdminService) *PromotionHandler {
+func NewPromotionHandler(svc service.AdminServiceInterface) *PromotionHandler {
 	return &PromotionHandler{service: svc}
 }
 
@@ -38,7 +39,7 @@ func (h *PromotionHandler) ListPromotions(c *fiber.Ctx) error {
 
 	promos, total, err := h.service.ListPromotions(ctx, page, pageSize, status)
 	if err != nil {
-		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
 	}
 
 	return c.Status(http.StatusOK).JSON(fiber.Map{
@@ -52,7 +53,7 @@ func (h *PromotionHandler) ListPromotions(c *fiber.Ctx) error {
 func (h *PromotionHandler) CreatePromotion(c *fiber.Ctx) error {
 	var req model.PromotionRequest
 	if err := c.BodyParser(&req); err != nil {
-		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusBadRequest, err)
 	}
 
 	ctx := c.Context()
@@ -73,7 +74,7 @@ func (h *PromotionHandler) CreatePromotion(c *fiber.Ctx) error {
 	}
 
 	if err := h.service.CreatePromotion(ctx, promo); err != nil {
-		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
 	}
 
 	return c.Status(http.StatusCreated).JSON(promo)
@@ -90,7 +91,7 @@ func (h *PromotionHandler) GetPromotion(c *fiber.Ctx) error {
 
 	promo, err := h.service.GetPromotion(ctx, id)
 	if err != nil {
-		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
 	}
 	if promo == nil {
 		return c.Status(http.StatusNotFound).JSON(fiber.Map{"error": "Promotion not found"})
@@ -108,7 +109,7 @@ func (h *PromotionHandler) UpdatePromotion(c *fiber.Ctx) error {
 
 	var req model.PromotionRequest
 	if err := c.BodyParser(&req); err != nil {
-		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusBadRequest, err)
 	}
 
 	ctx := c.Context()
@@ -128,7 +129,7 @@ func (h *PromotionHandler) UpdatePromotion(c *fiber.Ctx) error {
 	}
 
 	if err := h.service.UpdatePromotion(ctx, promo); err != nil {
-		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
 	}
 
 	return c.Status(http.StatusOK).JSON(promo)
@@ -144,7 +145,7 @@ func (h *PromotionHandler) DeletePromotion(c *fiber.Ctx) error {
 	ctx := c.Context()
 
 	if err := h.service.DeletePromotion(ctx, id); err != nil {
-		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
 	}
 
 	return c.Status(http.StatusOK).JSON(fiber.Map{"message": "Promotion deleted"})
@@ -161,13 +162,13 @@ func (h *PromotionHandler) SetPromotionStatus(c *fiber.Ctx) error {
 		Status string `json:"status" binding:"required"`
 	}
 	if err := c.BodyParser(&req); err != nil {
-		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusBadRequest, err)
 	}
 
 	ctx := c.Context()
 
 	if err := h.service.SetPromotionStatus(ctx, id, req.Status); err != nil {
-		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
 	}
 
 	return c.Status(http.StatusOK).JSON(fiber.Map{"message": "Promotion status updated"})
@@ -184,7 +185,7 @@ func (h *PromotionHandler) GetPromotionAnalytics(c *fiber.Ctx) error {
 
 	analytics, err := h.service.GetPromotionAnalytics(ctx, id)
 	if err != nil {
-		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
 	}
 
 	return c.Status(http.StatusOK).JSON(analytics)

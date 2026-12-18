@@ -6,8 +6,8 @@ import (
 	platformmetrics "github.com/bhukkad/platform/metrics"
 	pmiddleware "github.com/bhukkad/platform/middleware"
 	"github.com/bhukkad/platform/observability"
+	"github.com/bhukkad/platform/logger"
 	"github.com/bhukkad/platform/security"
-	"log/slog"
 	"os"
 	"os/signal"
 	"strings"
@@ -92,7 +92,13 @@ func main() {
 	ctx := context.Background()
 	dsn := os.Getenv("DATABASE_URL")
 	if dsn == "" {
-		slog.Error("DATABASE_URL is required")
+		log := logger.New(logger.Config{
+			Level:       logger.LevelError,
+			Format:      "json",
+			Output:      "stdout",
+			ServiceName: "admin-service",
+		})
+		log.ErrorContext(ctx, "DATABASE_URL is required")
 		os.Exit(1)
 	}
 	var err error
@@ -108,7 +114,13 @@ func main() {
 		ReadReplicaWeight: []int{1, 1, 1},
 	})
 	if err != nil {
-		slog.Error("db connect failed", "error", err)
+		log := logger.New(logger.Config{
+			Level:       logger.LevelError,
+			Format:      "json",
+			Output:      "stdout",
+			ServiceName: "admin-service",
+		})
+		log.ErrorContext(ctx, "db connect failed", "error", err)
 		os.Exit(1)
 	}
 	defer db.Close()
@@ -116,6 +128,19 @@ func main() {
 	// Create sql.DB wrapper for pgxpool (for outbox)
 	sqlDB = stdlib.OpenDBFromPool(db)
 	defer sqlDB.Close()
+
+	// Initialize logger
+	log := logger.New(logger.Config{
+		Level:       logger.LevelInfo,
+		Format:      "json",
+		Output:      "stdout",
+		ServiceName: "admin-service",
+	})
+	defer log.Shutdown()
+
+	// Create zap logger for services that require it (e.g., services expecting *zap.Logger)
+	zapLogger, _ := zap.NewProduction()
+	defer zapLogger.Sync()
 
 	// Initialize repositories
 	adminRepo := repository.NewAdminRepository(db)
@@ -137,23 +162,6 @@ func main() {
 	apiKeyRepo := repository.NewApiKeyRepository(db)
 	consentRepo := repository.NewConsentRepository(db)
 
-	// Initialize logger
-	logger, _ := zap.NewProduction()
-	defer logger.Sync()
-
-	// Initialize outbox for reliable event publishing
-	outboxRepo := outbox.NewSQLRepository(sqlDB)
-	outboxClient := outbox.NewClient(outboxRepo)
-
-	// Initialize Kafka producer
-	kafkaProducer := kafka.NewProducer(kafkaBrokers(), "admin-events")
-
-	// Relay platform outbox events to Kafka (claimed batches, no duplicates).
-	outboxRelay := outbox.NewRelay(outboxClient, func(ctx context.Context, e *outbox.Event) error {
-		return kafkaProducer.Publish(ctx, []byte(e.EventType), e.Payload)
-	}, 500*time.Millisecond, 100, 10)
-	go outboxRelay.Run(context.Background())
-
 	// Initialize Redis client for cache and rate limiting
 	redisClient := redis.NewClient(&redis.Options{
 		Addr:         os.Getenv("REDIS_HOST") + ":" + os.Getenv("REDIS_PORT"),
@@ -168,6 +176,19 @@ func main() {
 	localCache := cache.NewLocalCache(10000, time.Minute, nil)
 	redisCache := cache.NewRedisCache(redisClient, "admin", 5*time.Minute)
 	multiLevelCache := cache.NewMultiLevelCache(localCache, redisCache)
+
+	// Initialize outbox for reliable event publishing
+	outboxRepo := outbox.NewSQLRepository(sqlDB)
+	outboxClient := outbox.NewClient(outboxRepo)
+
+	// Initialize Kafka producer
+	kafkaProducer := kafka.NewProducer(kafkaBrokers(), "admin-events")
+
+	// Relay platform outbox events to Kafka (claimed batches, no duplicates).
+	outboxRelay := outbox.NewRelay(outboxClient, func(ctx context.Context, e *outbox.Event) error {
+		return kafkaProducer.Publish(ctx, []byte(e.EventType), e.Payload)
+	}, 500*time.Millisecond, 100, 10)
+	go outboxRelay.Run(context.Background())
 
 	// Initialize services
 	adminService := service.NewAdminService(
@@ -184,17 +205,17 @@ func main() {
 		migrationCallbackRepo,
 		promotionRepo,
 		kafkaProducer,
-		logger,
+		zapLogger,
 		outboxClient,
 	)
 
 	// Initialize admin event publisher
 
-	analyticsExportSvc := service.NewAnalyticsExportService(
+		analyticsExportSvc := service.NewAnalyticsExportService(
 		db,
 		analyticsRepo,
 		analyticsExportRepo,
-		logger,
+		zapLogger,
 	)
 	adminService.SetAnalyticsExportService(analyticsExportSvc)
 
@@ -205,13 +226,13 @@ func main() {
 		auditRepo,
 		service.NewHTTPOrderLookup(os.Getenv("ORDER_SERVICE_URL")),
 		service.NewHTTPWalletCreditor(os.Getenv("WALLET_SERVICE_URL")),
-		logger,
+		zapLogger,
 	)
 	adminService.SetSupportService(supportService)
 	adminService.SetIdentityMeshClient(service.NewIdentityMeshClient(os.Getenv("IDENTITY_SERVICE_URL"), os.Getenv("IDENTITY_SERVICE_TOKEN")))
 	adminService.SetChurnRepository(churnScoreRepo)
 	adminService.SetConsentRepository(consentRepo)
-	adminService.SetFraudScoringService(service.NewFraudRiskScoringService(db, analyticsRepo, logger))
+	adminService.SetFraudScoringService(service.NewFraudRiskScoringService(db, analyticsRepo, zapLogger))
 	adminService.SetAPIKeyRepository(apiKeyRepo)
 
 	// Initialize JWKS manager for JWT validation
@@ -228,7 +249,7 @@ func main() {
 		audience = "bhukkad-api"
 	}
 	if err := pfauth.InitJWKSManager(jwksURL, issuer, audience); err != nil {
-		slog.Warn("failed to initialize JWKS manager at startup; will retry lazily on first authenticated request", "error", err)
+		log.WarnContext(ctx, "failed to initialize JWKS manager at startup; will retry lazily on first authenticated request", "error", err)
 	}
 
 	// Initialize tracer provider (was previously a no-op global tracer).
@@ -236,7 +257,7 @@ func main() {
 		if tp, terr := oteltracing.InitTracing(ctx, "admin-service"); terr == nil {
 			defer tp.Shutdown(ctx)
 		} else {
-			slog.Warn("tracing init failed, continuing without", "error", terr)
+			log.WarnContext(ctx, "tracing init failed, continuing without", "error", terr)
 		}
 	}
 
@@ -247,7 +268,7 @@ func main() {
 	tracerWrapper := &handlerTracer{Tracer: tracing.Tracer("admin-service")}
 
 	// Initialize handlers
-	authHandler := auth.NewAuthHandler(adminService, multiLevelCache, tracerWrapper)
+	authHandler := auth.NewAuthHandler(adminService, tracerWrapper)
 	fraudHandler := fraud.NewFraudHandler(adminService, tracerWrapper)
 	userHandler := user.NewUserHandler(adminService, multiLevelCache, tracerWrapper)
 	operationsHandler := operations.NewOperationsHandler(adminService)
@@ -331,7 +352,21 @@ func main() {
 	}
 	app.Get("/health", healthOK)
 	app.Get("/health/live", healthOK)
-	app.Get("/health/ready", healthOK)
+	app.Get("/health/ready", func(c *fiber.Ctx) error {
+		pingCtx, cancel := context.WithTimeout(c.Context(), 2*time.Second)
+		defer cancel()
+		if db != nil {
+			if err := db.Ping(pingCtx); err != nil {
+				return c.Status(fiber.StatusServiceUnavailable).JSON(fiber.Map{"status": "not ready", "reason": "database unavailable"})
+			}
+		}
+		if redisClient != nil {
+			if err := redisClient.Ping(pingCtx).Err(); err != nil {
+				return c.Status(fiber.StatusServiceUnavailable).JSON(fiber.Map{"status": "not ready", "reason": "redis unavailable"})
+			}
+		}
+		return c.JSON(fiber.Map{"status": "ready"})
+	})
 
 	// Register routes
 	api := app.Group("/api/v1")
@@ -409,14 +444,14 @@ func main() {
 	// GDPR routes (requests, retention policies, data export jobs)
 	gdprHandler.RegisterRoutes(protected.Group("/admin"))
 
-	// Start server
+		// Start server
 	go func() {
 		port := os.Getenv("PORT")
 		if port == "" {
 			port = "8080"
 		}
 		if err := app.Listen(":" + port); err != nil {
-			slog.Error("server failed", "error", err)
+			log.ErrorContext(ctx, "server failed", "error", err)
 			os.Exit(1)
 		}
 	}()
@@ -426,15 +461,15 @@ func main() {
 	signal.Notify(quit, syscall.SIGINT, syscall.SIGTERM)
 	<-quit
 
-	slog.Info("shutting down server...")
+	log.InfoContext(ctx, "shutting down server...")
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
 	if err := app.ShutdownWithContext(ctx); err != nil {
-		slog.Error("server forced to shutdown", "error", err)
+		log.ErrorContext(ctx, "server forced to shutdown", "error", err)
 	}
 
-	slog.Info("server exited")
+	log.InfoContext(ctx, "server exited")
 }
 
 // getReadReplicaDSNs reads read replica DSNs from environment variables

@@ -2,6 +2,8 @@ package order
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"fmt"
 
 	order_domain "github.com/bhukkad/commerce/internal/domain/order"
@@ -107,6 +109,9 @@ func (s *CartService) ApplyCoupon(ctx context.Context, customerID int64, couponC
 
 	coupon, err := s.repo.GetCouponByCode(ctx, couponCode)
 	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return fmt.Errorf("coupon not found")
+		}
 		return err
 	}
 	if coupon == nil {

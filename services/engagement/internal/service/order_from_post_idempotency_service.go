@@ -3,16 +3,14 @@ package service
 import (
 	"context"
 	"time"
-
-	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 type OrderFromPostIdempotencyService struct {
-	db           *pgxpool.Pool
-	ttl          time.Duration
+	db  DBPoolInterface
+	ttl time.Duration
 }
 
-func NewOrderFromPostIdempotencyService(db *pgxpool.Pool) *OrderFromPostIdempotencyService {
+func NewOrderFromPostIdempotencyService(db DBPoolInterface) *OrderFromPostIdempotencyService {
 	return &OrderFromPostIdempotencyService{
 		db:  db,
 		ttl: 24 * time.Hour,

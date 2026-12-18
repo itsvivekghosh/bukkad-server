@@ -2,10 +2,10 @@ package handler
 
 import (
 	"context"
+	pmiddleware "github.com/bhukkad/platform/middleware"
 	"net/http"
 
 	"github.com/bhukkad/catalog/internal/model"
-	"github.com/bhukkad/catalog/internal/service"
 	"github.com/bhukkad/platform/authz"
 	"github.com/bhukkad/platform/observability/tracing"
 	"github.com/gofiber/fiber/v2"
@@ -14,22 +14,42 @@ import (
 	"go.opentelemetry.io/otel/trace"
 )
 
+// PromotionServiceInterface defines the subset of CatalogServiceInterface used by PromotionHandler.
+type PromotionServiceInterface interface {
+	CreatePromotion(ctx context.Context, promotion *model.RestaurantPromotion) error
+	GetPromotion(ctx context.Context, id uuid.UUID) (*model.RestaurantPromotion, error)
+	ListPromotions(ctx context.Context, restaurantID uuid.UUID) ([]*model.RestaurantPromotion, error)
+	UpdatePromotion(ctx context.Context, promotion *model.RestaurantPromotion) error
+	DeletePromotion(ctx context.Context, id uuid.UUID) error
+	EvaluateBestDiscount(ctx context.Context, req model.PromotionEvaluateRequest) (*model.PromotionDiscountResult, error)
+	CreatePromoBanner(ctx context.Context, banner *model.PromoBanner) error
+	GetPromoBanner(ctx context.Context, id uuid.UUID) (*model.PromoBanner, error)
+	UpdatePromoBanner(ctx context.Context, banner *model.PromoBanner) error
+	DeletePromoBanner(ctx context.Context, id uuid.UUID) error
+	ListActivePromoBanners(ctx context.Context) ([]*model.PromoBanner, error)
+	CreatePricingRule(ctx context.Context, rule *model.DynamicPricingRule) error
+	ListPricingRules(ctx context.Context, restaurantID uuid.UUID) ([]*model.DynamicPricingRule, error)
+	GetPricingRule(ctx context.Context, id uuid.UUID) (*model.DynamicPricingRule, error)
+	UpdatePricingRule(ctx context.Context, rule *model.DynamicPricingRule) error
+	DeletePricingRule(ctx context.Context, id uuid.UUID) error
+}
+
 // PromotionHandler handles promotion-related HTTP endpoints.
 type PromotionHandler struct {
-	service  *service.CatalogService
-	authSvc  AuthServiceInterface
-	metrics  interface{}
-	tracer   trace.Tracer
+	service     PromotionServiceInterface
+	authSvc     AuthServiceInterface
+	metrics     interface{}
+	tracer      trace.Tracer
 	authzEngine *authz.PolicyEngine
 }
 
 // NewPromotionHandler creates a new PromotionHandler.
-func NewPromotionHandler(svc *service.CatalogService, authSvc AuthServiceInterface, metrics interface{}, tracer trace.Tracer) *PromotionHandler {
+func NewPromotionHandler(svc PromotionServiceInterface, authSvc AuthServiceInterface, metrics interface{}, tracer trace.Tracer) *PromotionHandler {
 	return &PromotionHandler{
-		service:  svc,
-		authSvc:  authSvc,
-		metrics:  metrics,
-		tracer:   tracer,
+		service: svc,
+		authSvc: authSvc,
+		metrics: metrics,
+		tracer:  tracer,
 	}
 }
 
@@ -46,14 +66,14 @@ func (h *PromotionHandler) startSpan(ctx context.Context, name string) (context.
 func (h *PromotionHandler) CreatePromotion(c *fiber.Ctx) error {
 	var req model.RestaurantPromotion
 	if err := c.BodyParser(&req); err != nil {
-		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusBadRequest, err)
 	}
 
 	ctx, span := h.startSpan(c.Context(), "CreatePromotion")
 	defer span.End()
 
 	if err := h.service.CreatePromotion(ctx, &req); err != nil {
-		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
 	}
 	return c.Status(http.StatusCreated).JSON(req)
 }
@@ -74,7 +94,7 @@ func (h *PromotionHandler) ListPromotions(c *fiber.Ctx) error {
 
 	promotions, err := h.service.ListPromotions(ctx, restaurantID)
 	if err != nil {
-		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
 	}
 	if promotions == nil {
 		promotions = []*model.RestaurantPromotion{}
@@ -94,7 +114,7 @@ func (h *PromotionHandler) GetPromotion(c *fiber.Ctx) error {
 
 	promotion, err := h.service.GetPromotion(ctx, id)
 	if err != nil {
-		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
 	}
 	if promotion == nil {
 		return c.Status(http.StatusNotFound).JSON(fiber.Map{"error": "Promotion not found"})
@@ -111,7 +131,7 @@ func (h *PromotionHandler) UpdatePromotion(c *fiber.Ctx) error {
 
 	var req model.RestaurantPromotion
 	if err := c.BodyParser(&req); err != nil {
-		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusBadRequest, err)
 	}
 	req.ID = id
 
@@ -119,7 +139,7 @@ func (h *PromotionHandler) UpdatePromotion(c *fiber.Ctx) error {
 	defer span.End()
 
 	if err := h.service.UpdatePromotion(ctx, &req); err != nil {
-		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
 	}
 	return c.Status(http.StatusOK).JSON(req)
 }
@@ -135,7 +155,7 @@ func (h *PromotionHandler) DeletePromotion(c *fiber.Ctx) error {
 	defer span.End()
 
 	if err := h.service.DeletePromotion(ctx, id); err != nil {
-		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
 	}
 	return c.Status(http.StatusOK).JSON(fiber.Map{"message": "Promotion deleted"})
 }
@@ -144,7 +164,7 @@ func (h *PromotionHandler) DeletePromotion(c *fiber.Ctx) error {
 func (h *PromotionHandler) EvaluatePromotion(c *fiber.Ctx) error {
 	var req model.PromotionEvaluateRequest
 	if err := c.BodyParser(&req); err != nil {
-		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusBadRequest, err)
 	}
 
 	ctx, span := h.startSpan(c.Context(), "EvaluatePromotion")
@@ -152,7 +172,7 @@ func (h *PromotionHandler) EvaluatePromotion(c *fiber.Ctx) error {
 
 	result, err := h.service.EvaluateBestDiscount(ctx, req)
 	if err != nil {
-		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
 	}
 	return c.Status(http.StatusOK).JSON(result)
 }
@@ -161,14 +181,14 @@ func (h *PromotionHandler) EvaluatePromotion(c *fiber.Ctx) error {
 func (h *PromotionHandler) CreatePromoBanner(c *fiber.Ctx) error {
 	var req model.PromoBanner
 	if err := c.BodyParser(&req); err != nil {
-		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusBadRequest, err)
 	}
 
 	ctx, span := h.startSpan(c.Context(), "CreatePromoBanner")
 	defer span.End()
 
 	if err := h.service.CreatePromoBanner(ctx, &req); err != nil {
-		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
 	}
 
 	return c.Status(http.StatusCreated).JSON(req)
@@ -186,7 +206,7 @@ func (h *PromotionHandler) GetPromoBanner(c *fiber.Ctx) error {
 
 	banner, err := h.service.GetPromoBanner(ctx, id)
 	if err != nil {
-		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
 	}
 	if banner == nil {
 		return c.Status(http.StatusNotFound).JSON(fiber.Map{"error": "Banner not found"})
@@ -204,7 +224,7 @@ func (h *PromotionHandler) UpdatePromoBanner(c *fiber.Ctx) error {
 
 	var req model.PromoBanner
 	if err := c.BodyParser(&req); err != nil {
-		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusBadRequest, err)
 	}
 	req.ID = id
 
@@ -212,7 +232,7 @@ func (h *PromotionHandler) UpdatePromoBanner(c *fiber.Ctx) error {
 	defer span.End()
 
 	if err := h.service.UpdatePromoBanner(ctx, &req); err != nil {
-		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
 	}
 
 	return c.Status(http.StatusOK).JSON(req)
@@ -229,7 +249,7 @@ func (h *PromotionHandler) DeletePromoBanner(c *fiber.Ctx) error {
 	defer span.End()
 
 	if err := h.service.DeletePromoBanner(ctx, id); err != nil {
-		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
 	}
 
 	return c.Status(http.StatusOK).JSON(fiber.Map{"message": "Banner deleted"})
@@ -242,7 +262,7 @@ func (h *PromotionHandler) ListPromoBanners(c *fiber.Ctx) error {
 
 	banners, err := h.service.ListActivePromoBanners(ctx)
 	if err != nil {
-		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
 	}
 	if banners == nil {
 		banners = []*model.PromoBanner{}
@@ -272,7 +292,7 @@ func (h *PromotionHandler) CreatePricingRuleHandler(c *fiber.Ctx) error {
 	defer span.End()
 	rule := &model.DynamicPricingRule{RestaurantID: restaurantID, Name: name, Multiplier: multiplier, IsActive: true}
 	if err := h.service.CreatePricingRule(ctx, rule); err != nil {
-		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
 	}
 	return c.Status(http.StatusCreated).JSON(rule)
 }
@@ -290,7 +310,7 @@ func (h *PromotionHandler) ListPricingRulesHandler(c *fiber.Ctx) error {
 		if contains(err.Error(), "invalid input syntax") {
 			return c.Status(http.StatusOK).JSON([]interface{}{})
 		}
-		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
 	}
 	return c.Status(http.StatusOK).JSON(rules)
 }
@@ -307,7 +327,7 @@ func (h *PromotionHandler) DeletePricingRuleHandler(c *fiber.Ctx) error {
 		if contains(err.Error(), "invalid input syntax") {
 			return c.Status(http.StatusNotFound).JSON(fiber.Map{"error": "pricing rule not found"})
 		}
-		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
 	}
 	return c.SendStatus(http.StatusOK)
 }
@@ -356,7 +376,7 @@ func (h *PromotionHandler) UpdatePricingRuleHandler(c *fiber.Ctx) error {
 		rule.IsActive = active
 	}
 	if err := h.service.UpdatePricingRule(ctx, rule); err != nil {
-		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
 	}
 	updated, err := h.service.GetPricingRule(ctx, id)
 	if err != nil {
@@ -381,7 +401,7 @@ func (h *PromotionHandler) GetHappyHour(c *fiber.Ctx) error {
 		if contains(err.Error(), "invalid input syntax") {
 			return c.Status(http.StatusOK).JSON(fiber.Map{"restaurantId": restaurantID, "activeRules": []interface{}{}, "happyHourActive": false})
 		}
-		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
 	}
 	return c.Status(http.StatusOK).JSON(fiber.Map{"restaurantId": restaurantID, "activeRules": rules, "happyHourActive": false})
 }

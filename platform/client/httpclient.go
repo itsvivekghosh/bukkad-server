@@ -164,19 +164,21 @@ func (t *metricsRoundTripper) RoundTrip(req *http.Request) (*http.Response, erro
 
 	// Record metrics
 	status := "success"
+	statusCode := 0
 	if err != nil {
 		status = "error"
 	} else if resp != nil && resp.StatusCode >= 400 {
 		status = "error"
+		statusCode = resp.StatusCode
+	} else if resp != nil {
+		statusCode = resp.StatusCode
 	}
 
 	labels := prometheus.Labels{
-		"service": t.serviceName,
-		"method":  req.Method,
-		"status":  status,
-	}
-	if resp != nil {
-		labels["status_code"] = strconv.Itoa(resp.StatusCode)
+		"service":      t.serviceName,
+		"method":       req.Method,
+		"status":       status,
+		"status_code":  strconv.Itoa(statusCode),
 	}
 
 	metrics.RecordHistogram("http_client_duration_seconds", duration.Seconds(), labels)

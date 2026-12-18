@@ -1,5 +1,6 @@
 //go:build integration
-package engagement
+// +build integration
+
 package engagement
 
 import (

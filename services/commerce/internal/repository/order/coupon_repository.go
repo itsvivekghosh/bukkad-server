@@ -2,6 +2,7 @@ package order
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 
 	order_domain "github.com/bhukkad/commerce/internal/domain/order"
@@ -83,6 +84,9 @@ func (r *Repository) GetCouponByCode(ctx context.Context, code string) (*order_d
 	)
 
 	if err != nil {
+		if err == sql.ErrNoRows {
+			return nil, nil
+		}
 		return nil, err
 	}
 

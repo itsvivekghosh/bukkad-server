@@ -25,6 +25,12 @@ func (m *TraceMiddleware) Handler() fiber.Handler {
 		c.Set("X-Request-ID", requestID); c.Set("X-Trace-ID", traceID); c.Set("X-Correlation-ID", correlationID)
 		c.Locals("request_start_time", time.Now())
 		m.log.InfoContext(ctx, "http_request_received", "trace_id", traceID, "request_id", requestID, "correlation_id", correlationID, "method", c.Method(), "route", c.Route().Path, "path", c.Path(), "content_type", c.Get("Content-Type"), "request_size_bytes", len(c.Body()), "remote_ip", clientIP(c), "user_agent", c.Get("User-Agent"))
+		defer func() {
+			if r := recover(); r != nil {
+				m.log.ErrorContext(ctx, "panic_recovered", "panic", r, "trace_id", traceID, "request_id", requestID)
+				c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "internal server error"})
+			}
+		}()
 		return c.Next()
 	}
 }

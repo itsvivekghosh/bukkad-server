@@ -7,10 +7,10 @@ import (
 )
 
 type KeyRotationHandler struct {
-	jwtService *service.JWTService
+	jwtService service.JWTServiceInterface
 }
 
-func NewKeyRotationHandler(jwtService *service.JWTService) *KeyRotationHandler {
+func NewKeyRotationHandler(jwtService service.JWTServiceInterface) *KeyRotationHandler {
 	return &KeyRotationHandler{jwtService: jwtService}
 }
 

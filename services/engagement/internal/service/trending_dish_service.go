@@ -6,15 +6,14 @@ import (
 
 	"github.com/bhukkad/engagement/internal/repository"
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 type TrendingDishService struct {
-	trendingRepo *repository.TrendingDishRepository
-	db           *pgxpool.Pool
+	trendingRepo TrendingDishRepositoryInterface
+	db           DBPoolInterface
 }
 
-func NewTrendingDishService(trendingRepo *repository.TrendingDishRepository, db *pgxpool.Pool) *TrendingDishService {
+func NewTrendingDishService(trendingRepo TrendingDishRepositoryInterface, db DBPoolInterface) *TrendingDishService {
 	return &TrendingDishService{
 		trendingRepo: trendingRepo,
 		db:           db,

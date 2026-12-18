@@ -26,24 +26,25 @@ var (
 )
 
 type EngagementService struct {
-	postRepo               *repository.PostRepository
-	loyaltyRepo            *repository.LoyaltyRepository
-	fraudRepo              *repository.FraudRepository
-	notificationRepo       *repository.NotificationRepository
-	chatRepo               *repository.ChatRepository
-	surveyRepo             *repository.SurveyRepository
-	orderFromPostRepo      *repository.OrderFromPostRepository
-	loyaltyReconRepo       *repository.LoyaltyReconciliationRepository
-	referralTrackingRepo   *repository.ReferralTrackingRepository
-	trendingDishRepo       *repository.TrendingDishRepository
-	attachmentRepo         *repository.AttachmentRepository
+	postRepo               PostRepositoryInterface
+	loyaltyRepo            LoyaltyRepositoryInterface
+	fraudRepo              FraudRepositoryInterface
+	notificationRepo       NotificationRepositoryInterface
+	chatRepo               ChatRepositoryInterface
+	surveyRepo             SurveyRepositoryInterface
+	orderFromPostRepo      OrderFromPostRepositoryInterface
+	loyaltyReconRepo       LoyaltyReconciliationRepositoryInterface
+	referralTrackingRepo   ReferralTrackingRepositoryInterface
+	trendingDishRepo       TrendingDishRepositoryInterface
+	attachmentRepo         AttachmentRepositoryInterface
 	attachmentService      *AttachmentService
-	supportTicketRepo      *repository.SupportTicketRepository
-	supportRoomRepo        *repository.SupportRoomRepository
-	campaignRepo           *repository.CampaignRepository
+	supportTicketRepo      SupportTicketRepositoryInterface
+	supportRoomRepo        SupportRoomRepositoryInterface
+	campaignRepo           CampaignRepositoryInterface
 	orderLiveBridge        *live.OrderLiveSseBridge
 	kitchenLiveBridge      *live.KitchenLiveSseBridge
 	riderLiveBridge        *live.RiderLiveSseBridge
+	chatbotSSEHandler      ChatbotSSEHandlerInterface
 	db                     *pgxpool.Pool
 	outboxClient           *outbox.Client
 	notificationDispatcher *notificationpkg.NotificationDispatcher
@@ -85,6 +86,16 @@ func NewEngagementService(db *pgxpool.Pool, outboxClient *outbox.Client, orderLi
 // SetNotificationDispatcher wires the channel dispatcher used for sends.
 func (s *EngagementService) SetNotificationDispatcher(d *notificationpkg.NotificationDispatcher) {
 	s.notificationDispatcher = d
+}
+
+// SetChatbotSSEHandler sets the chatbot SSE handler.
+func (s *EngagementService) SetChatbotSSEHandler(h ChatbotSSEHandlerInterface) {
+	s.chatbotSSEHandler = h
+}
+
+// GetChatbotSSEHandler returns the chatbot SSE handler.
+func (s *EngagementService) GetChatbotSSEHandler() ChatbotSSEHandlerInterface {
+	return s.chatbotSSEHandler
 }
 
 // ==================== LOYALTY SERVICE ====================

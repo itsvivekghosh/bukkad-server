@@ -3,6 +3,7 @@ package middleware
 import (
 	"context"
 	"net/http"
+	"os"
 	"strconv"
 	"strings"
 	"sync"
@@ -37,6 +38,7 @@ type RateLimitConfig struct {
 	OnLimitReached       func(*fiber.Ctx, *RateLimitResult)
 	OnLimitReachedStdlib func(http.ResponseWriter, *http.Request, *RateLimitResult)
 	UseRedis             bool
+	RequireRedis         bool      // Require Redis in production (panic if not available)
 	RedisClient          redis.UniversalClient
 }
 
@@ -73,6 +75,11 @@ func NewRateLimitMiddleware(cfg RateLimitConfig) *RateLimitMiddleware {
 	if cfg.RedisClient != nil {
 		limiter = NewRedisSlidingWindowRateLimiter(cfg.RedisClient, cfg.RequestsPerWindow, cfg.WindowSize, cfg.KeyPrefix)
 	} else {
+		if cfg.RequireRedis {
+			if os.Getenv("APP_ENVIRONMENT") == "production" {
+				panic("Redis client is required for rate limiting in production. Set REDIS_HOST and REDIS_PASSWORD environment variables, or set RequireRedis=false to allow in-memory fallback.")
+			}
+		}
 		limiter = &simpleRateLimiter{}
 	}
 
@@ -92,6 +99,7 @@ func NewRateLimitMiddlewareFromConfig(cfg interface{}) *RateLimitMiddleware {
 			KeyGenerator:       defaultKeyGenerator,
 			KeyGeneratorStdlib: defaultKeyGeneratorStdlib,
 			SkipPaths:          []string{"/health/live", "/health/ready", "/metrics"},
+			RequireRedis:       true, // Require Redis in production by default
 		},
 	}
 }
@@ -183,10 +191,10 @@ func defaultKeyGeneratorStdlib(r *http.Request) string {
 		}
 	}
 
-	return "ip:" + getClientIP(r)
+	return "ip:" + getClientIPFromRequest(r)
 }
 
-func getClientIP(r *http.Request) string {
+func getClientIPFromRequest(r *http.Request) string {
 	if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
 		ips := strings.Split(xff, ",")
 		return strings.TrimSpace(ips[0])

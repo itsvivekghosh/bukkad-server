@@ -98,3 +98,135 @@ func TestValidateToken_ExplicitUserIDWins(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "explicit-user-id", claims.UserID)
 }
+
+func TestNewJWKSManagerLocal(t *testing.T) {
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	require.NoError(t, err)
+
+	mgr := NewJWKSManagerLocal("key-1", key, "test-issuer", "test-audience")
+	require.NotNil(t, mgr)
+	assert.Equal(t, "test-issuer", mgr.issuer)
+	assert.Equal(t, "test-audience", mgr.audience)
+
+	// Verify the key is in the cache
+	mgr.cacheMux.RLock()
+	pubKey, ok := mgr.cache["key-1"]
+	mgr.cacheMux.RUnlock()
+	assert.True(t, ok)
+	assert.Equal(t, &key.PublicKey, pubKey)
+}
+
+func TestGetJWKS(t *testing.T) {
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	require.NoError(t, err)
+
+	mgr := NewJWKSManagerLocal("key-1", key, "test-issuer", "test-audience")
+	jwks := mgr.GetJWKS()
+	require.NotNil(t, jwks)
+
+	keys, ok := jwks["keys"].([]map[string]interface{})
+	require.True(t, ok)
+	require.Len(t, keys, 1)
+
+	keyMap := keys[0]
+	assert.Equal(t, "RSA", keyMap["kty"])
+	assert.Equal(t, "key-1", keyMap["kid"])
+	assert.Equal(t, "RS256", keyMap["alg"])
+	assert.Equal(t, "sig", keyMap["use"])
+	assert.NotEmpty(t, keyMap["n"])
+	assert.NotEmpty(t, keyMap["e"])
+}
+
+func TestSetJWKSManager(t *testing.T) {
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	require.NoError(t, err)
+
+	mgr := NewJWKSManagerLocal("key-1", key, "test-issuer", "test-audience")
+	SetJWKSManager(mgr)
+
+	assert.Equal(t, mgr, GetJWKSManager())
+}
+
+func TestParseRSAPublicKey(t *testing.T) {
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	require.NoError(t, err)
+
+	nB64 := base64.RawURLEncoding.EncodeToString(key.PublicKey.N.Bytes())
+	eB64 := base64.RawURLEncoding.EncodeToString(big.NewInt(int64(key.PublicKey.E)).Bytes())
+
+	pubKey, err := parseRSAPublicKey(nB64, eB64)
+	require.NoError(t, err)
+	require.NotNil(t, pubKey)
+	assert.Equal(t, key.PublicKey.N, pubKey.N)
+	assert.Equal(t, key.PublicKey.E, pubKey.E)
+}
+
+func TestParseRSAPublicKey_InvalidInput(t *testing.T) {
+	_, err := parseRSAPublicKey("invalid-base64!!!", "invalid")
+	require.Error(t, err)
+}
+
+func TestBase64URLDecode(t *testing.T) {
+	// Test with padding
+	data, err := base64URLDecode("dGhpcyBpcyBhIHRlc3Q")
+	require.NoError(t, err)
+	assert.Equal(t, "this is a test", string(data))
+
+	// Test without padding (should add padding)
+	data, err = base64URLDecode("dGhpcyBpcyBhIHRlc3Q=")
+	require.NoError(t, err)
+	assert.Equal(t, "this is a test", string(data))
+}
+
+func TestGetJWKSManager_Nil(t *testing.T) {
+	// Reset the global instance
+	SetJWKSManager(nil)
+	assert.Nil(t, GetJWKSManager())
+}
+
+func TestGetPublicKey_NotFound(t *testing.T) {
+	mgr := NewJWKSManager("http://localhost:9999/jwks", "test-issuer", "test-audience")
+	_, err := mgr.GetPublicKey("nonexistent-key")
+	require.Error(t, err)
+}
+
+func TestValidateToken_WrongSigningMethod(t *testing.T) {
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	require.NoError(t, err)
+
+	mgr := NewJWKSManagerLocal("key-1", key, "test-issuer", "test-audience")
+
+	// Create an HS256 token
+	hs256Token := gjwt.NewWithClaims(gjwt.SigningMethodHS256, &Claims{
+		UserID: "user-123",
+		RegisteredClaims: gjwt.RegisteredClaims{
+			Issuer: "test-issuer",
+		},
+	})
+	hs256TokenString, _ := hs256Token.SignedString([]byte("secret"))
+
+	// Validate HS256 token with RS256 manager -> should error
+	_, err = mgr.ValidateToken(hs256TokenString)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "unexpected signing method")
+}
+
+func TestValidateToken_NoKeysAvailable(t *testing.T) {
+	mgr := NewJWKSManager("http://localhost:9999/jwks", "test-issuer", "test-audience")
+
+	// Create an RS256 token with no kid
+	tokenKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	require.NoError(t, err)
+	token := gjwt.NewWithClaims(gjwt.SigningMethodRS256, &Claims{
+		UserID: "user-123",
+		RegisteredClaims: gjwt.RegisteredClaims{
+			Issuer: "test-issuer",
+		},
+	})
+	tokenString, _ := token.SignedString(tokenKey)
+
+	// Validate token with no keys available -> should error
+	_, err = mgr.ValidateToken(tokenString)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "no keys available")
+}

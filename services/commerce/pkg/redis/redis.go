@@ -4,9 +4,9 @@ import (
 	"context"
 	"fmt"
 	"os"
-	"sync"
 	"time"
 
+	"github.com/bhukkad/platform/middleware"
 	"github.com/redis/go-redis/v9"
 )
 
@@ -49,71 +49,40 @@ const (
 	CircuitBreakerHalfOpen
 )
 
-// CircuitBreaker implements a simple circuit breaker pattern
+// CircuitBreaker wraps the platform's AtomicCircuitBreaker for Redis
 type CircuitBreaker struct {
-	mu            sync.RWMutex
-	state         CircuitBreakerState
-	failures      int
-	maxFailures   int
-	timeout       time.Duration
-	lastFailure   time.Time
-	halfOpenCalls int
+	atomicCB *middleware.AtomicCircuitBreaker
 }
 
-// NewCircuitBreaker creates a new circuit breaker
+// NewCircuitBreaker creates a new circuit breaker using atomic operations
 func NewCircuitBreaker(maxFailures int, timeout time.Duration) *CircuitBreaker {
 	return &CircuitBreaker{
-		state:       CircuitBreakerClosed,
-		maxFailures: maxFailures,
-		timeout:     timeout,
+		atomicCB: middleware.NewAtomicCircuitBreaker(maxFailures, timeout),
 	}
 }
 
 func (cb *CircuitBreaker) Allow() bool {
-	cb.mu.Lock()
-	defer cb.mu.Unlock()
-
-	switch cb.state {
-	case CircuitBreakerClosed:
-		return true
-	case CircuitBreakerOpen:
-		if time.Since(cb.lastFailure) > cb.timeout {
-			cb.state = CircuitBreakerHalfOpen
-			cb.halfOpenCalls = 0
-			return true
-		}
-		return false
-	case CircuitBreakerHalfOpen:
-		cb.halfOpenCalls++
-		return cb.halfOpenCalls <= 1
-	}
-	return false
+	return cb.atomicCB.Allow()
 }
 
 func (cb *CircuitBreaker) RecordSuccess() {
-	cb.mu.Lock()
-	defer cb.mu.Unlock()
-
-	if cb.state == CircuitBreakerHalfOpen {
-		cb.state = CircuitBreakerClosed
-		cb.failures = 0
-	}
+	cb.atomicCB.RecordSuccess()
 }
 
 func (cb *CircuitBreaker) RecordFailure() {
-	cb.mu.Lock()
-	defer cb.mu.Unlock()
+	cb.atomicCB.RecordFailure()
+}
 
-	cb.failures++
-	cb.lastFailure = time.Now()
-
-	if cb.state == CircuitBreakerHalfOpen {
-		cb.state = CircuitBreakerOpen
-		return
-	}
-
-	if cb.failures >= cb.maxFailures {
-		cb.state = CircuitBreakerOpen
+func (cb *CircuitBreaker) State() CircuitBreakerState {
+	switch cb.atomicCB.State() {
+	case "closed":
+		return CircuitBreakerClosed
+	case "open":
+		return CircuitBreakerOpen
+	case "half-open":
+		return CircuitBreakerHalfOpen
+	default:
+		return CircuitBreakerClosed
 	}
 }
 
@@ -133,12 +102,12 @@ type RedisConfig struct {
 }
 
 func New(cfg RedisConfig) (*Client, error) {
-	client := redis.NewClient(&redis.Options{
+		client := redis.NewClient(&redis.Options{
 		Addr:         fmt.Sprintf("%s:%d", cfg.Host, cfg.Port),
 		Password:     cfg.Password,
 		DB:           cfg.DB,
-		PoolSize:     envIntOr("REDIS_POOL_SIZE", 200),
-		MinIdleConns: envIntOr("REDIS_MIN_IDLE_CONNS", 50),
+		PoolSize:     envIntOr("REDIS_POOL_SIZE", 500),
+		MinIdleConns: envIntOr("REDIS_MIN_IDLE_CONNS", 100),
 		DialTimeout:  5 * time.Second,
 		ReadTimeout:  3 * time.Second,
 		WriteTimeout: 3 * time.Second,
@@ -192,9 +161,7 @@ func (c *Client) SetWithCircuitBreaker(ctx context.Context, key string, value in
 
 // CircuitBreakerState returns the current state of the Redis circuit breaker.
 func (c *Client) CircuitBreakerState() CircuitBreakerState {
-	c.circuitBreaker.mu.RLock()
-	defer c.circuitBreaker.mu.RUnlock()
-	return c.circuitBreaker.state
+	return c.circuitBreaker.State()
 }
 
 func (c *Client) PingError(ctx context.Context) error {

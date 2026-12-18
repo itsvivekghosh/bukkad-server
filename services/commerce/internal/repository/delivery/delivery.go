@@ -15,7 +15,7 @@ type Repository struct {
 }
 
 func New(db *database.Pool) *Repository {
-	return &Repository{db: db.Pool}
+	return &Repository{db: db.GetPool()}
 }
 
 func (r *Repository) CreateAgent(ctx context.Context, a *delivery.DeliveryAgent) (*delivery.DeliveryAgent, error) {

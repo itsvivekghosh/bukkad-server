@@ -2,6 +2,7 @@ package handler
 
 import (
 	"context"
+	pmiddleware "github.com/bhukkad/platform/middleware"
 	"github.com/google/uuid"
 	"net/http"
 
@@ -13,11 +14,11 @@ import (
 )
 
 type DLQHandler struct {
-	service *service.AdminService
+	service service.AdminServiceInterface
 	tracer  trace.Tracer
 }
 
-func NewDLQHandler(svc *service.AdminService, tracer trace.Tracer) *DLQHandler {
+func NewDLQHandler(svc service.AdminServiceInterface, tracer trace.Tracer) *DLQHandler {
 	return &DLQHandler{service: svc, tracer: tracer}
 }
 
@@ -59,7 +60,7 @@ func (h *DLQHandler) ListDLQEntries(c *fiber.Ctx) error {
 	}
 	entries, total, err := h.service.GetOutboxDLQ(ctx, filter)
 	if err != nil {
-		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
 	}
 	return c.Status(http.StatusOK).JSON(fiber.Map{"data": entries, "total": total})
 }
@@ -70,7 +71,7 @@ func (h *DLQHandler) GetDLQCount(c *fiber.Ctx) error {
 
 	count, err := h.service.GetDLQCount(ctx)
 	if err != nil {
-		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
 	}
 	return c.Status(http.StatusOK).JSON(fiber.Map{"count": count})
 }
@@ -87,7 +88,7 @@ func (h *DLQHandler) ReprocessDLQEntry(c *fiber.Ctx) error {
 		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "entry_id is required"})
 	}
 	if err := h.service.ReprocessDLQ(ctx, &req); err != nil {
-		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
 	}
 	return c.Status(http.StatusOK).JSON(fiber.Map{"message": "DLQ entry queued for reprocessing"})
 }
@@ -101,7 +102,7 @@ func (h *DLQHandler) BatchReprocessDLQ(c *fiber.Ctx) error {
 		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "Invalid request body"})
 	}
 	if err := h.service.BatchReprocessDLQ(ctx, &req); err != nil {
-		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
 	}
 	return c.Status(http.StatusOK).JSON(fiber.Map{"message": "batch reprocessing started"})
 }
@@ -118,7 +119,7 @@ func (h *DLQHandler) SkipDLQEntry(c *fiber.Ctx) error {
 		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "entry_id is required"})
 	}
 	if err := h.service.SkipDLQ(ctx, &req); err != nil {
-		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
 	}
 	return c.Status(http.StatusOK).JSON(fiber.Map{"message": "DLQ entry skipped"})
 }

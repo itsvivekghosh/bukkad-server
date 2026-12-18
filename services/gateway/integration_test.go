@@ -1,6 +1,5 @@
 //go:build integration
 package gateway
-package gateway
 
 import (
 	"context"
@@ -8,7 +7,6 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/bhukkad/gateway/internal/handler"
 	"github.com/bhukkad/platform/testcontainers"
 	"github.com/gofiber/fiber/v2"
 	"github.com/stretchr/testify/assert"

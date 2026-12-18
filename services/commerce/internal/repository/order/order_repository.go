@@ -237,7 +237,7 @@ func (r *Repository) GetOrderByIdempotencyKey(ctx context.Context, key string) (
 	ctx, cancel := r.withTimeout(ctx)
 	defer cancel()
 	var id int64
-	err := r.db.QueryRow(ctx, `SELECT id FROM orders WHERE idempotency_key = $1`, key).Scan(&id)
+	err := r.getReadQuerier().QueryRow(ctx, `SELECT id FROM orders WHERE idempotency_key = $1`, key).Scan(&id)
 	if err != nil {
 		return nil, err
 	}
@@ -253,7 +253,7 @@ func (r *Repository) GetMenuItemPricesByUUIDs(ctx context.Context, ids []string)
 	if len(ids) == 0 {
 		return out, nil
 	}
-	rows, err := r.db.Query(ctx, `SELECT id::text, name, price, restaurant_id::text FROM menu_items WHERE id = ANY($1::uuid[])`, ids)
+	rows, err := r.getReadQuerier().Query(ctx, `SELECT id::text, name, price, restaurant_id::text FROM menu_items WHERE id = ANY($1::uuid[])`, ids)
 	if err != nil {
 		return nil, fmt.Errorf("load menu item prices: %w", err)
 	}
@@ -283,7 +283,7 @@ func (r *Repository) GetOrderByID(ctx context.Context, id int64) (*order_domain.
 		FROM orders WHERE id = $1
 	`
 	var o order_domain.Order
-	err := r.db.QueryRow(ctx, query, id).Scan(
+	err := r.getReadQuerier().QueryRow(ctx, query, id).Scan(
 		&o.ID, &o.CustomerID, &o.RestaurantID, &o.RestaurantUUID, &o.Status, &o.TotalAmount, &o.Currency,
 		&o.CreatedAt, &o.UpdatedAt, &o.OrderNumber, &o.Subtotal, &o.DeliveryFee,
 		&o.TaxAmount, &o.DiscountAmount, &o.LoyaltyPointsRedeemed, &o.TipAmount,
@@ -326,7 +326,7 @@ func (r *Repository) GetOrderWithItems(ctx context.Context, id int64) (*order_do
 		LEFT JOIN order_items i ON i.order_id = o.id
 		WHERE o.id = $1
 	`
-	rows, err := r.db.Query(ctx, query, id)
+	rows, err := r.getReadQuerier().Query(ctx, query, id)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -398,7 +398,7 @@ func (r *Repository) ListOrdersByCustomerOptimized(ctx context.Context, customer
 		FROM orders WHERE customer_id = $1
 		ORDER BY created_at DESC LIMIT $2 OFFSET $3
 	`
-	rows, err := r.db.Query(ctx, query, customerID, limit, offset)
+	rows, err := r.getReadQuerier().Query(ctx, query, customerID, limit, offset)
 	if err != nil {
 		return nil, fmt.Errorf("failed to list orders: %w", err)
 	}
@@ -513,7 +513,7 @@ func (r *Repository) ListOrders(ctx context.Context, filter order_domain.OrderFi
 		args = append(args, filter.Offset)
 	}
 
-	rows, err := r.db.Query(ctx, query, args...)
+	rows, err := r.getReadQuerier().Query(ctx, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("failed to list orders: %w", err)
 	}
@@ -552,7 +552,7 @@ func (r *Repository) GetOrderByNumber(ctx context.Context, orderNumber string) (
 		FROM orders WHERE order_number = $1
 	`
 	var o order_domain.Order
-	err := r.db.QueryRow(ctx, query, orderNumber).Scan(
+	err := r.getReadQuerier().QueryRow(ctx, query, orderNumber).Scan(
 		&o.ID, &o.CustomerID, &o.RestaurantID, &o.Status, &o.TotalAmount, &o.Currency,
 		&o.CreatedAt, &o.UpdatedAt, &o.OrderNumber, &o.Subtotal, &o.DeliveryFee,
 		&o.TaxAmount, &o.DiscountAmount, &o.LoyaltyPointsRedeemed, &o.TipAmount,
@@ -591,7 +591,7 @@ func (r *Repository) GetPaymentsByOrderID(ctx context.Context, orderID int64) ([
 			COALESCE(transaction_id,''), COALESCE(provider,''), created_at, updated_at, paid_at
 		FROM payments WHERE order_id = $1 ORDER BY created_at DESC
 	`
-	rows, err := r.db.Query(ctx, query, orderID)
+	rows, err := r.getReadQuerier().Query(ctx, query, orderID)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get payments: %w", err)
 	}

@@ -3,14 +3,15 @@ package controller
 import (
 	"github.com/bhukkad/engagement/internal/repository"
 	"github.com/bhukkad/engagement/internal/service"
+	pmiddleware "github.com/bhukkad/platform/middleware"
 	"github.com/gofiber/fiber/v2"
 )
 
 type GrowthController struct {
-	service *service.EngagementService
+	service service.EngagementServiceInterface
 }
 
-func NewGrowthController(s *service.EngagementService) *GrowthController {
+func NewGrowthController(s service.EngagementServiceInterface) *GrowthController {
 	return &GrowthController{service: s}
 }
 
@@ -66,12 +67,12 @@ func (c *GrowthController) CreditLoyalty(ctx *fiber.Ctx) error {
 		Points int `json:"points" validate:"required,gt=0"`
 	}
 	if err := ctx.BodyParser(&req); err != nil {
-		return ctx.Status(400).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(ctx, 400, err)
 	}
 
 	newTotal, err := c.service.CreditLoyaltyPoints(ctx.Context(), customerID, req.Points)
 	if err != nil {
-		return ctx.Status(500).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(ctx, 500, err)
 	}
 	return ctx.JSON(fiber.Map{"customer_id": customerID, "points": newTotal})
 }
@@ -82,12 +83,12 @@ func (c *GrowthController) RedeemLoyalty(ctx *fiber.Ctx) error {
 		Points int `json:"points" validate:"required,gt=0"`
 	}
 	if err := ctx.BodyParser(&req); err != nil {
-		return ctx.Status(400).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(ctx, 400, err)
 	}
 
 	newTotal, err := c.service.RedeemLoyaltyPoints(ctx.Context(), customerID, req.Points)
 	if err != nil {
-		return ctx.Status(500).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(ctx, 500, err)
 	}
 	return ctx.JSON(fiber.Map{"customer_id": customerID, "points": newTotal})
 }
@@ -96,7 +97,7 @@ func (c *GrowthController) CalculateLoyalty(ctx *fiber.Ctx) error {
 	customerID := ctx.Params("customerId")
 	points, err := c.service.CalculateLoyaltyPoints(ctx.Context(), customerID)
 	if err != nil {
-		return ctx.Status(500).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(ctx, 500, err)
 	}
 	return ctx.JSON(fiber.Map{"customer_id": customerID, "calculated_points": points})
 }
@@ -105,7 +106,7 @@ func (c *GrowthController) GetLoyaltyHistory(ctx *fiber.Ctx) error {
 	customerID := ctx.Params("customerId")
 	history, err := c.service.GetLoyaltyHistory(ctx.Context(), customerID)
 	if err != nil {
-		return ctx.Status(500).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(ctx, 500, err)
 	}
 	return ctx.JSON(fiber.Map{"customer_id": customerID, "history": history})
 }
@@ -114,7 +115,7 @@ func (c *GrowthController) ReconcileLoyalty(ctx *fiber.Ctx) error {
 	customerID := ctx.Params("customerId")
 	_, err := c.service.ReconcileLoyalty(ctx.Context(), customerID)
 	if err != nil {
-		return ctx.Status(500).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(ctx, 500, err)
 	}
 	return ctx.JSON(fiber.Map{"customer_id": customerID, "message": "loyalty reconciled"})
 }
@@ -123,7 +124,7 @@ func (c *GrowthController) GetReferralStats(ctx *fiber.Ctx) error {
 	customerID := ctx.Params("customerId")
 	stats, err := c.service.GetReferralStats(ctx.Context(), customerID)
 	if err != nil {
-		return ctx.Status(500).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(ctx, 500, err)
 	}
 	return ctx.JSON(stats)
 }
@@ -132,7 +133,7 @@ func (c *GrowthController) GetReferralHistory(ctx *fiber.Ctx) error {
 	customerID := ctx.Params("customerId")
 	history, err := c.service.GetReferralHistory(ctx.Context(), customerID)
 	if err != nil {
-		return ctx.Status(500).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(ctx, 500, err)
 	}
 	return ctx.JSON(fiber.Map{"customer_id": customerID, "history": history})
 }
@@ -140,7 +141,7 @@ func (c *GrowthController) GetReferralHistory(ctx *fiber.Ctx) error {
 func (c *GrowthController) GetReferralLeaderboard(ctx *fiber.Ctx) error {
 	leaderboard, err := c.service.GetReferralLeaderboard(ctx.Context())
 	if err != nil {
-		return ctx.Status(500).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(ctx, 500, err)
 	}
 	return ctx.JSON(fiber.Map{"leaderboard": leaderboard})
 }
@@ -148,7 +149,7 @@ func (c *GrowthController) GetReferralLeaderboard(ctx *fiber.Ctx) error {
 func (c *GrowthController) GetActiveCampaigns(ctx *fiber.Ctx) error {
 	campaigns, err := c.service.GetActiveCampaigns(ctx.Context())
 	if err != nil {
-		return ctx.Status(500).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(ctx, 500, err)
 	}
 	if campaigns == nil {
 		campaigns = []*repository.Campaign{}
@@ -168,7 +169,7 @@ func (c *GrowthController) GetCampaign(ctx *fiber.Ctx) error {
 func (c *GrowthController) GetBestDiscount(ctx *fiber.Ctx) error {
 	discount, err := c.service.GetBestDiscount(ctx.Context())
 	if err != nil {
-		return ctx.Status(500).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(ctx, 500, err)
 	}
 	return ctx.JSON(fiber.Map{"best_discount": discount})
 }
@@ -176,7 +177,7 @@ func (c *GrowthController) GetBestDiscount(ctx *fiber.Ctx) error {
 func (c *GrowthController) GetGrowthOverview(ctx *fiber.Ctx) error {
 	overview, err := c.service.GetGrowthOverview(ctx.Context())
 	if err != nil {
-		return ctx.Status(500).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(ctx, 500, err)
 	}
 	return ctx.JSON(overview)
 }
@@ -184,7 +185,7 @@ func (c *GrowthController) GetGrowthOverview(ctx *fiber.Ctx) error {
 func (c *GrowthController) GetRetentionMetrics(ctx *fiber.Ctx) error {
 	metrics, err := c.service.GetRetentionMetrics(ctx.Context())
 	if err != nil {
-		return ctx.Status(500).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(ctx, 500, err)
 	}
 	return ctx.JSON(metrics)
 }
@@ -192,7 +193,7 @@ func (c *GrowthController) GetRetentionMetrics(ctx *fiber.Ctx) error {
 func (c *GrowthController) GetAcquisitionMetrics(ctx *fiber.Ctx) error {
 	metrics, err := c.service.GetAcquisitionMetrics(ctx.Context())
 	if err != nil {
-		return ctx.Status(500).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(ctx, 500, err)
 	}
 	return ctx.JSON(metrics)
 }

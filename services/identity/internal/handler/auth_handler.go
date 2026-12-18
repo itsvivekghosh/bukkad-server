@@ -15,13 +15,13 @@ import (
 // (These lived in UserHandler before its rewrite to admin-only ops;
 // restored here as a dedicated handler.)
 type AuthHandler struct {
-	identityService     *service.IdentityService
-	userService         *service.UserService
-	refreshTokenService *service.RefreshTokenService
+	identityService     service.IdentityServiceInterface
+	userService         service.UserServiceInterface
+	refreshTokenService service.RefreshTokenServiceInterface
 	auditLogger         *audit.Logger
 }
 
-func NewAuthHandler(identityService *service.IdentityService, userService *service.UserService, refreshTokenService *service.RefreshTokenService) *AuthHandler {
+func NewAuthHandler(identityService service.IdentityServiceInterface, userService service.UserServiceInterface, refreshTokenService service.RefreshTokenServiceInterface) *AuthHandler {
 	return &AuthHandler{
 		identityService:     identityService,
 		userService:         userService,

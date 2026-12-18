@@ -1,6 +1,5 @@
 //go:build integration
 package notification
-package notification
 
 import (
 	"bytes"

@@ -1,6 +1,5 @@
 //go:build integration
 package auth
-package auth
 
 import (
 	"bytes"
