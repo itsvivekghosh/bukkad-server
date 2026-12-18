@@ -5,17 +5,26 @@ import (
 	"encoding/json"
 	"time"
 
-	"github.com/bhukkad/engagement/internal/repository"
 	"github.com/redis/go-redis/v9"
 )
 
+// RedisClientInterface defines the Redis operations needed by LikeSyncService
+type RedisClientInterface interface {
+	Publish(ctx context.Context, channel string, message interface{}) *redis.IntCmd
+	Subscribe(ctx context.Context, channels ...string) *redis.PubSub
+	LRange(ctx context.Context, key string, start, stop int64) *redis.StringSliceCmd
+	RPush(ctx context.Context, key string, values ...interface{}) *redis.IntCmd
+	LTrim(ctx context.Context, key string, start, stop int64) *redis.StatusCmd
+	LLen(ctx context.Context, key string) *redis.IntCmd
+}
+
 type LikeSyncService struct {
-	postRepo   *repository.PostRepository
-	redis      *redis.Client
+	postRepo   PostRepositoryInterface
+	redis      RedisClientInterface
 	channel    string
 }
 
-func NewLikeSyncService(postRepo *repository.PostRepository, redis *redis.Client) *LikeSyncService {
+func NewLikeSyncService(postRepo PostRepositoryInterface, redis RedisClientInterface) *LikeSyncService {
 	return &LikeSyncService{
 		postRepo: postRepo,
 		redis:    redis,

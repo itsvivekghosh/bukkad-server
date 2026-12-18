@@ -24,7 +24,7 @@ func (r *CategoryRepository) CreateCategory(ctx context.Context, category *model
 }
 
 func (r *CategoryRepository) GetCategoriesByRestaurant(ctx context.Context, restaurantID uuid.UUID) ([]*model.Category, error) {
-	query := `SELECT id, restaurant_id, name, description, image_url, sort_order, is_active, created_at, updated_at FROM categories WHERE restaurant_id = $1 AND is_active = true ORDER BY sort_order`
+	query := `SELECT id, restaurant_id, name, description, image_url, COALESCE(sort_order, 0) AS sort_order, is_active, created_at, updated_at FROM categories WHERE restaurant_id = $1 AND is_active = true ORDER BY sort_order`
 	
 	rows, err := r.db.GetPool().Query(ctx, query, restaurantID)
 	if err != nil {

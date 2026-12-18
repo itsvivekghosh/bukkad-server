@@ -26,7 +26,7 @@ type FeatureFlag struct {
 	ValueType      FeatureFlagValueType `gorm:"type:varchar(20);default:'boolean';not null" json:"value_type"`
 	Overridden     bool               `gorm:"default:false;not null" json:"overridden"`
 	Value          string             `gorm:"type:text" json:"value,omitempty"`
-	TargetingRules map[string]string  `gorm:"type:jsonb;default:'{}'" json:"targeting_rules"`
+	TargetingRules StringMap          `gorm:"type:jsonb;default:'{}'" json:"targeting_rules"`
 	Tenant         *Tenant            `gorm:"foreignKey:TenantID" json:"-"`
 }
 

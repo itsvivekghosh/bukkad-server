@@ -7,19 +7,18 @@ import (
 
 	"github.com/bhukkad/engagement/internal/repository"
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 type ReferralTrackingService struct {
-	referralRepo     *repository.ReferralTrackingRepository
-	loyaltyRepo      *repository.LoyaltyRepository
-	db               *pgxpool.Pool
+	referralRepo ReferralTrackingRepositoryInterface
+	loyaltyRepo  LoyaltyRepositoryInterface
+	db           DBPoolInterface
 }
 
 func NewReferralTrackingService(
-	referralRepo *repository.ReferralTrackingRepository,
-	loyaltyRepo *repository.LoyaltyRepository,
-	db *pgxpool.Pool,
+	referralRepo ReferralTrackingRepositoryInterface,
+	loyaltyRepo LoyaltyRepositoryInterface,
+	db DBPoolInterface,
 ) *ReferralTrackingService {
 	return &ReferralTrackingService{
 		referralRepo: referralRepo,
@@ -123,4 +122,8 @@ func (rts *ReferralTrackingService) ExpireOldReferrals(ctx context.Context, olde
 		UPDATE referral_trackings SET status = 'EXPIRED' 
 		WHERE status = 'PENDING' AND created_at < $1`, cutoff)
 	return result.RowsAffected(), err
+}
+
+func (rts *ReferralTrackingService) GetLeaderboard(ctx context.Context, limit int) ([]*repository.ReferralLeaderboardEntry, error) {
+	return rts.referralRepo.GetLeaderboard(ctx, limit)
 }

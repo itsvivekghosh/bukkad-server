@@ -2,7 +2,9 @@ package payment
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"time"
 
 	delivery_domain "github.com/bhukkad/commerce/internal/domain/delivery"
 	"github.com/bhukkad/commerce/internal/domain/payment"
@@ -17,7 +19,7 @@ type Repository struct {
 }
 
 func New(db *database.Pool) *Repository {
-	return &Repository{db: db.Pool}
+	return &Repository{db: db.GetPool()}
 }
 
 func (r *Repository) CreatePayment(ctx context.Context, p *payment.Payment) (*payment.Payment, error) {
@@ -37,8 +39,17 @@ func (r *Repository) CreatePayment(ctx context.Context, p *payment.Payment) (*pa
 	return p, nil
 }
 
+// OrderExists reports whether an order row exists (used to reject payments
+// against non-existent orders instead of relying on a legacy FK that most
+// deployments' payments table does not have).
+func (r *Repository) OrderExists(ctx context.Context, orderID int64) (bool, error) {
+	var exists bool
+	err := r.db.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM orders WHERE id = $1)`, orderID).Scan(&exists)
+	return exists, err
+}
+
 func (r *Repository) GetPaymentByID(ctx context.Context, id int64) (*payment.Payment, error) {
-	query := `SELECT * FROM payments WHERE id = $1`
+	query := `SELECT id, order_id, customer_id, amount, COALESCE(currency,''), COALESCE(status,''), COALESCE(provider,''), COALESCE(provider_ref,''), created_at, updated_at, COALESCE(purpose,''), COALESCE(payment_method,''), wallet_amount, gateway_amount, COALESCE(transaction_id,''), COALESCE(gateway_order_id,''), COALESCE(gateway_payment_id,''), COALESCE(idempotency_key,''), COALESCE(payment_gateway_response,''), completed_at FROM payments WHERE id = $1`
 	var p payment.Payment
 	err := r.db.QueryRow(ctx, query, id).Scan(
 		&p.ID, &p.OrderID, &p.CustomerID, &p.Amount, &p.Currency, &p.Status,
@@ -57,7 +68,7 @@ func (r *Repository) GetPaymentByID(ctx context.Context, id int64) (*payment.Pay
 }
 
 func (r *Repository) GetPaymentByIdempotencyKey(ctx context.Context, key string) (*payment.Payment, error) {
-	query := `SELECT * FROM payments WHERE idempotency_key = $1`
+	query := `SELECT id, order_id, customer_id, amount, COALESCE(currency,''), COALESCE(status,''), COALESCE(provider,''), COALESCE(provider_ref,''), created_at, updated_at, COALESCE(purpose,''), COALESCE(payment_method,''), wallet_amount, gateway_amount, COALESCE(transaction_id,''), COALESCE(gateway_order_id,''), COALESCE(gateway_payment_id,''), COALESCE(idempotency_key,''), COALESCE(payment_gateway_response,''), completed_at FROM payments WHERE idempotency_key = $1`
 	var p payment.Payment
 	err := r.db.QueryRow(ctx, query, key).Scan(
 		&p.ID, &p.OrderID, &p.CustomerID, &p.Amount, &p.Currency, &p.Status,
@@ -69,6 +80,36 @@ func (r *Repository) GetPaymentByIdempotencyKey(ctx context.Context, key string)
 	if err == pgx.ErrNoRows {
 		return nil, nil
 	}
+	if err != nil {
+		return nil, err
+	}
+	return &p, nil
+}
+
+func (r *Repository) GetPaymentByGatewayPaymentID(ctx context.Context, gatewayPaymentID string) (*payment.Payment, error) {
+	var p payment.Payment
+	err := r.db.QueryRow(ctx, `SELECT id, order_id, customer_id, amount, COALESCE(currency,''), COALESCE(status,''), COALESCE(provider,''), COALESCE(provider_ref,''), created_at, updated_at, COALESCE(purpose,''), COALESCE(payment_method,''), wallet_amount, gateway_amount, COALESCE(transaction_id,''), COALESCE(gateway_order_id,''), COALESCE(gateway_payment_id,''), COALESCE(idempotency_key,''), COALESCE(payment_gateway_response,''), completed_at FROM payments WHERE gateway_payment_id = $1 ORDER BY created_at DESC LIMIT 1`, gatewayPaymentID).Scan(
+		&p.ID, &p.OrderID, &p.CustomerID, &p.Amount, &p.Currency, &p.Status,
+		&p.Provider, &p.ProviderRef, &p.CreatedAt, &p.UpdatedAt, &p.Purpose,
+		&p.PaymentMethod, &p.WalletAmount, &p.GatewayAmount, &p.TransactionID,
+		&p.GatewayOrderID, &p.GatewayPaymentID, &p.IdempotencyKey,
+		&p.PaymentGatewayResponse, &p.CompletedAt,
+	)
+	if err != nil {
+		return nil, err
+	}
+	return &p, nil
+}
+
+func (r *Repository) GetPaymentByGatewayOrderID(ctx context.Context, gatewayOrderID string) (*payment.Payment, error) {
+	var p payment.Payment
+	err := r.db.QueryRow(ctx, `SELECT id, order_id, customer_id, amount, COALESCE(currency,''), COALESCE(status,''), COALESCE(provider,''), COALESCE(provider_ref,''), created_at, updated_at, COALESCE(purpose,''), COALESCE(payment_method,''), wallet_amount, gateway_amount, COALESCE(transaction_id,''), COALESCE(gateway_order_id,''), COALESCE(gateway_payment_id,''), COALESCE(idempotency_key,''), COALESCE(payment_gateway_response,''), completed_at FROM payments WHERE gateway_order_id = $1 ORDER BY created_at DESC LIMIT 1`, gatewayOrderID).Scan(
+		&p.ID, &p.OrderID, &p.CustomerID, &p.Amount, &p.Currency, &p.Status,
+		&p.Provider, &p.ProviderRef, &p.CreatedAt, &p.UpdatedAt, &p.Purpose,
+		&p.PaymentMethod, &p.WalletAmount, &p.GatewayAmount, &p.TransactionID,
+		&p.GatewayOrderID, &p.GatewayPaymentID, &p.IdempotencyKey,
+		&p.PaymentGatewayResponse, &p.CompletedAt,
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -102,13 +143,13 @@ func (r *Repository) CreateWalletBalance(ctx context.Context, customerID int64) 
 }
 
 func (r *Repository) UpdateWalletBalance(ctx context.Context, customerID int64, amount decimal.Decimal) error {
-	query := `UPDATE wallet_balances SET balance = balance + $2, updated_at = NOW() WHERE customer_id = $1`
+	query := `INSERT INTO wallet_balances (customer_id, balance, updated_at) VALUES ($1, $2, NOW()) ON CONFLICT (customer_id) DO UPDATE SET balance = wallet_balances.balance + EXCLUDED.balance, updated_at = NOW()`
 	_, err := r.db.Exec(ctx, query, customerID, amount)
 	return err
 }
 
 func (r *Repository) TopUpWallet(ctx context.Context, customerID int64, amount decimal.Decimal, paymentMethod string) error {
-	query := `UPDATE wallet_balances SET balance = balance + $2, updated_at = NOW() WHERE customer_id = $1`
+	query := `INSERT INTO wallet_balances (customer_id, balance, updated_at) VALUES ($1, $2, NOW()) ON CONFLICT (customer_id) DO UPDATE SET balance = wallet_balances.balance + EXCLUDED.balance, updated_at = NOW()`
 	_, err := r.db.Exec(ctx, query, customerID, amount)
 	if err != nil {
 		return err
@@ -116,11 +157,11 @@ func (r *Repository) TopUpWallet(ctx context.Context, customerID int64, amount d
 
 	// Create transaction record
 	tx := &payment.WalletTransaction{
-		CustomerID:  customerID,
-		Type:        "CREDIT",
-		Amount:      amount,
+		CustomerID:   customerID,
+		Type:         "CREDIT",
+		Amount:       amount,
 		BalanceAfter: decimal.Zero, // Would calculate actual balance
-		Reference:   fmt.Sprintf("TOPUP:%s", paymentMethod),
+		Reference:    fmt.Sprintf("TOPUP:%s", paymentMethod),
 	}
 	return r.CreateWalletTransaction(ctx, tx)
 }
@@ -131,7 +172,7 @@ func (r *Repository) CreateWalletTransaction(ctx context.Context, tx *payment.Wa
 }
 
 func (r *Repository) GetWalletTransactions(ctx context.Context, customerID int64, limit, offset int) ([]*payment.WalletTransaction, error) {
-	query := `SELECT * FROM wallet_transactions WHERE customer_id = $1 ORDER BY created_at DESC LIMIT $2 OFFSET $3`
+	query := `SELECT id, customer_id, type, amount, balance_after, reference, created_at FROM wallet_transactions WHERE customer_id = $1 ORDER BY created_at DESC LIMIT $2 OFFSET $3`
 	rows, err := r.db.Query(ctx, query, customerID, limit, offset)
 	if err != nil {
 		return nil, err
@@ -274,7 +315,7 @@ func (r *Repository) CreateSettlementRun(ctx context.Context, s *payment.Settlem
 }
 
 func (r *Repository) GetSettlementRun(ctx context.Context, id int64) (*payment.SettlementRun, error) {
-	query := `SELECT * FROM settlement_runs WHERE id = $1`
+	query := `SELECT id, run_date, status, total_amount, created_at, updated_at FROM settlement_runs WHERE id = $1`
 	var s payment.SettlementRun
 	err := r.db.QueryRow(ctx, query, id).Scan(&s.ID, &s.RunDate, &s.Status, &s.TotalAmount, &s.CreatedAt, &s.UpdatedAt)
 	if err == pgx.ErrNoRows {
@@ -290,7 +331,7 @@ func (r *Repository) UpdateSettlementRun(ctx context.Context, s *payment.Settlem
 }
 
 func (r *Repository) ListSettlementRuns(ctx context.Context, limit, offset int) ([]*payment.SettlementRun, error) {
-	query := `SELECT * FROM settlement_runs ORDER BY run_date DESC LIMIT $1 OFFSET $2`
+	query := `SELECT id, run_date, status, total_amount, created_at, updated_at FROM settlement_runs ORDER BY run_date DESC LIMIT $1 OFFSET $2`
 	rows, err := r.db.Query(ctx, query, limit, offset)
 	if err != nil {
 		return nil, err
@@ -309,13 +350,46 @@ func (r *Repository) ListSettlementRuns(ctx context.Context, limit, offset int) 
 }
 
 func (r *Repository) CreateRestaurantSettlement(ctx context.Context, s *payment.RestaurantSettlement) (*payment.RestaurantSettlement, error) {
-	query := `INSERT INTO restaurant_settlements (settlement_run_id, restaurant_id, order_count, gross_amount, commission, net_amount, status, created_at) VALUES ($1,$2,$3,$4,$5,$6,$7,NOW()) RETURNING id, created_at`
-	err := r.db.QueryRow(ctx, query, s.SettlementRunID, s.RestaurantID, s.OrderCount, s.GrossAmount, s.Commission, s.NetAmount, s.Status).Scan(&s.ID, &s.CreatedAt)
+	query := `INSERT INTO restaurant_settlements (settlement_run_id, restaurant_id, restaurant_uuid, order_count, gross_amount, commission, net_amount, status, created_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,NOW()) RETURNING id, created_at`
+	err := r.db.QueryRow(ctx, query, s.SettlementRunID, s.RestaurantID, s.RestaurantUUID, s.OrderCount, s.GrossAmount, s.Commission, s.NetAmount, s.Status).Scan(&s.ID, &s.CreatedAt)
 	return s, err
 }
 
+// RestaurantOrderAgg is the per-restaurant order aggregate for a settlement day.
+type RestaurantOrderAgg struct {
+	RestaurantID   int64
+	RestaurantUUID *string
+	OrderCount     int
+	GrossAmount    decimal.Decimal
+}
+
+// AggregateOrdersByRestaurant sums completed/delivered orders created on
+// runDate, grouped by restaurant (numeric id and catalog UUID).
+func (r *Repository) AggregateOrdersByRestaurant(ctx context.Context, runDate time.Time) ([]*RestaurantOrderAgg, error) {
+	query := `
+		SELECT restaurant_id, restaurant_uuid::text, COUNT(*), COALESCE(SUM(total_amount), 0)
+		FROM orders
+		WHERE status IN ('COMPLETED', 'DELIVERED') AND DATE(created_at) = $1
+		GROUP BY restaurant_id, restaurant_uuid
+		ORDER BY restaurant_id`
+	rows, err := r.db.Query(ctx, query, runDate)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	aggs := make([]*RestaurantOrderAgg, 0)
+	for rows.Next() {
+		var a RestaurantOrderAgg
+		if err := rows.Scan(&a.RestaurantID, &a.RestaurantUUID, &a.OrderCount, &a.GrossAmount); err != nil {
+			return nil, err
+		}
+		aggs = append(aggs, &a)
+	}
+	return aggs, rows.Err()
+}
+
 func (r *Repository) GetRestaurantSettlements(ctx context.Context, runID int64) ([]*payment.RestaurantSettlement, error) {
-	query := `SELECT * FROM restaurant_settlements WHERE settlement_run_id = $1`
+	query := `SELECT id, settlement_run_id, restaurant_id, restaurant_uuid, order_count, gross_amount, commission, net_amount, status, created_at FROM restaurant_settlements WHERE settlement_run_id = $1`
 	rows, err := r.db.Query(ctx, query, runID)
 	if err != nil {
 		return nil, err
@@ -325,7 +399,7 @@ func (r *Repository) GetRestaurantSettlements(ctx context.Context, runID int64) 
 	var settlements []*payment.RestaurantSettlement
 	for rows.Next() {
 		var s payment.RestaurantSettlement
-		if err := rows.Scan(&s.ID, &s.SettlementRunID, &s.RestaurantID, &s.OrderCount, &s.GrossAmount, &s.Commission, &s.NetAmount, &s.Status, &s.CreatedAt); err != nil {
+		if err := rows.Scan(&s.ID, &s.SettlementRunID, &s.RestaurantID, &s.RestaurantUUID, &s.OrderCount, &s.GrossAmount, &s.Commission, &s.NetAmount, &s.Status, &s.CreatedAt); err != nil {
 			return nil, err
 		}
 		settlements = append(settlements, &s)
@@ -393,13 +467,77 @@ func (r *Repository) GetRiderEarningsSummary(ctx context.Context, agentID int64)
 }
 
 func (r *Repository) CreateCommissionTier(ctx context.Context, c *payment.CommissionTier) (*payment.CommissionTier, error) {
-	query := `INSERT INTO commission_tiers (min_order_count, max_order_count, commission_pct, active, created_at) VALUES ($1,$2,$3,$4,NOW()) RETURNING id, created_at`
-	err := r.db.QueryRow(ctx, query, c.MinOrderCount, c.MaxOrderCount, c.CommissionPct, c.Active).Scan(&c.ID, &c.CreatedAt)
+	query := `INSERT INTO commission_tiers (min_orders, max_orders, commission_rate, is_active) VALUES ($1,$2,$3,$4) RETURNING id`
+	err := r.db.QueryRow(ctx, query, c.MinOrderCount, c.MaxOrderCount, c.CommissionPct, c.Active).Scan(&c.ID)
+	if err == nil && c.CreatedAt.IsZero() {
+		c.CreatedAt = time.Now()
+	}
 	return c, err
 }
 
+// ListWalletTransactionsCursor returns wallet transactions with id < cursor
+// (cursor <= 0 means start from newest), newest first.
+func (r *Repository) ListWalletTransactionsCursor(ctx context.Context, customerID, cursorID int64, limit int) ([]*payment.WalletTransaction, error) {
+	query := `SELECT id, customer_id, type, amount, balance_after, reference, created_at FROM wallet_transactions WHERE customer_id = $1 AND ($2 <= 0 OR id < $2) ORDER BY id DESC LIMIT $3`
+	rows, err := r.db.Query(ctx, query, customerID, cursorID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	txs := make([]*payment.WalletTransaction, 0, limit)
+	for rows.Next() {
+		var tx payment.WalletTransaction
+		if err := rows.Scan(&tx.ID, &tx.CustomerID, &tx.Type, &tx.Amount, &tx.BalanceAfter, &tx.Reference, &tx.CreatedAt); err != nil {
+			return nil, err
+		}
+		txs = append(txs, &tx)
+	}
+	return txs, rows.Err()
+}
+
+// ListPendingDunningRuns returns dunning runs awaiting retry (PENDING and due).
+func (r *Repository) ListPendingDunningRuns(ctx context.Context, limit int) ([]*payment.DunningRun, error) {
+	query := `SELECT * FROM dunning_runs WHERE status = 'PENDING' AND (scheduled_at IS NULL OR scheduled_at <= NOW()) ORDER BY scheduled_at ASC NULLS FIRST LIMIT $1`
+	rows, err := r.db.Query(ctx, query, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	runs := make([]*payment.DunningRun, 0, limit)
+	for rows.Next() {
+		var d payment.DunningRun
+		if err := rows.Scan(&d.ID, &d.PaymentID, &d.Attempt, &d.Status, &d.ScheduledAt, &d.CreatedAt); err != nil {
+			return nil, err
+		}
+		runs = append(runs, &d)
+	}
+	return runs, rows.Err()
+}
+
+// ListDueDunningRuns is an alias used by the dunning processor.
+func (r *Repository) ListDueDunningRuns(ctx context.Context, limit int) ([]*payment.DunningRun, error) {
+	return r.ListPendingDunningRuns(ctx, limit)
+}
+
+// GetRestaurantCommission returns the catalog commission_rate for a
+// restaurant UUID (shared restaurants table), if set.
+func (r *Repository) GetRestaurantCommission(ctx context.Context, restaurantUUID string) (float64, bool, error) {
+	var rate *float64
+	err := r.db.QueryRow(ctx, `SELECT commission_rate FROM restaurants WHERE id::text = $1`, restaurantUUID).Scan(&rate)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return 0, false, nil
+		}
+		return 0, false, err
+	}
+	if rate == nil {
+		return 0, false, nil
+	}
+	return *rate, true, nil
+}
+
 func (r *Repository) GetCommissionTiers(ctx context.Context) ([]*payment.CommissionTier, error) {
-	query := `SELECT * FROM commission_tiers WHERE active = true ORDER BY min_order_count`
+	query := `SELECT id, min_orders, max_orders, commission_rate, is_active FROM commission_tiers WHERE is_active = true ORDER BY min_orders`
 	rows, err := r.db.Query(ctx, query)
 	if err != nil {
 		return nil, err
@@ -409,7 +547,7 @@ func (r *Repository) GetCommissionTiers(ctx context.Context) ([]*payment.Commiss
 	var tiers []*payment.CommissionTier
 	for rows.Next() {
 		var c payment.CommissionTier
-		if err := rows.Scan(&c.ID, &c.MinOrderCount, &c.MaxOrderCount, &c.CommissionPct, &c.Active, &c.CreatedAt); err != nil {
+		if err := rows.Scan(&c.ID, &c.MinOrderCount, &c.MaxOrderCount, &c.CommissionPct, &c.Active); err != nil {
 			return nil, err
 		}
 		tiers = append(tiers, &c)
@@ -510,16 +648,16 @@ func (r *Repository) GetDunningRun(ctx context.Context, id int64) (*payment.Dunn
 }
 
 type PaymentFilter struct {
-	CustomerID   *int64
-	OrderID      *int64
-	Status       *string
+	CustomerID    *int64
+	OrderID       *int64
+	Status        *string
 	PaymentMethod *string
-	Limit        int
-	Offset       int
+	Limit         int
+	Offset        int
 }
 
 func (r *Repository) ListPayments(ctx context.Context, filter PaymentFilter) ([]*payment.Payment, error) {
-	query := `SELECT * FROM payments WHERE 1=1`
+	query := `SELECT id, order_id, customer_id, amount, COALESCE(currency,''), COALESCE(status,''), COALESCE(provider,''), COALESCE(provider_ref,''), created_at, updated_at, COALESCE(purpose,''), COALESCE(payment_method,''), wallet_amount, gateway_amount, COALESCE(transaction_id,''), COALESCE(gateway_order_id,''), COALESCE(gateway_payment_id,''), COALESCE(idempotency_key,''), COALESCE(payment_gateway_response,''), completed_at FROM payments WHERE 1=1`
 	args := []interface{}{}
 	argCount := 0
 

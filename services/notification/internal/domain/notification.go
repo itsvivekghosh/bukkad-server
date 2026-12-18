@@ -92,3 +92,16 @@ type Channel interface {
 	ChannelType() ChannelType
 	HealthCheck(ctx context.Context) error
 }
+
+type NotificationPreference struct {
+	UserID           string    `json:"user_id"`
+	EmailEnabled     bool      `json:"email_enabled"`
+	SMSEnabled       bool      `json:"sms_enabled"`
+	PushEnabled      bool      `json:"push_enabled"`
+	WebhookEnabled   bool      `json:"webhook_enabled"`
+	QuietHoursStart  string    `json:"quiet_hours_start,omitempty"` // HH:MM format
+	QuietHoursEnd    string    `json:"quiet_hours_end,omitempty"`   // HH:MM format
+	Timezone         string    `json:"timezone,omitempty"`
+	CreatedAt        time.Time `json:"created_at"`
+	UpdatedAt        time.Time `json:"updated_at"`
+}

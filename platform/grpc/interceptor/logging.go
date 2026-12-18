@@ -8,33 +8,30 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/status"
 
-	"go.uber.org/zap"
-	"github.com/bhukkad/platform/observability/logging"
+	"github.com/bhukkad/platform/logger"
 )
 
-func LoggingInterceptor(logger *zap.Logger) grpc.UnaryServerInterceptor {
+func LoggingInterceptor(log *logger.Logger) grpc.UnaryServerInterceptor {
 	return func(ctx context.Context, req interface{}, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (interface{}, error) {
 		start := time.Now()
 
 		// Extract context info
 		tc, _ := GetTenantContext(ctx)
-		fields := []zap.Field{
-			zap.String("method", info.FullMethod),
-		}
 
+		// Build enriched context
+		ctx = logger.SetOperation(ctx, info.FullMethod)
 		if tc != nil {
-			fields = append(fields, zap.String("tenant_id", tc.TenantID.String()))
+			ctx = logger.SetTenantID(ctx, tc.TenantID.String())
 			if tc.UserID != uuid.Nil {
-				fields = append(fields, zap.String("user_id", tc.UserID.String()))
+				ctx = logger.SetUserID(ctx, tc.UserID.String())
 			}
 		}
 
-		if traceID := logging.GetTraceID(ctx); traceID != "" {
-			fields = append(fields, zap.String("trace_id", traceID))
-		}
-
 		// Log request
-		logger.Debug("gRPC request started", fields...)
+		reqLog := logger.FromContext(ctx, log)
+		reqLog.DebugContext(ctx, "gRPC request started",
+			"method", info.FullMethod,
+		)
 
 		// Execute handler
 		resp, err := handler(ctx, req)
@@ -43,56 +40,82 @@ func LoggingInterceptor(logger *zap.Logger) grpc.UnaryServerInterceptor {
 		duration := time.Since(start)
 		st := status.Convert(err)
 
-		fields = append(fields,
-			zap.Duration("duration", duration),
-			zap.String("status_code", st.Code().String()),
-		)
+		logFields := []any{
+			"method", info.FullMethod,
+			"duration", duration.String(),
+			"duration_ms", duration.Milliseconds(),
+			"status_code", st.Code().String(),
+		}
+
+		if tc != nil {
+			logFields = append(logFields, "tenant_id", tc.TenantID.String())
+			if tc.UserID != uuid.Nil {
+				logFields = append(logFields, "user_id", tc.UserID.String())
+			}
+		}
 
 		if err != nil {
-			fields = append(fields, zap.Error(err))
-			logger.Error("gRPC request failed", fields...)
+			logFields = append(logFields, "error", err.Error())
+			reqLog.ErrorContext(ctx, "gRPC request failed", logFields...)
 		} else {
-			logger.Debug("gRPC request completed", fields...)
+			reqLog.DebugContext(ctx, "gRPC request completed", logFields...)
 		}
 
 		return resp, err
 	}
 }
 
-func LoggingStreamInterceptor(logger *zap.Logger) grpc.StreamServerInterceptor {
+func LoggingStreamInterceptor(log *logger.Logger) grpc.StreamServerInterceptor {
 	return func(srv interface{}, ss grpc.ServerStream, info *grpc.StreamServerInfo, handler grpc.StreamHandler) error {
 		start := time.Now()
 
 		ctx := ss.Context()
 		tc, _ := GetTenantContext(ctx)
-		fields := []zap.Field{
-			zap.String("method", info.FullMethod),
-			zap.Bool("is_client_stream", info.IsClientStream),
-			zap.Bool("is_server_stream", info.IsServerStream),
+
+		// Build enriched context
+		ctx = logger.SetOperation(ctx, info.FullMethod)
+		if tc != nil {
+			ctx = logger.SetTenantID(ctx, tc.TenantID.String())
+			if tc.UserID != uuid.Nil {
+				ctx = logger.SetUserID(ctx, tc.UserID.String())
+			}
+		}
+
+		// Wrap stream with enriched context
+		wrapped := &wrappedStream{ServerStream: ss, ctx: ctx}
+
+		// Log stream start
+		reqLog := logger.FromContext(ctx, log)
+		reqLog.DebugContext(ctx, "gRPC stream started",
+			"method", info.FullMethod,
+			"is_client_stream", info.IsClientStream,
+			"is_server_stream", info.IsServerStream,
+		)
+
+		err := handler(srv, wrapped)
+
+		duration := time.Since(start)
+		logFields := []any{
+			"method", info.FullMethod,
+			"duration", duration.String(),
+			"duration_ms", duration.Milliseconds(),
+			"is_client_stream", info.IsClientStream,
+			"is_server_stream", info.IsServerStream,
 		}
 
 		if tc != nil {
-			fields = append(fields, zap.String("tenant_id", tc.TenantID.String()))
+			logFields = append(logFields, "tenant_id", tc.TenantID.String())
 		}
-
-		logger.Debug("gRPC stream started", fields...)
-
-		err := handler(srv, ss)
-
-		duration := time.Since(start)
-		fields = append(fields,
-			zap.Duration("duration", duration),
-		)
 
 		if err != nil {
 			st := status.Convert(err)
-			fields = append(fields,
-				zap.String("status_code", st.Code().String()),
-				zap.Error(err),
+			logFields = append(logFields,
+				"status_code", st.Code().String(),
+				"error", err.Error(),
 			)
-			logger.Error("gRPC stream failed", fields...)
+			reqLog.ErrorContext(ctx, "gRPC stream failed", logFields...)
 		} else {
-			logger.Debug("gRPC stream completed", fields...)
+			reqLog.DebugContext(ctx, "gRPC stream completed", logFields...)
 		}
 
 		return err
@@ -100,26 +123,49 @@ func LoggingStreamInterceptor(logger *zap.Logger) grpc.StreamServerInterceptor {
 }
 
 // Client-side logging interceptor
-func ClientLoggingInterceptor(logger *zap.Logger) grpc.UnaryClientInterceptor {
+func ClientLoggingInterceptor(log *logger.Logger) grpc.UnaryClientInterceptor {
 	return func(ctx context.Context, method string, req, reply interface{}, cc *grpc.ClientConn, invoker grpc.UnaryInvoker, opts ...grpc.CallOption) error {
 		start := time.Now()
+
+		// Extract trace context from context
+		traceID := logger.GetTraceID(ctx)
+		requestID := logger.GetRequestID(ctx)
+
+		// Build enriched context
+		ctx = logger.SetOperation(ctx, method)
+		if traceID != "" {
+			ctx = logger.SetTraceID(ctx, traceID)
+		}
+		if requestID != "" {
+			ctx = logger.SetRequestID(ctx, requestID)
+		}
+
 		err := invoker(ctx, method, req, reply, cc, opts...)
 		duration := time.Since(start)
 
-		fields := []zap.Field{
-			zap.String("method", method),
-			zap.Duration("duration", duration),
+		logFields := []any{
+			"method", method,
+			"duration", duration.String(),
+			"duration_ms", duration.Milliseconds(),
 		}
 
+		if traceID != "" {
+			logFields = append(logFields, "trace_id", traceID)
+		}
+		if requestID != "" {
+			logFields = append(logFields, "request_id", requestID)
+		}
+
+		reqLog := logger.FromContext(ctx, log)
 		if err != nil {
 			st := status.Convert(err)
-			fields = append(fields,
-				zap.String("status_code", st.Code().String()),
-				zap.Error(err),
+			logFields = append(logFields,
+				"status_code", st.Code().String(),
+				"error", err.Error(),
 			)
-			logger.Error("gRPC client call failed", fields...)
+			reqLog.ErrorContext(ctx, "gRPC client call failed", logFields...)
 		} else {
-			logger.Debug("gRPC client call completed", fields...)
+			reqLog.DebugContext(ctx, "gRPC client call completed", logFields...)
 		}
 
 		return err

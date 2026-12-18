@@ -56,7 +56,7 @@ func (s *AffiliateService) GetAffiliateCodeStats(ctx context.Context, id string)
 }
 
 func (s *AffiliateService) TrackAffiliate(ctx context.Context, req *model.TrackAffiliateRequest) error {
-	if req.Code == "" || req.ReferredUserID == 0 {
+	if req.Code == "" || req.ReferredUserID == uuid.Nil {
 		return ErrInvalidRequest
 	}
 	return s.affiliateRepo.TrackAffiliate(ctx, req.Code, req.ReferredUserID)

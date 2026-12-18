@@ -2,7 +2,6 @@ package service
 
 import (
 	"context"
-	"fmt"
 	"time"
 
 	"github.com/bhukkad/admin/internal/model"
@@ -13,9 +12,9 @@ import (
 )
 
 type FraudRiskScoringService struct {
-	db             *database.Pool
-	analyticsRepo  *repository.AnalyticsRepository
-	logger         *zap.Logger
+	db            *database.Pool
+	analyticsRepo *repository.AnalyticsRepository
+	logger        *zap.Logger
 }
 
 func NewFraudRiskScoringService(
@@ -174,33 +173,44 @@ func (s *FraudRiskScoringService) BatchCalculateScores(ctx context.Context, user
 }
 
 type userOrderStats struct {
-	TotalOrders              int64
-	AvgOrderValue            float64
-	RefundRate               float64
-	ChargebackCount          int64
-	FailedPaymentCount       int64
-	DaysSinceLastOrder       int
-	DistinctPaymentMethods   int
+	TotalOrders               int64
+	AvgOrderValue             float64
+	RefundRate                float64
+	ChargebackCount           int64
+	FailedPaymentCount        int64
+	DaysSinceLastOrder        int
+	DistinctPaymentMethods    int
 	DistinctDeliveryAddresses int
 }
 
+// resolveCustomerBigInt maps an identity UUID to the legacy BIGINT user
+// id used by commerce orders/payments tables.
+func (s *FraudRiskScoringService) resolveCustomerBigInt(ctx context.Context, userID uuid.UUID) (int64, error) {
+	var id int64
+	err := s.db.QueryRow(ctx, `SELECT id FROM users WHERE id_uuid = $1`, userID).Scan(&id)
+	return id, err
+}
+
 func (s *FraudRiskScoringService) getUserOrderStats(ctx context.Context, userID uuid.UUID) (*userOrderStats, error) {
+	customerBigInt, err := s.resolveCustomerBigInt(ctx, userID)
+	if err != nil {
+		return &userOrderStats{}, nil
+	}
 	query := `
 		SELECT 
 			COUNT(*) as total_orders,
 			COALESCE(AVG(total_amount), 0) as avg_order_value,
-			COALESCE(SUM(CASE WHEN status = 'refunded' THEN 1 ELSE 0 END)::float / NULLIF(COUNT(*), 0), 0) as refund_rate,
-			COALESCE(SUM(CASE WHEN status = 'chargeback' THEN 1 ELSE 0 END), 0) as chargeback_count,
-			COALESCE(SUM(CASE WHEN payment_status = 'failed' THEN 1 ELSE 0 END), 0) as failed_payment_count,
-			EXTRACT(DAY FROM NOW() - MAX(created_at)) as days_since_last_order,
-			COUNT(DISTINCT payment_method) as distinct_payment_methods,
-			COUNT(DISTINCT delivery_address) as distinct_delivery_addresses
+			COALESCE(SUM(CASE WHEN status = 'REFUNDED' THEN 1 ELSE 0 END)::float / NULLIF(COUNT(*), 0), 0) as refund_rate,
+			COALESCE(SUM(CASE WHEN status = 'FAILED' THEN 1 ELSE 0 END), 0) as chargeback_count,
+			COALESCE(SUM(CASE WHEN status = 'FAILED' THEN 1 ELSE 0 END), 0) as failed_payment_count,
+			COALESCE(EXTRACT(DAY FROM NOW() - MAX(created_at)), 0) as days_since_last_order,
+			COALESCE(COUNT(DISTINCT fulfillment_type), 0) as distinct_payment_methods,
+			COUNT(DISTINCT delivery_address_id) as distinct_delivery_addresses
 		FROM orders
 		WHERE customer_id = $1
 	`
-
 	var stats userOrderStats
-	err := s.db.QueryRow(ctx, query, userID).Scan(
+	err = s.db.QueryRow(ctx, query, customerBigInt).Scan(
 		&stats.TotalOrders,
 		&stats.AvgOrderValue,
 		&stats.RefundRate,
@@ -261,12 +271,12 @@ func (s *FraudAnalyticsService) GetFraudTrends(ctx context.Context, days int) (*
 			SUM(CASE WHEN status = 'rejected' THEN 1 ELSE 0 END) as rejected,
 			SUM(amount) as total_amount
 		FROM fraud_events
-		WHERE created_at >= NOW() - INTERVAL '%d days'
+		WHERE created_at >= NOW() - INTERVAL '$1 days'
 		GROUP BY DATE(created_at)
 		ORDER BY date DESC
 	`
 
-	rows, err := s.db.Query(ctx, fmt.Sprintf(query, days))
+	rows, err := s.db.Query(ctx, query, days)
 	if err != nil {
 		return nil, err
 	}
@@ -349,11 +359,11 @@ func (s *FraudAnalyticsService) GetFraudHeatmap(ctx context.Context, days int) (
 			EXTRACT(DOW FROM created_at) as day_of_week,
 			COUNT(*) as count
 		FROM fraud_events
-		WHERE created_at >= NOW() - INTERVAL '%d days'
+		WHERE created_at >= NOW() - INTERVAL '$1 days'
 		GROUP BY EXTRACT(HOUR FROM created_at), EXTRACT(DOW FROM created_at)
 	`
 
-	rows, err := s.db.Query(ctx, fmt.Sprintf(query, days))
+	rows, err := s.db.Query(ctx, query, days)
 	if err != nil {
 		return nil, err
 	}

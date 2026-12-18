@@ -2,27 +2,36 @@ package user
 
 import (
 	"context"
+	"errors"
+	pmiddleware "github.com/bhukkad/platform/middleware"
 	"net/http"
 	"strconv"
 
 	"github.com/bhukkad/admin/internal/model"
 	"github.com/bhukkad/admin/internal/service"
+	"github.com/bhukkad/platform/audit"
 	"github.com/bhukkad/platform/cache"
 	"github.com/gofiber/fiber/v2"
 	"github.com/google/uuid"
 )
 
 type UserHandler struct {
-	svc    *service.AdminService
-	cache    *cache.CacheAside
-	tracer   interface{ StartSpan(context.Context, string) (interface{}, interface{ End() }) }
+	svc         service.AdminServiceInterface
+	cache       *cache.MultiLevelCache
+	auditLogger *audit.Logger
+	tracer      interface {
+		StartSpan(context.Context, string) (interface{}, interface{ End() })
+	}
 }
 
-func NewUserHandler(svc *service.AdminService, cache *cache.CacheAside, tracer interface{ StartSpan(context.Context, string) (interface{}, interface{ End() }) }) *UserHandler {
+func NewUserHandler(svc service.AdminServiceInterface, cache *cache.MultiLevelCache, tracer interface {
+	StartSpan(context.Context, string) (interface{}, interface{ End() })
+}) *UserHandler {
 	return &UserHandler{
-		svc:    svc,
-		cache:   cache,
-		tracer:  tracer,
+		svc:         svc,
+		cache:       cache,
+		auditLogger: audit.NewLogger(),
+		tracer:      tracer,
 	}
 }
 
@@ -40,6 +49,10 @@ func (h *UserHandler) RegisterRoutes(router fiber.Router) {
 	adminUsers.Put("/:id/activate", h.ActivateUser)
 	adminUsers.Put("/:id/deactivate", h.DeactivateUser)
 	adminUsers.Post("/:id/erase", h.EraseUser)
+	owners := router.Group("/admin/owners")
+	owners.Put("/:userId/verify", h.VerifyOwner)
+	agents := router.Group("/admin/agents")
+	agents.Put("/:userId/verify", h.VerifyAgent)
 }
 
 func (h *UserHandler) CreateAdminUser(c *fiber.Ctx) error {
@@ -53,16 +66,17 @@ func (h *UserHandler) CreateAdminUser(c *fiber.Ctx) error {
 		Permissions []string `json:"permissions"`
 	}
 	if err := c.BodyParser(&req); err != nil {
-		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusBadRequest, err)
 	}
 
 	ctx := c.Context()
 
 	user, err := h.svc.CreateAdminUser(ctx, req.Email, req.Username, req.Password, req.FirstName, req.LastName, req.Role, req.Permissions)
 	if err != nil {
-		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusBadRequest, err)
 	}
 
+	h.auditLogger.Log(ctx, "admin_user_created", user.ID.String(), map[string]interface{}{"email": req.Email, "role": req.Role, "ip": c.IP()})
 	return c.Status(http.StatusCreated).JSON(user)
 }
 
@@ -83,7 +97,7 @@ func (h *UserHandler) ListAdminUsers(c *fiber.Ctx) error {
 
 	users, total, err := h.svc.ListAdminUsers(ctx, filter)
 	if err != nil {
-		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
 	}
 
 	return c.Status(http.StatusOK).JSON(fiber.Map{
@@ -105,7 +119,7 @@ func (h *UserHandler) GetAdminUser(c *fiber.Ctx) error {
 
 	user, err := h.svc.GetAdminUserByID(ctx, id)
 	if err != nil {
-		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
 	}
 	if user == nil {
 		return c.Status(http.StatusNotFound).JSON(fiber.Map{"error": "User not found"})
@@ -131,7 +145,7 @@ func (h *UserHandler) UpdateAdminUser(c *fiber.Ctx) error {
 		IsActive    *bool    `json:"is_active"`
 	}
 	if err := c.BodyParser(&req); err != nil {
-		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusBadRequest, err)
 	}
 
 	ctx := c.Context()
@@ -152,9 +166,10 @@ func (h *UserHandler) UpdateAdminUser(c *fiber.Ctx) error {
 
 	err = h.svc.UpdateAdminUser(ctx, user)
 	if err != nil {
-		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
 	}
 
+	h.auditLogger.Log(ctx, "admin_user_updated", id.String(), map[string]interface{}{"role": req.Role, "ip": c.IP()})
 	return c.Status(http.StatusOK).JSON(user)
 }
 
@@ -168,9 +183,10 @@ func (h *UserHandler) DeleteAdminUser(c *fiber.Ctx) error {
 	ctx := c.Context()
 
 	if err := h.svc.DeleteAdminUser(ctx, id); err != nil {
-		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
 	}
 
+	h.auditLogger.Log(ctx, "admin_user_deleted", id.String(), map[string]interface{}{"ip": c.IP()})
 	return c.Status(http.StatusOK).JSON(fiber.Map{"message": "User deleted"})
 }
 
@@ -184,7 +200,11 @@ func (h *UserHandler) ActivateUser(c *fiber.Ctx) error {
 	ctx := c.Context()
 
 	if err := h.svc.ActivateUser(ctx, id); err != nil {
-		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		var se *service.StatusError
+		if errors.As(err, &se) && (se.Code == 429 || se.Code == 404) {
+			return pmiddleware.RespondError(c, se.Code, err)
+		}
+		return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
 	}
 
 	return c.Status(http.StatusOK).JSON(fiber.Map{"message": "User activated"})
@@ -200,7 +220,11 @@ func (h *UserHandler) DeactivateUser(c *fiber.Ctx) error {
 	ctx := c.Context()
 
 	if err := h.svc.DeactivateUser(ctx, id); err != nil {
-		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		var se *service.StatusError
+		if errors.As(err, &se) && (se.Code == 429 || se.Code == 404) {
+			return pmiddleware.RespondError(c, se.Code, err)
+		}
+		return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
 	}
 
 	return c.Status(http.StatusOK).JSON(fiber.Map{"message": "User deactivated"})
@@ -216,10 +240,32 @@ func (h *UserHandler) EraseUser(c *fiber.Ctx) error {
 	ctx := c.Context()
 
 	if err := h.svc.EraseUser(ctx, id); err != nil {
-		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
 	}
 
 	return c.Status(http.StatusOK).JSON(fiber.Map{"message": "User erased"})
+}
+
+func (h *UserHandler) VerifyOwner(c *fiber.Ctx) error {
+	id, err := uuid.Parse(c.Params("userId"))
+	if err != nil {
+		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "Invalid user ID"})
+	}
+	if err := h.svc.VerifyOwner(c.Context(), id); err != nil {
+		return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
+	}
+	return c.Status(http.StatusOK).JSON(fiber.Map{"message": "Restaurant owner verified"})
+}
+
+func (h *UserHandler) VerifyAgent(c *fiber.Ctx) error {
+	id, err := uuid.Parse(c.Params("userId"))
+	if err != nil {
+		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "Invalid user ID"})
+	}
+	if err := h.svc.VerifyAgent(c.Context(), id); err != nil {
+		return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
+	}
+	return c.Status(http.StatusOK).JSON(fiber.Map{"message": "Delivery agent verified"})
 }
 
 func queryInt(c *fiber.Ctx, key string, fallback int) int {

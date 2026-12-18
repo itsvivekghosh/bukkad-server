@@ -25,6 +25,7 @@ type TenantService interface {
 	CreateTenant(ctx context.Context, req *CreateTenantRequest) (*dto.TenantDTO, error)
 	GetTenant(ctx context.Context, id string) (*dto.TenantDTO, error)
 	GetTenantBySlug(ctx context.Context, slug string) (*dto.TenantDTO, error)
+	GetTenantByDomain(ctx context.Context, domain string) (*dto.TenantDTO, error)
 	UpdateTenant(ctx context.Context, id string, req *UpdateTenantRequest) (*dto.TenantDTO, error)
 	DeleteTenant(ctx context.Context, id string) error
 	ListTenants(ctx context.Context, limit, offset int) ([]*dto.TenantDTO, int, error)

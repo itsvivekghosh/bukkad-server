@@ -92,7 +92,7 @@ func (r *AffiliateRepository) GetAffiliateCodeStats(ctx context.Context, id stri
 	return totalReferrals, totalEarnings, nil
 }
 
-func (r *AffiliateRepository) TrackAffiliate(ctx context.Context, code string, referredUserID int64) error {
+func (r *AffiliateRepository) TrackAffiliate(ctx context.Context, code string, referredUserID uuid.UUID) error {
 	var affiliateCodeID uuid.UUID
 	queryErr := r.db.QueryRow(ctx,
 		`SELECT id FROM affiliate_codes WHERE code = $1 AND is_active = true`, code).Scan(&affiliateCodeID)

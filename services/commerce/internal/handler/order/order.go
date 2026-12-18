@@ -1,6 +1,9 @@
 package order
 
 import (
+	"errors"
+	"fmt"
+	pmiddleware "github.com/bhukkad/platform/middleware"
 	"strconv"
 	"strings"
 
@@ -25,6 +28,8 @@ func (h *Handler) RegisterRoutes(router fiber.Router) {
 	orders.Post("/", h.CreateOrder)
 	orders.Get("/", h.ListOrders)
 	orders.Get("/:id", h.GetOrder)
+	orders.Get("/:id/details", h.GetOrder)
+	orders.Get("/customer/create/jobs/:id", h.GetCreateJob)
 	orders.Patch("/:id/status", h.UpdateOrderStatus)
 
 	// Order timeline routes
@@ -45,36 +50,59 @@ func (h *Handler) RegisterRoutes(router fiber.Router) {
 }
 
 type CreateOrderRequest struct {
-	CustomerID        int64                   `json:"customer_id" validate:"required"`
-	RestaurantID      int64                   `json:"restaurant_id" validate:"required"`
-	Items             []OrderItemRequest      `json:"items" validate:"required,min=1"`
-	DeliveryAddressID *int64                  `json:"delivery_address_id"`
-	SpecialInstructions string                `json:"special_instructions"`
-	ScheduledAt       *string                 `json:"scheduled_at"`
-	FulfillmentType   string                  `json:"fulfillment_type"`
-	CouponCode        string                  `json:"coupon_code"`
-	WalletAmountUsed  float64                 `json:"wallet_amount_used"`
-	TipAmount         float64                 `json:"tip_amount"`
-	DeviceID          string                  `json:"device_id"`
-	GuestPhone        string                  `json:"guest_phone"`
-	GiftMessage       string                  `json:"gift_message"`
-	RecipientName     string                  `json:"recipient_name"`
-	RecipientPhone    string                  `json:"recipient_phone"`
-	IdempotencyKey    string                  `json:"idempotency_key" validate:"required"`
+	CustomerID          int64              `json:"customer_id" validate:"required"`
+	RestaurantID        int64              `json:"restaurant_id"`
+	RestaurantUUID      string             `json:"restaurant_uuid"`
+	Items               []OrderItemRequest `json:"items" validate:"required,min=1"`
+	DeliveryAddressID   *int64             `json:"delivery_address_id"`
+	SpecialInstructions string             `json:"special_instructions"`
+	ScheduledAt         *string            `json:"scheduled_at"`
+	FulfillmentType     string             `json:"fulfillment_type"`
+	CouponCode          string             `json:"coupon_code"`
+	WalletAmountUsed    float64            `json:"wallet_amount_used"`
+	TipAmount           float64            `json:"tip_amount"`
+	DeviceID            string             `json:"device_id"`
+	GuestPhone          string             `json:"guest_phone"`
+	GiftMessage         string             `json:"gift_message"`
+	RecipientName       string             `json:"recipient_name"`
+	RecipientPhone      string             `json:"recipient_phone"`
+	IdempotencyKey      string             `json:"idempotency_key" validate:"required"`
 }
 
 type OrderItemRequest struct {
-	MenuItemID           int64                   `json:"menu_item_id" validate:"required"`
-	ItemName             string                  `json:"item_name" validate:"required"`
-	UnitPrice            float64                 `json:"unit_price" validate:"required"`
-	Quantity             int                     `json:"quantity" validate:"required,min=1"`
-	SpecialInstructions  string                  `json:"special_instructions"`
-	Customizations       []CustomizationRequest  `json:"customizations"`
+	MenuItemID          int64                  `json:"menu_item_id"`
+	MenuItemUUID        string                 `json:"menu_item_uuid"`
+	ItemName            string                 `json:"item_name" validate:"required"`
+	UnitPrice           float64                `json:"unit_price" validate:"required"`
+	Quantity            int                    `json:"quantity" validate:"required,min=1"`
+	SpecialInstructions string                 `json:"special_instructions"`
+	Customizations      []CustomizationRequest `json:"customizations"`
 }
 
 type CustomizationRequest struct {
 	CustomizationChoiceID int64   `json:"customization_choice_id" validate:"required"`
 	AdditionalPrice       float64 `json:"additional_price"`
+}
+
+// resolveCustomerID returns current when > 0, otherwise derives the legacy
+// numeric customer id from the authenticated JWT subject (UUID or numeric)
+// via the identity mapping. Returns 0 when no identity is available.
+func resolveCustomerID(c *fiber.Ctx, svc *order_service.Service, current int64) int64 {
+	if current > 0 {
+		return current
+	}
+	sub := ""
+	if v := c.Locals("user_id"); v != nil {
+		sub = fmt.Sprint(v)
+	}
+	if sub == "" {
+		return 0
+	}
+	id, err := svc.ResolveCustomerID(c.Context(), sub)
+	if err != nil {
+		return 0
+	}
+	return id
 }
 
 func (h *Handler) CreateOrder(c *fiber.Ctx) error {
@@ -100,36 +128,41 @@ func (h *Handler) CreateOrder(c *fiber.Ctx) error {
 	for i, item := range req.Items {
 		unitPrice := item.UnitPrice
 		items[i] = order_domain.OrderItemRequest{
-			MenuItemID:           item.MenuItemID,
-			ItemName:             item.ItemName,
-			UnitPrice:            unitPrice,
-			Quantity:             item.Quantity,
-			SpecialInstructions:  item.SpecialInstructions,
+			MenuItemID:          item.MenuItemID,
+			MenuItemUUID:        item.MenuItemUUID,
+			ItemName:            item.ItemName,
+			UnitPrice:           unitPrice,
+			Quantity:            item.Quantity,
+			SpecialInstructions: item.SpecialInstructions,
 		}
 	}
 
 	orderReq := &order_domain.OrderCreateRequest{
-		CustomerID:        req.CustomerID,
-		RestaurantID:      req.RestaurantID,
-		Items:             items,
-		DeliveryAddressID: req.DeliveryAddressID,
+		CustomerID:          resolveCustomerID(c, h.svc, req.CustomerID),
+		RestaurantID:        req.RestaurantID,
+		RestaurantUUID:      req.RestaurantUUID,
+		Items:               items,
+		DeliveryAddressID:   req.DeliveryAddressID,
 		SpecialInstructions: req.SpecialInstructions,
-		ScheduledAt:       scheduledAt,
-		FulfillmentType:   order_domain.FulfillmentType(req.FulfillmentType),
-		CouponCode:        req.CouponCode,
-		WalletAmountUsed:  walletAmount,
-		TipAmount:         tipAmount,
-		DeviceID:          req.DeviceID,
-		GuestPhone:        req.GuestPhone,
-		GiftMessage:       req.GiftMessage,
-		RecipientName:     req.RecipientName,
-		RecipientPhone:    req.RecipientPhone,
-		IdempotencyKey:    req.IdempotencyKey,
+		ScheduledAt:         scheduledAt,
+		FulfillmentType:     order_domain.FulfillmentType(req.FulfillmentType),
+		CouponCode:          req.CouponCode,
+		WalletAmountUsed:    walletAmount,
+		TipAmount:           tipAmount,
+		DeviceID:            req.DeviceID,
+		GuestPhone:          req.GuestPhone,
+		GiftMessage:         req.GiftMessage,
+		RecipientName:       req.RecipientName,
+		RecipientPhone:      req.RecipientPhone,
+		IdempotencyKey:      req.IdempotencyKey,
 	}
 
 	resp, err := h.svc.CreateOrder(c.Context(), orderReq)
 	if err != nil {
-		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+		if errors.Is(err, order_service.ErrInvalidOrderRequest) {
+			return pmiddleware.RespondError(c, 400, err)
+		}
+		return pmiddleware.RespondError(c, 500, err)
 	}
 
 	return c.Status(201).JSON(resp)
@@ -150,7 +183,7 @@ func (h *Handler) GetOrder(c *fiber.Ctx) error {
 	if fields := c.Query("fields"); fields != "" {
 		data, err := marshalOrderFields(resp, fields)
 		if err != nil {
-			return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+			return pmiddleware.RespondError(c, 500, err)
 		}
 		c.Set("Content-Type", "application/json")
 		return c.Status(200).Send(data)
@@ -228,7 +261,7 @@ func (h *Handler) ListOrders(c *fiber.Ctx) error {
 
 	orders, err := h.svc.ListOrders(c.Context(), filter)
 	if err != nil {
-		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 500, err)
 	}
 
 	return c.JSON(orders)
@@ -249,7 +282,7 @@ func (h *Handler) UpdateOrderStatus(c *fiber.Ctx) error {
 	}
 
 	if err := h.svc.UpdateOrderStatus(c.Context(), int64(id), order_domain.OrderStatus(req.Status)); err != nil {
-		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 500, err)
 	}
 
 	return c.JSON(fiber.Map{"message": "Status updated"})
@@ -266,21 +299,24 @@ func (h *Handler) CreateCart(c *fiber.Ctx) error {
 
 	cart, err := h.svc.CreateCart(c.Context(), &order_domain.Cart{CustomerID: req.CustomerID, Status: "ACTIVE"})
 	if err != nil {
-		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 500, err)
 	}
 
 	return c.Status(201).JSON(cart)
 }
 
 func (h *Handler) GetCart(c *fiber.Ctx) error {
-	customerID := c.QueryInt("customer_id")
+	customerID := resolveCustomerID(c, h.svc, int64(c.QueryInt("customer_id")))
 	if customerID == 0 {
 		return c.Status(400).JSON(fiber.Map{"error": "customer_id required"})
 	}
 
-	cart, err := h.svc.GetCart(c.Context(), int64(customerID))
+	cart, err := h.svc.GetCart(c.Context(), customerID)
 	if err != nil {
-		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 500, err)
+	}
+	if cart == nil {
+		return c.JSON(fiber.Map{"customer_id": customerID, "status": "ACTIVE", "items": []interface{}{}})
 	}
 
 	return c.JSON(cart)
@@ -288,9 +324,9 @@ func (h *Handler) GetCart(c *fiber.Ctx) error {
 
 func (h *Handler) AddToCart(c *fiber.Ctx) error {
 	type AddToCartRequest struct {
-		CustomerID int64  `json:"customer_id" validate:"required"`
-		MenuItemID int64  `json:"menu_item_id" validate:"required"`
-		Quantity   int    `json:"quantity" validate:"required,min=1"`
+		CustomerID int64 `json:"customer_id" validate:"required"`
+		MenuItemID int64 `json:"menu_item_id" validate:"required"`
+		Quantity   int   `json:"quantity" validate:"required,min=1"`
 	}
 	var req AddToCartRequest
 	if err := c.BodyParser(&req); err != nil {
@@ -304,7 +340,7 @@ func (h *Handler) AddToCart(c *fiber.Ctx) error {
 
 	_, err := h.svc.AddToCart(c.Context(), req.CustomerID, item)
 	if err != nil {
-		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 500, err)
 	}
 
 	return c.Status(201).JSON(fiber.Map{"message": "Item added to cart"})
@@ -318,7 +354,7 @@ func (h *Handler) GetCartItems(c *fiber.Ctx) error {
 
 	items, err := h.svc.GetCartItems(c.Context(), int64(customerID))
 	if err != nil {
-		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 500, err)
 	}
 
 	return c.JSON(items)
@@ -336,24 +372,68 @@ func (h *Handler) ClearCart(c *fiber.Ctx) error {
 	}
 
 	if err := h.svc.ClearCart(c.Context(), customerID); err != nil {
-		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+		if errors.Is(err, order_domain.ErrCartNotFound) {
+			return c.Status(404).JSON(fiber.Map{"error": "cart not found"})
+		}
+		return pmiddleware.RespondError(c, 500, err)
 	}
 
 	return c.JSON(fiber.Map{"message": "Cart cleared"})
 }
 
 func (h *Handler) CreateCoupon(c *fiber.Ctx) error {
-	// Implementation for coupon creation
-	return c.Status(501).JSON(fiber.Map{"error": "Not implemented"})
+	var req order_domain.Coupon
+	if err := c.BodyParser(&req); err != nil {
+		return pmiddleware.RespondError(c, 400, err)
+	}
+	if req.Code == "" {
+		return c.Status(400).JSON(fiber.Map{"error": "code is required"})
+	}
+	if req.DiscountType == "" {
+		return c.Status(400).JSON(fiber.Map{"error": "discount_type is required"})
+	}
+
+	coupon, err := h.svc.CreateCoupon(c.Context(), &req)
+	if err != nil {
+		return pmiddleware.RespondError(c, 500, err)
+	}
+
+	return c.Status(201).JSON(coupon)
 }
 
 func (h *Handler) GetCoupon(c *fiber.Ctx) error {
-	_ = c.Params("code")
-	// Implementation for getting coupon by code
-	return c.Status(501).JSON(fiber.Map{"error": "Not implemented"})
+	code := c.Params("code")
+	coupon, err := h.svc.GetCoupon(c.Context(), code)
+	if err != nil {
+		return c.Status(404).JSON(fiber.Map{"error": "coupon not found"})
+	}
+
+	return c.JSON(coupon)
 }
 
 // GetOrderTimeline returns the timeline/events for an order
+// GetCreateJob handles GET /orders/customer/create/jobs/:id by returning
+// the created order (the async create job is the order it produced).
+func (h *Handler) GetCreateJob(c *fiber.Ctx) error {
+	id, err := c.ParamsInt("id")
+	if err != nil {
+		return c.Status(400).JSON(fiber.Map{"error": "Invalid job ID"})
+	}
+	resp, err := h.svc.GetOrder(c.Context(), int64(id))
+	if err != nil {
+		return c.Status(404).JSON(fiber.Map{"error": "Job not found"})
+	}
+	return c.JSON(fiber.Map{
+		"success": true,
+		"data": fiber.Map{
+			"job_id":   int64(id),
+			"order_id": resp.Order.ID,
+			"status":   resp.Order.Status,
+			"order":    resp.Order,
+		},
+	})
+}
+
 func (h *Handler) GetOrderTimeline(c *fiber.Ctx) error {
 	id, err := c.ParamsInt("id")
 	if err != nil {
@@ -362,7 +442,7 @@ func (h *Handler) GetOrderTimeline(c *fiber.Ctx) error {
 
 	events, err := h.svc.GetOrderTimeline(c.Context(), int64(id))
 	if err != nil {
-		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 500, err)
 	}
 
 	return c.JSON(events)
@@ -376,11 +456,11 @@ func (h *Handler) AddOrderTimelineEvent(c *fiber.Ctx) error {
 	}
 
 	var req struct {
-		EventType string  `json:"event_type" validate:"required"`
-		Status    string  `json:"status" validate:"required"`
-		Message   string  `json:"message" validate:"required"`
-		ActorID   *int64  `json:"actor_id"`
-		ActorRole string  `json:"actor_role"`
+		EventType string `json:"event_type" validate:"required"`
+		Status    string `json:"status" validate:"required"`
+		Message   string `json:"message" validate:"required"`
+		ActorID   *int64 `json:"actor_id"`
+		ActorRole string `json:"actor_role"`
 	}
 
 	if err := c.BodyParser(&req); err != nil {
@@ -399,7 +479,7 @@ func (h *Handler) AddOrderTimelineEvent(c *fiber.Ctx) error {
 
 	event, err = h.svc.AddOrderTimelineEvent(c.Context(), event)
 	if err != nil {
-		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 500, err)
 	}
 
 	return c.Status(201).JSON(event)

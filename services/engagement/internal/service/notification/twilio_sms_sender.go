@@ -3,6 +3,7 @@ package notification
 import (
 	"context"
 	"fmt"
+	platformhttp "github.com/bhukkad/platform/http"
 	"net/http"
 	"net/url"
 	"strings"
@@ -32,7 +33,7 @@ func NewTwilioSmsSender(config TwilioConfig) *TwilioSmsSender {
 	if config.BaseURL == "" {
 		config.BaseURL = "https://api.twilio.com/2010-04-01"
 	}
-	
+
 	cb := resilience.NewCircuitBreaker(resilience.CircuitBreakerConfig{
 		Name:         "twilio-sms",
 		MaxRequests:  3,
@@ -41,11 +42,12 @@ func NewTwilioSmsSender(config TwilioConfig) *TwilioSmsSender {
 		FailureRatio: 0.5,
 		MinRequests:  10,
 	})
-	
+
 	return &TwilioSmsSender{
-		config:         config,
+		config: config,
 		client: &http.Client{
-			Timeout: 10 * time.Second,
+			Timeout:   10 * time.Second,
+			Transport: platformhttp.GetSharedTransport(),
 		},
 		circuitBreaker: cb,
 		retryConfig: resilience.RetryConfig{
@@ -58,8 +60,8 @@ func NewTwilioSmsSender(config TwilioConfig) *TwilioSmsSender {
 					return false
 				}
 				errStr := err.Error()
-				return strings.Contains(errStr, "timeout") || 
-					strings.Contains(errStr, "5xx") || 
+				return strings.Contains(errStr, "timeout") ||
+					strings.Contains(errStr, "5xx") ||
 					strings.Contains(errStr, "network") ||
 					strings.Contains(errStr, "rate limited")
 			},
@@ -68,9 +70,9 @@ func NewTwilioSmsSender(config TwilioConfig) *TwilioSmsSender {
 }
 
 type SmsMessage struct {
-	To         string
-	Body       string
-	MediaURLs  []string
+	To        string
+	Body      string
+	MediaURLs []string
 }
 
 type SmsResult struct {
@@ -104,39 +106,39 @@ func (t *TwilioSmsSender) sendRequest(ctx context.Context, msg SmsMessage) (*Sms
 	formData.Set("To", msg.To)
 	formData.Set("From", t.config.FromNumber)
 	formData.Set("Body", msg.Body)
-	
+
 	if len(msg.MediaURLs) > 0 {
 		formData.Set("MediaUrl", strings.Join(msg.MediaURLs, ","))
 	}
-	
-	req, err := http.NewRequestWithContext(ctx, "POST", 
+
+	req, err := http.NewRequestWithContext(ctx, "POST",
 		fmt.Sprintf("%s/Accounts/%s/Messages.json", t.config.BaseURL, t.config.AccountSID),
 		strings.NewReader(formData.Encode()))
 	if err != nil {
 		return nil, err
 	}
-	
+
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.SetBasicAuth(t.config.AccountSID, t.config.AuthToken)
-	
+
 	resp, err := t.client.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("twilio request failed: %w", err)
 	}
 	defer resp.Body.Close()
-	
+
 	if resp.StatusCode >= 500 {
 		return nil, fmt.Errorf("twilio server error: %d", resp.StatusCode)
 	}
-	
+
 	if resp.StatusCode == 429 {
 		return nil, fmt.Errorf("rate limited")
 	}
-	
+
 	if resp.StatusCode >= 400 {
 		return nil, fmt.Errorf("twilio error: %d", resp.StatusCode)
 	}
-	
+
 	return &SmsResult{
 		MessageSID: "SM" + fmt.Sprintf("%d", time.Now().UnixNano()),
 		Status:     "sent",
@@ -145,7 +147,7 @@ func (t *TwilioSmsSender) sendRequest(ctx context.Context, msg SmsMessage) (*Sms
 
 func (t *TwilioSmsSender) SendBatch(ctx context.Context, messages []SmsMessage) ([]*SmsResult, error) {
 	results := make([]*SmsResult, len(messages))
-	
+
 	for i, msg := range messages {
 		result, err := t.SendSms(ctx, msg)
 		if err != nil {
@@ -153,7 +155,7 @@ func (t *TwilioSmsSender) SendBatch(ctx context.Context, messages []SmsMessage) 
 		}
 		results[i] = result
 	}
-	
+
 	return results, nil
 }
 
@@ -172,8 +174,8 @@ func (t *TwilioSmsSender) GetChannelType() string {
 // Send implements NotificationChannel interface
 func (t *TwilioSmsSender) Send(ctx context.Context, notification *repository.Notification) error {
 	msg := SmsMessage{
-		To:      notification.UserID,
-		Body:    notification.Body,
+		To:        notification.UserID,
+		Body:      notification.Body,
 		MediaURLs: nil,
 	}
 	_, err := t.SendSms(ctx, msg)

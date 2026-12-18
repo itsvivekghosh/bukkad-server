@@ -7,19 +7,18 @@ import (
 
 	"github.com/bhukkad/engagement/internal/repository"
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 type LoyaltyReconciliationService struct {
-	loyaltyRepo      *repository.LoyaltyRepository
-	reconciliationRepo *repository.LoyaltyReconciliationRepository
-	db               *pgxpool.Pool
+	loyaltyRepo        LoyaltyRepositoryInterface
+	reconciliationRepo LoyaltyReconciliationRepositoryInterface
+	db                 DBPoolInterface
 }
 
 func NewLoyaltyReconciliationService(
-	loyaltyRepo *repository.LoyaltyRepository,
-	reconciliationRepo *repository.LoyaltyReconciliationRepository,
-	db *pgxpool.Pool,
+	loyaltyRepo LoyaltyRepositoryInterface,
+	reconciliationRepo LoyaltyReconciliationRepositoryInterface,
+	db DBPoolInterface,
 ) *LoyaltyReconciliationService {
 	return &LoyaltyReconciliationService{
 		loyaltyRepo:        loyaltyRepo,

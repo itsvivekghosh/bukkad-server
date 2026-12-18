@@ -5,8 +5,8 @@ import (
 	"fmt"
 	"net/http"
 
-	"github.com/google/uuid"
 	"github.com/bhukkad/platform/database/gormx/plugin"
+	"github.com/google/uuid"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
@@ -22,11 +22,11 @@ import (
 )
 
 type TracerConfig struct {
-	ServiceName        string
-	ServiceVersion     string
-	Environment        string
-	OTLPEndpoint       string
-	SampleRate         float64
+	ServiceName          string
+	ServiceVersion       string
+	Environment          string
+	OTLPEndpoint         string
+	SampleRate           float64
 	EnableStdoutExporter bool
 }
 
@@ -35,6 +35,14 @@ type TracerProvider struct {
 }
 
 func InitTracer(cfg TracerConfig) (*TracerProvider, error) {
+	// Default to 5% sampling when unset (0 would disable root sampling
+	// entirely); override explicitly for full-fidelity debugging.
+	if cfg.SampleRate <= 0 {
+		cfg.SampleRate = 0.05
+	}
+	if cfg.SampleRate > 1 {
+		cfg.SampleRate = 1
+	}
 	var exporters []sdktrace.SpanExporter
 
 	// OTLP HTTP exporter
@@ -279,7 +287,7 @@ type metadataCarrier struct {
 }
 
 func (m metadataCarrier) Get(key string) string {
-	values := m.Get(key)
+	values := m.MD.Get(key)
 	if len(values) > 0 {
 		return string(values[0])
 	}
@@ -287,7 +295,7 @@ func (m metadataCarrier) Get(key string) string {
 }
 
 func (m metadataCarrier) Set(key, value string) {
-	m.Set(key, value)
+	m.MD.Set(key, value)
 }
 
 func (m metadataCarrier) Keys() []string {
