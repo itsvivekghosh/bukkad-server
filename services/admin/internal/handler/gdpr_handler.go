@@ -1,39 +1,32 @@
 package handler
 
 import (
+	pmiddleware "github.com/bhukkad/platform/middleware"
 	"net/http"
 
 	"github.com/bhukkad/admin/internal/model"
 	"github.com/bhukkad/admin/internal/service"
-	"github.com/bhukkad/platform/auth"
 	"github.com/bhukkad/platform/auth/jwt"
 	"github.com/bhukkad/platform/observability/tracing"
-	"go.opentelemetry.io/otel/trace"
 	"github.com/gofiber/fiber/v2"
 	"github.com/google/uuid"
+	"go.opentelemetry.io/otel/trace"
 )
 
 type GDPRHandler struct {
-	service  *service.AdminService
-	authSvc  auth.AuthService
-	metrics  interface{}
-	tracer   trace.Tracer
+	service service.AdminServiceInterface
+	authSvc AuthServiceInterface
+	tracer  trace.Tracer
 }
 
-func NewGDPRHandler(svc *service.AdminService, authSvc auth.AuthService, metrics interface{}, tracer trace.Tracer) *GDPRHandler {
-	return &GDPRHandler{
-		service: svc,
-		authSvc: authSvc,
-		metrics: metrics,
-		tracer:  tracer,
-	}
+func NewGDPRHandler(svc service.AdminServiceInterface, tracer trace.Tracer) *GDPRHandler {
+	return &GDPRHandler{service: svc, authSvc: &realAuthService{}, tracer: tracer}
 }
 
 func (h *GDPRHandler) RegisterRoutes(router fiber.Router) {
 	// GDPR routes (admin only)
 	gdpr := router.Group("/gdpr")
-	// gdpr.Use(h.authSvc.AuthMiddleware())
-	// gdpr.Use(h.authSvc.RequireAnyRoleMiddleware("super_admin", "admin"))
+	gdpr.Use(h.authSvc.RequireAnyRoleMiddleware("super_admin", "admin"))
 
 	// GDPR Requests
 	gdpr.Post("/requests", h.CreateGDPRRequest)
@@ -60,17 +53,17 @@ func (h *GDPRHandler) CreateGDPRRequest(c *fiber.Ctx) error {
 	if h.service == nil {
 		return c.Status(http.StatusServiceUnavailable).JSON(fiber.Map{"error": "service unavailable"})
 	}
-	
+
 	var req model.GDPRRequest
 	if err := c.BodyParser(&req); err != nil {
-		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusBadRequest, err)
 	}
 
 	ctx, span := tracing.StartSpan(c.Context(), "CreateGDPRRequest")
 	defer span.End()
 
 	if err := h.service.CreateGDPRRequest(ctx, &req); err != nil {
-		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
 	}
 
 	return c.Status(http.StatusCreated).JSON(req)
@@ -80,18 +73,18 @@ func (h *GDPRHandler) ListGDPRRequests(c *fiber.Ctx) error {
 	if h.service == nil {
 		return c.Status(http.StatusServiceUnavailable).JSON(fiber.Map{"error": "service unavailable"})
 	}
-	
+
 	ctx, span := tracing.StartSpan(c.Context(), "ListGDPRRequests")
 	defer span.End()
 
 	var filter model.GDPRRequestFilter
 	if err := c.QueryParser(&filter); err != nil {
-		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusBadRequest, err)
 	}
 
 	requests, total, err := h.service.GetGDPRRequests(ctx, filter)
 	if err != nil {
-		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
 	}
 
 	return c.Status(http.StatusOK).JSON(fiber.Map{
@@ -112,7 +105,7 @@ func (h *GDPRHandler) GetGDPRRequest(c *fiber.Ctx) error {
 	if h.service == nil {
 		return c.Status(http.StatusServiceUnavailable).JSON(fiber.Map{"error": "service unavailable"})
 	}
-	
+
 	ctx, span := tracing.StartSpan(c.Context(), "GetGDPRRequest")
 	defer span.End()
 
@@ -120,7 +113,7 @@ func (h *GDPRHandler) GetGDPRRequest(c *fiber.Ctx) error {
 	filter := model.GDPRRequestFilter{Page: 1, PageSize: 1}
 	requests, _, err := h.service.GetGDPRRequests(ctx, filter)
 	if err != nil {
-		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
 	}
 	if len(requests) == 0 {
 		return c.Status(http.StatusNotFound).JSON(fiber.Map{"error": "GDPR request not found"})
@@ -133,7 +126,7 @@ func (h *GDPRHandler) UpdateGDPRRequest(c *fiber.Ctx) error {
 	if h.service == nil {
 		return c.Status(http.StatusServiceUnavailable).JSON(fiber.Map{"error": "service unavailable"})
 	}
-	
+
 	idStr := c.Params("id")
 	_, err := uuid.Parse(idStr)
 	if err != nil {
@@ -142,21 +135,31 @@ func (h *GDPRHandler) UpdateGDPRRequest(c *fiber.Ctx) error {
 
 	var req model.GDPRRequest
 	if err := c.BodyParser(&req); err != nil {
-		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusBadRequest, err)
 	}
 
 	_, span := tracing.StartSpan(c.Context(), "UpdateGDPRRequest")
 	defer span.End()
 
-	// No UpdateGDPRRequest in service - this is a stub
-	return c.Status(http.StatusOK).JSON(req)
+	ctx := c.UserContext()
+
+	id, err := uuid.Parse(idStr)
+	if err != nil {
+		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "Invalid GDPR request ID"})
+	}
+
+	if err := h.service.UpdateGDPRRequest(ctx, id, &req); err != nil {
+		return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
+	}
+
+	return c.Status(http.StatusOK).JSON(fiber.Map{"message": "GDPR request updated"})
 }
 
 func (h *GDPRHandler) ProcessGDPRRequest(c *fiber.Ctx) error {
 	if h.service == nil {
 		return c.Status(http.StatusServiceUnavailable).JSON(fiber.Map{"error": "service unavailable"})
 	}
-	
+
 	idStr := c.Params("id")
 	_, err := uuid.Parse(idStr)
 	if err != nil {
@@ -169,13 +172,23 @@ func (h *GDPRHandler) ProcessGDPRRequest(c *fiber.Ctx) error {
 		Notes        string `json:"notes"`
 	}
 	if err := c.BodyParser(&req); err != nil {
-		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusBadRequest, err)
 	}
 
 	_, span := tracing.StartSpan(c.Context(), "ProcessGDPRRequest")
 	defer span.End()
 
-	// No ProcessGDPRRequest in service - this is a stub
+	ctx := c.UserContext()
+
+	id, err := uuid.Parse(idStr)
+	if err != nil {
+		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "Invalid GDPR request ID"})
+	}
+
+	if err := h.service.ProcessGDPRRequest(ctx, id, req.Status, req.DataProvided, req.Notes); err != nil {
+		return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
+	}
+
 	return c.Status(http.StatusOK).JSON(fiber.Map{"message": "GDPR request processed successfully"})
 }
 
@@ -183,7 +196,7 @@ func (h *GDPRHandler) RejectGDPRRequest(c *fiber.Ctx) error {
 	if h.service == nil {
 		return c.Status(http.StatusServiceUnavailable).JSON(fiber.Map{"error": "service unavailable"})
 	}
-	
+
 	idStr := c.Params("id")
 	_, err := uuid.Parse(idStr)
 	if err != nil {
@@ -194,13 +207,23 @@ func (h *GDPRHandler) RejectGDPRRequest(c *fiber.Ctx) error {
 		Reason string `json:"reason" binding:"required"`
 	}
 	if err := c.BodyParser(&req); err != nil {
-		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusBadRequest, err)
 	}
 
 	_, span := tracing.StartSpan(c.Context(), "RejectGDPRRequest")
 	defer span.End()
 
-	// No RejectGDPRRequest in service - this is a stub
+	ctx := c.UserContext()
+
+	id, err := uuid.Parse(idStr)
+	if err != nil {
+		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "Invalid GDPR request ID"})
+	}
+
+	if err := h.service.RejectGDPRRequest(ctx, id, req.Reason); err != nil {
+		return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
+	}
+
 	return c.Status(http.StatusOK).JSON(fiber.Map{"message": "GDPR request rejected"})
 }
 
@@ -209,10 +232,10 @@ func (h *GDPRHandler) CreateRetentionPolicy(c *fiber.Ctx) error {
 	if h.service == nil {
 		return c.Status(http.StatusServiceUnavailable).JSON(fiber.Map{"error": "service unavailable"})
 	}
-	
+
 	var req model.GDPRRetentionPolicy
 	if err := c.BodyParser(&req); err != nil {
-		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusBadRequest, err)
 	}
 
 	_, span := tracing.StartSpan(c.Context(), "CreateRetentionPolicy")
@@ -224,7 +247,7 @@ func (h *GDPRHandler) CreateRetentionPolicy(c *fiber.Ctx) error {
 
 	var err error
 	if err = h.service.CreateRetentionPolicy(c.Context(), &req); err != nil {
-		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
 	}
 
 	return c.Status(http.StatusCreated).JSON(req)
@@ -234,18 +257,18 @@ func (h *GDPRHandler) ListRetentionPolicies(c *fiber.Ctx) error {
 	if h.service == nil {
 		return c.Status(http.StatusServiceUnavailable).JSON(fiber.Map{"error": "service unavailable"})
 	}
-	
+
 	ctx, span := tracing.StartSpan(c.Context(), "ListRetentionPolicies")
 	defer span.End()
 
 	var filter model.DataRetentionPolicyFilter
 	if err := c.QueryParser(&filter); err != nil {
-		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusBadRequest, err)
 	}
 
 	policies, total, err := h.service.ListRetentionPolicies(ctx, filter)
 	if err != nil {
-		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
 	}
 
 	return c.Status(http.StatusOK).JSON(fiber.Map{
@@ -260,7 +283,7 @@ func (h *GDPRHandler) GetRetentionPolicy(c *fiber.Ctx) error {
 	if h.service == nil {
 		return c.Status(http.StatusServiceUnavailable).JSON(fiber.Map{"error": "service unavailable"})
 	}
-	
+
 	idStr := c.Params("id")
 	id, err := uuid.Parse(idStr)
 	if err != nil {
@@ -272,7 +295,7 @@ func (h *GDPRHandler) GetRetentionPolicy(c *fiber.Ctx) error {
 
 	policy, err := h.service.GetRetentionPolicy(ctx, id)
 	if err != nil {
-		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
 	}
 	if policy == nil {
 		return c.Status(http.StatusNotFound).JSON(fiber.Map{"error": "Retention policy not found"})
@@ -285,7 +308,7 @@ func (h *GDPRHandler) UpdateRetentionPolicy(c *fiber.Ctx) error {
 	if h.service == nil {
 		return c.Status(http.StatusServiceUnavailable).JSON(fiber.Map{"error": "service unavailable"})
 	}
-	
+
 	idStr := c.Params("id")
 	id, err := uuid.Parse(idStr)
 	if err != nil {
@@ -294,14 +317,14 @@ func (h *GDPRHandler) UpdateRetentionPolicy(c *fiber.Ctx) error {
 
 	var req model.GDPRRetentionPolicy
 	if err := c.BodyParser(&req); err != nil {
-		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusBadRequest, err)
 	}
 
 	ctx, span := tracing.StartSpan(c.Context(), "UpdateRetentionPolicy")
 	defer span.End()
 
 	if err := h.service.UpdateRetentionPolicy(ctx, id, &req); err != nil {
-		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
 	}
 
 	return c.Status(http.StatusOK).JSON(req)
@@ -312,17 +335,17 @@ func (h *GDPRHandler) CreateDataExportJob(c *fiber.Ctx) error {
 	if h.service == nil {
 		return c.Status(http.StatusServiceUnavailable).JSON(fiber.Map{"error": "service unavailable"})
 	}
-	
+
 	var req model.DataExportJob
 	if err := c.BodyParser(&req); err != nil {
-		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusBadRequest, err)
 	}
 
 	ctx, span := tracing.StartSpan(c.Context(), "CreateDataExportJob")
 	defer span.End()
 
 	if err := h.service.CreateDataExportJob(ctx, &req); err != nil {
-		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
 	}
 
 	return c.Status(http.StatusCreated).JSON(req)
@@ -332,18 +355,18 @@ func (h *GDPRHandler) ListDataExportJobs(c *fiber.Ctx) error {
 	if h.service == nil {
 		return c.Status(http.StatusServiceUnavailable).JSON(fiber.Map{"error": "service unavailable"})
 	}
-	
+
 	ctx, span := tracing.StartSpan(c.Context(), "ListDataExportJobs")
 	defer span.End()
 
 	var filter model.DataExportJobFilter
 	if err := c.QueryParser(&filter); err != nil {
-		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusBadRequest, err)
 	}
 
 	jobs, total, err := h.service.GetDataExportJobs(ctx, filter)
 	if err != nil {
-		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
 	}
 
 	return c.Status(http.StatusOK).JSON(fiber.Map{
@@ -358,7 +381,7 @@ func (h *GDPRHandler) GetDataExportJob(c *fiber.Ctx) error {
 	if h.service == nil {
 		return c.Status(http.StatusServiceUnavailable).JSON(fiber.Map{"error": "service unavailable"})
 	}
-	
+
 	idStr := c.Params("id")
 	_, err := uuid.Parse(idStr)
 	if err != nil {
@@ -372,7 +395,7 @@ func (h *GDPRHandler) GetDataExportJob(c *fiber.Ctx) error {
 	filter := model.DataExportJobFilter{Page: 1, PageSize: 1}
 	jobs, _, err := h.service.GetDataExportJobs(ctx, filter)
 	if err != nil {
-		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
 	}
 	if len(jobs) == 0 {
 		return c.Status(http.StatusNotFound).JSON(fiber.Map{"error": "Export job not found"})
@@ -385,7 +408,7 @@ func (h *GDPRHandler) UpdateDataExportJob(c *fiber.Ctx) error {
 	if h.service == nil {
 		return c.Status(http.StatusServiceUnavailable).JSON(fiber.Map{"error": "service unavailable"})
 	}
-	
+
 	idStr := c.Params("id")
 	id, err := uuid.Parse(idStr)
 	if err != nil {
@@ -394,14 +417,14 @@ func (h *GDPRHandler) UpdateDataExportJob(c *fiber.Ctx) error {
 
 	var req model.DataExportJob
 	if err := c.BodyParser(&req); err != nil {
-		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusBadRequest, err)
 	}
 
 	ctx, span := tracing.StartSpan(c.Context(), "UpdateDataExportJob")
 	defer span.End()
 
 	if err := h.service.UpdateDataExportJob(ctx, id, &req); err != nil {
-		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
 	}
 
 	return c.Status(http.StatusOK).JSON(req)

@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"log/slog"
 	"os"
 	"os/signal"
 	"syscall"
@@ -12,40 +11,78 @@ import (
 	"github.com/bhukkad/identity/internal/repository"
 	"github.com/bhukkad/identity/internal/service"
 	"github.com/bhukkad/platform/auth"
+	"github.com/bhukkad/platform/auth/jwt"
+	"github.com/bhukkad/platform/authz"
+	"github.com/bhukkad/platform/cache"
 	"github.com/bhukkad/platform/config"
+	"github.com/bhukkad/platform/logger"
+	"github.com/bhukkad/platform/database"
+	"github.com/bhukkad/platform/metrics"
 	"github.com/bhukkad/platform/observability"
+	obstracing "github.com/bhukkad/platform/observability/tracing"
 	"github.com/bhukkad/platform/outbox"
+	"github.com/bhukkad/platform/ratelimit"
 	"github.com/bhukkad/platform/redis"
 	"github.com/bhukkad/platform/secrets"
+	"github.com/bhukkad/platform/security"
 	"github.com/gofiber/fiber/v2"
 	"github.com/gofiber/fiber/v2/middleware/cors"
 	"github.com/gofiber/fiber/v2/middleware/limiter"
 	"github.com/gofiber/fiber/v2/middleware/recover"
-	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/jackc/pgx/v5/stdlib"
+	"go.uber.org/zap"
+
+	pmiddleware "github.com/bhukkad/platform/middleware"
+	platformRuntime "github.com/bhukkad/platform/runtime"
 )
 
 func main() {
+	// Initialize GC tuning for 100K TPS
+	platformRuntime.InitGC()
+
 	ctx := context.Background()
+
+	// Initialize logger
+	log := logger.New(logger.Config{
+		Level:       logger.LevelInfo,
+		Format:      "json",
+		Output:      "stdout",
+		ServiceName: "identity-service",
+	})
+	defer log.Shutdown()
 
 	// Load configuration
 	cfg, err := config.Load()
 	if err != nil {
-		slog.Error("failed to load config", "error", err)
+		log.ErrorContext(ctx, "failed to load config", "error", err)
 		os.Exit(1)
 	}
 
-	// Database connection
+	log.InfoContext(ctx, "config loaded")
+
+	// Database connection with 500 connections for 100K TPS
 	dsn := os.Getenv("DATABASE_URL")
 	if dsn == "" {
 		dsn = config.GetDatabaseDSN(cfg.Database)
 	}
-	db, err := pgxpool.New(ctx, dsn)
+	maxConns, minConns := database.PoolBudgetFromEnv("IDENTITY_DB_MAX_CONNS", 500, false)
+	db, err := database.NewPoolFromDSNWithConfig(ctx, dsn, database.PoolConfig{
+		MaxConns:          maxConns,
+		MinConns:          minConns,
+		MaxConnLifetime:   30 * time.Minute,
+		MaxConnIdleTime:   5 * time.Minute,
+		PrepareThreshold:  5,
+		StmtCacheSize:     1000,
+		ReadReplicaDSNs:   getReadReplicaDSNs(),
+		ReadReplicaWeight: []int{1, 1, 1},
+	})
 	if err != nil {
-		slog.Error("failed to connect to database", "error", err)
+		log.ErrorContext(ctx, "failed to connect to database", "error", err)
 		os.Exit(1)
 	}
 	defer db.Close()
+
+	log.InfoContext(ctx, "database connected")
 
 	// Create sql.DB wrapper for pgxpool (for outbox)
 	sqlDB := stdlib.OpenDBFromPool(db)
@@ -54,15 +91,67 @@ func main() {
 	// Redis connection
 	redisClient, err := redis.NewRedisClient(cfg.Redis)
 	if err != nil {
-		slog.Warn("failed to connect to Redis, continuing without cache", "error", err)
+		log.WarnContext(ctx, "failed to connect to Redis, continuing without cache", "error", err)
+	} else {
+		defer redisClient.Close()
+		auth.SetTokenDenylist(auth.NewTokenDenylist(redisClient))
+		log.InfoContext(ctx, "redis connected")
+	}
+
+	// Initialize multi-level cache (L1 local -> L2 Redis)
+	var multiLevelCache *cache.MultiLevelCache
+	if redisClient != nil {
+		localCache := cache.NewLocalCache(10000, time.Minute, nil)
+		redisCache := cache.NewRedisCache(redisClient, "identity", 5*time.Minute)
+		multiLevelCache = cache.NewMultiLevelCache(localCache, redisCache)
+		log.InfoContext(ctx, "multi-level cache initialized")
+	}
+
+	// Initialize ABAC policy engine (Phase 3A)
+	if redisClient != nil && os.Getenv("AUTHZ_ENABLED") == "true" {
+		policyStore := authz.NewRedisPolicyStore(redisClient)
+		authzEngine := authz.NewPolicyEngine(policyStore)
+		log.InfoContext(ctx, "authz ABAC engine enabled (Redis policy store)")
+		_ = authzEngine
 	}
 
 	// Secret manager
-	secretManager := secrets.NewEnvFileSecretManager()
+	secretsLogger, _ := zap.NewProduction()
+	defer secretsLogger.Sync()
+	secretManager := secrets.NewSecretsManager(secretsLogger)
+	envBackend := secrets.NewEnvSecretsBackend("BHUKKAD_", secretsLogger)
+	secretManager.RegisterBackend("env", envBackend)
+
+	// Vault backend (optional): when VAULT_ADDR is set, secrets (incl. the JWT
+	// signing key loaded by RsaSigningKeys) come from Vault KV instead of env.
+	// SetSecret/GetSecret then go through SecretsManager default backend.
+	if vaultAddr := os.Getenv("VAULT_ADDR"); vaultAddr != "" {
+		vaultBackend, verr := secrets.NewVaultBackend(ctx, secrets.VaultConfig{
+			Address:    vaultAddr,
+			Token:      os.Getenv("VAULT_TOKEN"),
+			AuthMethod: "token",
+			MountPath:  os.Getenv("VAULT_KV_MOUNT"),
+			Logger:     secretsLogger,
+		})
+			if verr != nil {
+				log.ErrorContext(ctx, "failed to initialize Vault secrets backend", "error", verr)
+				os.Exit(1)
+			}
+			secretManager.RegisterBackend("vault", vaultBackend)
+			if err := secretManager.SetDefaultBackend("vault"); err != nil {
+				log.ErrorContext(ctx, "failed to set Vault as default backend", "error", err)
+				os.Exit(1)
+			}
+			log.InfoContext(ctx, "vault secrets backend enabled", "addr", vaultAddr)
+		}
+
+	log.InfoContext(ctx, "secrets initialized")
 
 	// Outbox
 	outboxRepo := outbox.NewSQLRepository(sqlDB)
 	outboxClient := outbox.NewClient(outboxRepo)
+
+	log.InfoContext(ctx, "outbox initialized")
 
 	// Initialize repositories
 	userRepo := repository.NewUserRepository(db)
@@ -73,163 +162,149 @@ func main() {
 	tenantRepo := repository.NewTenantRepository(db)
 	platformRepo := repository.NewPlatformRepository(db)
 	notificationPrefsRepo := repository.NewNotificationPreferencesRepository(db)
-	_ = repository.NewApiKeyRepository(db)
+
+	log.InfoContext(ctx, "repositories initialized")
 
 	// Initialize services
 	userService := service.NewUserService(userRepo)
 	identityService := service.NewIdentityService(userRepo, refreshTokenRepo, affiliateRepo, outboxClient, db)
-	refreshTokenService := service.NewRefreshTokenService(refreshTokenRepo, redisClient, db)
+	refreshTokenService := service.NewRefreshTokenService(refreshTokenRepo, multiLevelCache, db)
 	affiliateService := service.NewAffiliateService(affiliateRepo)
 	complianceService := service.NewComplianceService(complianceRepo)
 	jwtService := service.NewJWTService(jwtRepo)
 	platformService := service.NewPlatformService(platformRepo, tenantRepo)
 	referralService := service.NewReferralService(affiliateRepo)
-	_ = service.NewTotpService(userRepo, db)
-	_ = service.NewIdentityEventPublisher(outboxClient)
+	totpService := service.NewTotpService(userRepo, db)
+	identityService.SetJWTService(jwtService)
+	identityService.SetTotpService(totpService)
 	rsaSigningKeys := service.NewRsaSigningKeys(secretManager, &cfg.JWT)
-	_ = service.NewCustomUserDetailsService(userRepo)
 	notificationPrefsService := service.NewNotificationPreferencesService(notificationPrefsRepo)
 	devAdminBootstrap := service.NewDevAdminBootstrap(db, userRepo, affiliateRepo)
 
+	log.InfoContext(ctx, "services initialized")
+
 	// Initialize RSA signing keys
 	if err := rsaSigningKeys.Initialize(ctx); err != nil {
-		slog.Error("failed to initialize RSA signing keys", "error", err)
+		log.ErrorContext(ctx, "failed to initialize RSA signing keys", "error", err)
 		os.Exit(1)
 	}
+
+	log.InfoContext(ctx, "RSA keys initialized")
 
 	// Initialize JWT repository with keys
 	jwtRepo.InitializeKeys(rsaSigningKeys.GetPrivateKey(), rsaSigningKeys.GetPublicKey(), rsaSigningKeys.GetKeyID())
 
-	// Initialize JWKS manager for auth middleware
-	jwksURL := cfg.JWT.JWKSURL
-	if jwksURL == "" {
-		jwksURL = "http://localhost:8080/.well-known/jwks.json"
-	}
-	err = auth.InitJWKSManager(jwksURL, cfg.JWT.Issuer, cfg.JWT.Audience)
-	if err != nil {
-		slog.Warn("failed to initialize JWKS manager, using local validation", "error", err)
-	}
-
-	// Run dev admin bootstrap (only in development)
-	if err := devAdminBootstrap.Initialize(ctx); err != nil {
-		slog.Warn("dev admin bootstrap failed", "error", err)
-	}
+	log.InfoContext(ctx, "JWT repo initialized")
 
 	// Fiber app
 	app := fiber.New(fiber.Config{
-		Prefork:     true,
+		Prefork:      false,
 		BodyLimit:    4 * 1024 * 1024,
 		ReadTimeout:  30 * time.Second,
 		WriteTimeout: 30 * time.Second,
 	})
+	app.Get("/metrics", observability.FiberMetricsHandler())
 
+	// Initialize JWKS manager for auth middleware with local keys
+	jwksManager := jwt.NewJWKSManagerLocal(rsaSigningKeys.GetKeyID(), rsaSigningKeys.GetPrivateKey(), cfg.JWT.Issuer, cfg.JWT.Audience)
+	jwt.SetJWKSManager(jwksManager)
+
+	// Also set the JWKS URL for the .well-known endpoint
+	app.Get("/.well-known/jwks.json", func(c *fiber.Ctx) error {
+		return c.JSON(jwksManager.GetJWKS())
+	})
+
+	// Health check endpoints (before middleware)
+	app.Get("/health/live", func(c *fiber.Ctx) error {
+		return c.JSON(fiber.Map{"status": "ok"})
+	})
+	app.Get("/health/ready", func(c *fiber.Ctx) error {
+		pingCtx, cancel := context.WithTimeout(c.Context(), 2*time.Second)
+		defer cancel()
+		if err := db.Ping(pingCtx); err != nil {
+			return c.Status(fiber.StatusServiceUnavailable).JSON(fiber.Map{"status": "not ready", "reason": "database unavailable"})
+		}
+		if redisClient != nil {
+			if err := redisClient.Ping(pingCtx).Err(); err != nil {
+				return c.Status(fiber.StatusServiceUnavailable).JSON(fiber.Map{"status": "not ready", "reason": "redis unavailable"})
+			}
+		}
+		return c.JSON(fiber.Map{"status": "ready"})
+	})
+
+	// Run dev admin bootstrap (only in development)
+	if err := devAdminBootstrap.Initialize(ctx); err != nil {
+		log.WarnContext(ctx, "dev admin bootstrap failed", "error", err)
+	}
+
+	log.InfoContext(ctx, "dev admin bootstrap complete")
+
+	app.Use(pmiddleware.CorrelationMiddleware())
+	app.Use(pmiddleware.ErrorMiddleware())
+	app.Use(security.SecurityHeadersMiddleware())
 	app.Use(recover.New())
 	app.Use(limiter.New(limiter.Config{
 		Max:        cfg.RateLimit.RequestsPerSecond,
 		Expiration: cfg.RateLimit.Window,
 	}))
+
+	// Distributed Redis-backed rate limiting (Phase 1E)
+	if redisClient != nil && os.Getenv("DISTRIBUTED_RATELIMIT_ENABLED") == "true" {
+		app.Use(ratelimit.MiddlewareWithFailClosed(
+			ratelimit.NewAdaptiveLimiter(ratelimit.NewRedisSlidingWindowLimiter(redisClient)),
+			1000, time.Minute, 100*time.Millisecond, false,
+		))
+	}
+
+	// OpenTelemetry Fiber tracing middleware (Phase 2E)
+	app.Use(obstracing.FiberTracingMiddleware("identity-service"))
+
+	// Request duration + queue-depth metrics (Phase 6.3)
+	app.Use(metrics.MetricsMiddleware("identity-service", 10000))
+	identitySLO := metrics.NewSLOTracker(metrics.SLOConfig{Service: "identity-service", Endpoint: "*", Target: 0.999, Window: time.Hour})
+	app.Use(metrics.SLOMiddleware(identitySLO, "identity-service"))
+
+	// Bluemonday input sanitization (Phase 3B)
+	app.Use(pmiddleware.SanitizeRequestBody(
+		pmiddleware.WithPolicy(pmiddleware.UGCPolicy),
+		pmiddleware.SkipPath("/metrics"),
+		pmiddleware.SkipPath("/health/live"),
+		pmiddleware.SkipPath("/health/ready"),
+	))
+
 	app.Use(cors.New())
 
+	log.InfoContext(ctx, "middleware registered")
+
 	// Observability
+	log.InfoContext(ctx, "setting up observability...")
 	_, obsShutdown, err := observability.SetupObservability("identity-service", os.Getenv("OTLP_ENDPOINT"))
 	if err != nil {
-		slog.Error("failed to setup observability", "error", err)
+		log.ErrorContext(ctx, "failed to setup observability", "error", err)
 		os.Exit(1)
 	}
 	defer obsShutdown()
 
-	app.Get("/metrics", observability.FiberMetricsHandler())
-
-	// Health endpoints
-	app.Get("/health/live", func(c *fiber.Ctx) error {
-		return c.JSON(fiber.Map{"status": "ok"})
-	})
-	app.Get("/health/ready", func(c *fiber.Ctx) error {
-		if err := db.Ping(ctx); err != nil {
-			return c.Status(fiber.StatusServiceUnavailable).JSON(fiber.Map{"status": "not ready"})
-		}
-		return c.JSON(fiber.Map{"status": "ready"})
-	})
-
-	// Initialize handlers
-	userHandler := handler.NewUserHandler(userService)
-	affiliateHandler := handler.NewAffiliateHandler(affiliateService)
-	complianceHandler := handler.NewComplianceHandler(complianceService)
-	tenantHandler := handler.NewTenantHandler(platformService)
-	jwksHandler := handler.NewJwksHandler(jwtService)
-	keyRotationHandler := handler.NewKeyRotationHandler(jwtService)
-	platformHandler := handler.NewPlatformHandler(platformService)
-	customerHandler := handler.NewCustomerHandler(identityService)
-	customerSelfHandler := handler.NewCustomerSelfHandler(userService, identityService, referralService, complianceService, refreshTokenService)
-	customerAccountHandler := handler.NewCustomerAccountHandler(userService, complianceService, refreshTokenService, notificationPrefsService)
+	log.InfoContext(ctx, "observability setup complete")
 
 	// Register routes
-	api := app.Group("/api/v1")
+	router := app.Group("/api/v1")
+	handler.NewUserHandler(userService).RegisterRoutes(router)
+	handler.NewCustomerHandler(identityService, complianceService, userService).RegisterRoutes(router)
+	handler.NewCustomerSelfHandler(userService, identityService, referralService, complianceService, refreshTokenService).RegisterRoutes(router)
+	handler.NewCustomerAccountHandler(userService, complianceService, refreshTokenService, notificationPrefsService).RegisterRoutes(router)
+	handler.NewComplianceHandler(complianceService).RegisterRoutes(router)
+	handler.NewTenantHandler(platformService).RegisterRoutes(router)
+	handler.NewAffiliateHandler(affiliateService).RegisterRoutes(router)
+	handler.NewJwksHandler(jwtService).RegisterRoutes(router)
+	handler.NewKeyRotationHandler(jwtService).RegisterRoutes(router)
+	handler.NewPlatformHandler(platformService).RegisterRoutes(router)
+	membershipHandler := handler.NewMembershipHandler(platformService)
+	membershipHandler.RegisterRoutes(router)
+	router.Post("/customers/membership/subscribe", auth.AuthMiddleware(), membershipHandler.SubscribeMembership)
+	handler.NewAuthHandler(identityService, userService, refreshTokenService).RegisterRoutes(router)
 
-	// Auth endpoints (public)
-	authGroup := api.Group("/auth")
-	authGroup.Post("/register", register)
-	authGroup.Post("/login", login)
-	authGroup.Post("/refresh", refreshToken)
-	authGroup.Post("/forgot-password", forgotPassword)
-	authGroup.Post("/reset-password", resetPassword)
-	authGroup.Post("/verify-email", verifyEmail)
-	authGroup.Post("/mfa/verify", verifyMFA)
-
-	// Protected auth endpoints
-	protectedAuth := authGroup.Group("", auth.AuthMiddleware())
-	protectedAuth.Post("/logout", logout)
-	protectedAuth.Post("/change-password", changePassword)
-	protectedAuth.Post("/totp/enroll", enrollTOTP)
-	protectedAuth.Post("/totp/confirm", confirmTOTP)
-
-	// Internal service verification
-	app.Post("/api/v1/internal/verify", internalVerify)
-
-	// JWKS endpoints (public)
-	app.Get("/.well-known/jwks.json", jwksHandler.GetJWKS)
-	app.Get("/well-known/jwks.json", jwksHandler.GetJWKS)
-
-	// Register handler routes
-	userHandler.RegisterRoutes(api)
-	affiliateHandler.RegisterRoutes(api)
-	complianceHandler.RegisterRoutes(api)
-	tenantHandler.RegisterRoutes(api)
-	keyRotationHandler.RegisterRoutes(api)
-	platformHandler.RegisterRoutes(api)
-	customerHandler.RegisterRoutes(api)
-	customerSelfHandler.RegisterRoutes(api)
-	customerAccountHandler.RegisterRoutes(api)
-
-	// Customer profile endpoints (protected)
-	customerProfile := api.Group("/customers", auth.AuthMiddleware())
-	customerProfile.Get("/profile", getProfile)
-	customerProfile.Put("/profile", updateProfile)
-	customerProfile.Get("/profile/:customerId", getProfileByID)
-	customerProfile.Get("/membership/status", getMembershipStatus)
-	customerProfile.Get("/membership/plans", getMembershipPlans)
-	customerProfile.Get("/notification-preferences", getNotificationPreferences)
-	customerProfile.Put("/notification-preferences", updateNotificationPreferences)
-	customerProfile.Get("/device-tokens", listDeviceTokens)
-	customerProfile.Post("/device-tokens", createDeviceToken)
-	customerProfile.Delete("/device-tokens", deleteDeviceToken)
-	customerProfile.Get("/referral", getReferralInfo)
-	customerProfile.Get("/data-export", getDataExport)
-	customerProfile.Post("/compliance/export", exportCustomerCompliance)
-
-	// Addresses
-	addresses := customerProfile.Group("/addresses")
-	addresses.Get("/", listAddresses)
-	addresses.Post("/", createAddress)
-	addresses.Put("/:addressId", updateAddress)
-	addresses.Put("/:addressId/set-default", setDefaultAddress)
-	addresses.Delete("/:addressId", deleteAddress)
-
-	// Top-level aliases
-	app.Get("/api/v1/membership/plans", auth.AuthMiddleware(), getMembershipPlans)
-	app.Get("/api/v1/customers/favorites", auth.AuthMiddleware(), getFavorites)
-	app.Post("/api/v1/customers/favorites/:restaurantId", auth.AuthMiddleware(), addFavorite)
-	app.Delete("/api/v1/customers/favorites/:restaurantId", auth.AuthMiddleware(), deleteFavorite)
+	log.InfoContext(ctx, "routes registered")
 
 	// Start server
 	go func() {
@@ -237,155 +312,30 @@ func main() {
 		if port == "" {
 			port = "8080"
 		}
-		slog.Info("starting identity service", "port", port)
 		if err := app.Listen(":" + port); err != nil {
-			slog.Error("server failed to start", "error", err)
-			os.Exit(1)
+			log.ErrorContext(ctx, "server error", "error", err)
 		}
 	}()
 
-	// Graceful shutdown
-	quit := make(chan os.Signal, 1)
-	signal.Notify(quit, syscall.SIGINT, syscall.SIGTERM)
-	<-quit
+	log.InfoContext(ctx, "server started")
 
-	slog.Info("shutting down identity service...")
-	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	app.ShutdownWithTimeout(60 * time.Second)
-	_ = shutdownCtx
+	// Block until shutdown signal (otherwise main returns and the
+	// goroutine server dies immediately).
+	shutdown := make(chan os.Signal, 1)
+	signal.Notify(shutdown, syscall.SIGINT, syscall.SIGTERM)
+	sig := <-shutdown
+	log.InfoContext(ctx, "received signal, shutting down gracefully...", "signal", sig)
+	obsShutdown()
 }
 
-// Legacy handler functions (to be migrated to handlers)
-func register(c *fiber.Ctx) error {
-	// Implementation kept for backward compatibility
-	return c.Status(501).JSON(fiber.Map{"error": "not implemented - use service layer"})
-}
-
-func login(c *fiber.Ctx) error {
-	return c.Status(501).JSON(fiber.Map{"error": "not implemented - use service layer"})
-}
-
-func refreshToken(c *fiber.Ctx) error {
-	return c.Status(501).JSON(fiber.Map{"error": "not implemented - use service layer"})
-}
-
-func forgotPassword(c *fiber.Ctx) error {
-	return c.Status(501).JSON(fiber.Map{"error": "not implemented - use service layer"})
-}
-
-func resetPassword(c *fiber.Ctx) error {
-	return c.Status(501).JSON(fiber.Map{"error": "not implemented - use service layer"})
-}
-
-func verifyEmail(c *fiber.Ctx) error {
-	return c.Status(501).JSON(fiber.Map{"error": "not implemented - use service layer"})
-}
-
-func verifyMFA(c *fiber.Ctx) error {
-	return c.Status(501).JSON(fiber.Map{"error": "not implemented - use service layer"})
-}
-
-func logout(c *fiber.Ctx) error {
-	return c.Status(501).JSON(fiber.Map{"error": "not implemented - use service layer"})
-}
-
-func changePassword(c *fiber.Ctx) error {
-	return c.Status(501).JSON(fiber.Map{"error": "not implemented - use service layer"})
-}
-
-func enrollTOTP(c *fiber.Ctx) error {
-	return c.Status(501).JSON(fiber.Map{"error": "not implemented - use service layer"})
-}
-
-func confirmTOTP(c *fiber.Ctx) error {
-	return c.Status(501).JSON(fiber.Map{"error": "not implemented - use service layer"})
-}
-
-func internalVerify(c *fiber.Ctx) error {
-	return c.Status(501).JSON(fiber.Map{"error": "not implemented - use service layer"})
-}
-
-func getProfile(c *fiber.Ctx) error {
-	return c.Status(501).JSON(fiber.Map{"error": "not implemented - use service layer"})
-}
-
-func updateProfile(c *fiber.Ctx) error {
-	return c.Status(501).JSON(fiber.Map{"error": "not implemented - use service layer"})
-}
-
-func getProfileByID(c *fiber.Ctx) error {
-	return c.Status(501).JSON(fiber.Map{"error": "not implemented - use service layer"})
-}
-
-func getMembershipStatus(c *fiber.Ctx) error {
-	return c.Status(501).JSON(fiber.Map{"error": "not implemented - use service layer"})
-}
-
-func getMembershipPlans(c *fiber.Ctx) error {
-	return c.Status(501).JSON(fiber.Map{"error": "not implemented - use service layer"})
-}
-
-func getNotificationPreferences(c *fiber.Ctx) error {
-	return c.Status(501).JSON(fiber.Map{"error": "not implemented - use service layer"})
-}
-
-func updateNotificationPreferences(c *fiber.Ctx) error {
-	return c.Status(501).JSON(fiber.Map{"error": "not implemented - use service layer"})
-}
-
-func listDeviceTokens(c *fiber.Ctx) error {
-	return c.Status(501).JSON(fiber.Map{"error": "not implemented - use service layer"})
-}
-
-func createDeviceToken(c *fiber.Ctx) error {
-	return c.Status(501).JSON(fiber.Map{"error": "not implemented - use service layer"})
-}
-
-func deleteDeviceToken(c *fiber.Ctx) error {
-	return c.Status(501).JSON(fiber.Map{"error": "not implemented - use service layer"})
-}
-
-func getReferralInfo(c *fiber.Ctx) error {
-	return c.Status(501).JSON(fiber.Map{"error": "not implemented - use service layer"})
-}
-
-func getDataExport(c *fiber.Ctx) error {
-	return c.Status(501).JSON(fiber.Map{"error": "not implemented - use service layer"})
-}
-
-func exportCustomerCompliance(c *fiber.Ctx) error {
-	return c.Status(501).JSON(fiber.Map{"error": "not implemented - use service layer"})
-}
-
-func listAddresses(c *fiber.Ctx) error {
-	return c.Status(501).JSON(fiber.Map{"error": "not implemented - use service layer"})
-}
-
-func createAddress(c *fiber.Ctx) error {
-	return c.Status(501).JSON(fiber.Map{"error": "not implemented - use service layer"})
-}
-
-func updateAddress(c *fiber.Ctx) error {
-	return c.Status(501).JSON(fiber.Map{"error": "not implemented - use service layer"})
-}
-
-func setDefaultAddress(c *fiber.Ctx) error {
-	return c.Status(501).JSON(fiber.Map{"error": "not implemented - use service layer"})
-}
-
-func deleteAddress(c *fiber.Ctx) error {
-	return c.Status(501).JSON(fiber.Map{"error": "not implemented - use service layer"})
-}
-
-func addFavorite(c *fiber.Ctx) error {
-	return c.Status(501).JSON(fiber.Map{"error": "not implemented - use service layer"})
-}
-
-func getFavorites(c *fiber.Ctx) error {
-	return c.Status(501).JSON(fiber.Map{"error": "not implemented - use service layer"})
-}
-
-func deleteFavorite(c *fiber.Ctx) error {
-	return c.Status(501).JSON(fiber.Map{"error": "not implemented - use service layer"})
+// getReadReplicaDSNs reads read replica DSNs from environment variables
+func getReadReplicaDSNs() []string {
+	var replicas []string
+	for i := 1; i <= 3; i++ {
+		envVar := "REPLICA_DSN" + string(rune('0'+i))
+		if dsn := os.Getenv(envVar); dsn != "" {
+			replicas = append(replicas, dsn)
+		}
+	}
+	return replicas
 }

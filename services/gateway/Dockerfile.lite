@@ -1,0 +1,17 @@
+# Ultra-lightweight Gateway Service
+FROM golang:1.23-alpine AS builder
+RUN apk add --no-cache git ca-certificates
+WORKDIR /app
+COPY go.mod go.sum ./
+RUN --mount=type=cache,target=/go/pkg/mod go mod download
+COPY . .
+RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build CGO_ENABLED=0 GOOS=linux go build -a -installsuffix cgo -ldflags="-w -s -extldflags '-static'" -o /app/server ./cmd/api
+
+FROM gcr.io/distroless/static-debian12:nonroot
+COPY --from=builder /app/server /app/server
+ENV GOMEMLIMIT=60MiB
+ENV GOGC=50
+EXPOSE 8000
+USER nonroot:nonroot
+HEALTHCHECK --interval=5s --timeout=2s --start-period=10s --retries=3 CMD ["/app/server", "-health-check"]
+ENTRYPOINT ["/app/server"]

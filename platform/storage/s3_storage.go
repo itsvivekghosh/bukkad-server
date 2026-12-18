@@ -2,10 +2,8 @@ package storage
 
 import (
 	"context"
-	"crypto/tls"
 	"fmt"
 	"io"
-	"net/http"
 	"net/url"
 	"time"
 
@@ -62,17 +60,6 @@ func NewS3Storage(ctx context.Context, cfg S3Config) (Storage, error) {
 
 	if cfg.Endpoint != "" {
 		opts = append(opts, config.WithBaseEndpoint(cfg.Endpoint))
-	}
-
-	if !cfg.UseSSL {
-		opts = append(opts, func(o *config.LoadOptions) error {
-			o.HTTPClient = &http.Client{
-				Transport: &http.Transport{
-					TLSClientConfig: &tls.Config{InsecureSkipVerify: true},
-				},
-			}
-			return nil
-		})
 	}
 
 	awsCfg, err := config.LoadDefaultConfig(ctx, opts...)
@@ -311,10 +298,10 @@ func (s *s3Storage) SetStorageClass(ctx context.Context, key string, storageClas
 
 	// Copy object to itself with new storage class
 	_, err := s.client.CopyObject(ctx, &s3.CopyObjectInput{
-		Bucket:           aws.String(s.bucket),
-		Key:              aws.String(fullKey),
-		CopySource:       aws.String(s.bucket + "/" + fullKey),
-		StorageClass:     types.StorageClass(storageClass),
+		Bucket:            aws.String(s.bucket),
+		Key:               aws.String(fullKey),
+		CopySource:        aws.String(s.bucket + "/" + fullKey),
+		StorageClass:      types.StorageClass(storageClass),
 		MetadataDirective: types.MetadataDirectiveCopy,
 	})
 	return err

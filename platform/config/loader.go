@@ -6,8 +6,8 @@ import (
 	"strings"
 	"time"
 
-	"google.golang.org/grpc"
 	"github.com/spf13/viper"
+	"google.golang.org/grpc"
 )
 
 // LoggingConfig holds logging configuration.
@@ -18,17 +18,17 @@ type LoggingConfig struct {
 }
 
 type Config struct {
-	Server          ServerConfig
-	Database        DatabaseConfig
-	Redis           RedisConfig
-	JWT             JWTConfig
-	Vault           VaultConfig
-	Kafka           KafkaConfig
-	Metrics         MetricsConfig
-	Tracing         TracingConfig
-	Logging         LoggingConfig
-	RateLimit       RateLimitConfig
-	CircuitBreaker  CircuitBreakerConfig
+	Server         ServerConfig
+	Database       DatabaseConfig
+	Redis          RedisConfig
+	JWT            JWTConfig
+	Vault          VaultConfig
+	Kafka          KafkaConfig
+	Metrics        MetricsConfig
+	Tracing        TracingConfig
+	Logging        LoggingConfig
+	RateLimit      RateLimitConfig
+	CircuitBreaker CircuitBreakerConfig
 }
 
 type ServerConfig struct {
@@ -42,43 +42,45 @@ type ServerConfig struct {
 }
 
 type DatabaseConfig struct {
-	Host             string        `mapstructure:"host"`
-	Port             int           `mapstructure:"port"`
-	User             string        `mapstructure:"user"`
-	Password         string        `mapstructure:"password"`
-	Database         string        `mapstructure:"database"`
-	SSLMode          string        `mapstructure:"ssl_mode"`
-	MaxConns         int32         `mapstructure:"max_conns"`
-	MinConns         int32         `mapstructure:"min_conns"`
-	MaxConnLifetime  time.Duration `mapstructure:"max_conn_lifetime"`
-	MaxConnIdleTime  time.Duration `mapstructure:"max_conn_idle_time"`
+	Host              string        `mapstructure:"host"`
+	Port              int           `mapstructure:"port"`
+	User              string        `mapstructure:"user"`
+	Password          string        `mapstructure:"password"`
+	Database          string        `mapstructure:"database"`
+	SSLMode           string        `mapstructure:"ssl_mode"`
+	MaxConns          int32         `mapstructure:"max_conns"`
+	MinConns          int32         `mapstructure:"min_conns"`
+	MaxConnLifetime   time.Duration `mapstructure:"max_conn_lifetime"`
+	MaxConnIdleTime   time.Duration `mapstructure:"max_conn_idle_time"`
 	HealthCheckPeriod time.Duration `mapstructure:"health_check_period"`
-	PrepareThreshold uint32        `mapstructure:"prepare_threshold"`
+	PrepareThreshold  uint32        `mapstructure:"prepare_threshold"`
 }
 
 type RedisConfig struct {
-	Host           string `mapstructure:"host"`
-	Port           int    `mapstructure:"port"`
-	Password       string `mapstructure:"password"`
-	DB             int    `mapstructure:"db"`
-	PoolSize       int    `mapstructure:"pool_size"`
-	ClusterEnabled bool   `mapstructure:"cluster_enabled"`
-	ClusterNodes   string `mapstructure:"cluster_nodes"`
-	TLSEnabled     bool   `mapstructure:"tls_enabled"`
-	TLSCAFile      string `mapstructure:"tls_ca_file"`
-	TLSCertFile    string `mapstructure:"tls_cert_file"`
-	TLSKeyFile     string `mapstructure:"tls_key_file"`
-	TLSSkipVerify  bool   `mapstructure:"tls_skip_verify"`
+	Host           string   `mapstructure:"host"`
+	Port           int      `mapstructure:"port"`
+	Password       string   `mapstructure:"password"`
+	DB             int      `mapstructure:"db"`
+	PoolSize       int      `mapstructure:"pool_size"`
+	ClusterEnabled bool     `mapstructure:"cluster_enabled"`
+	ClusterNodes   string   `mapstructure:"cluster_nodes"`
+	TLSEnabled     bool     `mapstructure:"tls_enabled"`
+	TLSCAFile      string   `mapstructure:"tls_ca_file"`
+	TLSCertFile    string   `mapstructure:"tls_cert_file"`
+	TLSKeyFile     string   `mapstructure:"tls_key_file"`
+	TLSSkipVerify  bool     `mapstructure:"tls_skip_verify"`
+	SentinelAddrs  []string `mapstructure:"sentinel_addrs"`
+	SentinelMaster string   `mapstructure:"sentinel_master"`
 }
 
 type JWTConfig struct {
-	JWKSURL     string        `mapstructure:"jwks_url"`
-	Issuer      string        `mapstructure:"issuer"`
-	Audience    string        `mapstructure:"audience"`
-	AccessTTL   time.Duration `mapstructure:"access_ttl"`
-	RefreshTTL  time.Duration `mapstructure:"refresh_ttl"`
-	PrivateKey  string        `mapstructure:"private_key"`
-	KeyID       string        `mapstructure:"key_id"`
+	JWKSURL    string        `mapstructure:"jwks_url"`
+	Issuer     string        `mapstructure:"issuer"`
+	Audience   string        `mapstructure:"audience"`
+	AccessTTL  time.Duration `mapstructure:"access_ttl"`
+	RefreshTTL time.Duration `mapstructure:"refresh_ttl"`
+	PrivateKey string        `mapstructure:"private_key"`
+	KeyID      string        `mapstructure:"key_id"`
 }
 
 type VaultConfig struct {
@@ -129,18 +131,18 @@ type CircuitBreakerConfig struct {
 
 // GRPCClientConfig holds gRPC client configuration for inter-service communication
 type GRPCClientConfig struct {
-	Services             map[string]ServiceEndpointConfig `mapstructure:"services"`
-	DefaultDialOptions   []grpc.DialOption                `mapstructure:"-"`
+	Services           map[string]ServiceEndpointConfig `mapstructure:"services"`
+	DefaultDialOptions []grpc.DialOption                `mapstructure:"-"`
 }
 
 // ServiceEndpointConfig holds configuration for a service endpoint
 type ServiceEndpointConfig struct {
-	Target               string        `mapstructure:"target"`
-	MaxConns             int           `mapstructure:"max_conns"`
-	MinConns             int           `mapstructure:"min_conns"`
-	HealthCheckInterval  time.Duration `mapstructure:"health_check_interval"`
-	IdleTimeout          time.Duration `mapstructure:"idle_timeout"`
-	UsePool              bool          `mapstructure:"use_pool"`
+	Target              string        `mapstructure:"target"`
+	MaxConns            int           `mapstructure:"max_conns"`
+	MinConns            int           `mapstructure:"min_conns"`
+	HealthCheckInterval time.Duration `mapstructure:"health_check_interval"`
+	IdleTimeout         time.Duration `mapstructure:"idle_timeout"`
+	UsePool             bool          `mapstructure:"use_pool"`
 }
 
 func Load() (*Config, error) {
@@ -208,7 +210,7 @@ func setDefaults(v *viper.Viper) {
 	v.SetDefault("redis.tls_skip_verify", false)
 
 	v.SetDefault("jwt.jwks_url", "")
-	v.SetDefault("jwt.issuer", "bhukkad")
+	v.SetDefault("jwt.issuer", "bhukkad-auth")
 	v.SetDefault("jwt.audience", "bhukkad-api")
 	v.SetDefault("jwt.access_ttl", "15m")
 	v.SetDefault("jwt.refresh_ttl", "168h")
@@ -294,6 +296,15 @@ func overrideFromEnv(cfg *Config) {
 	}
 	if tlsKeyFile := os.Getenv("REDIS_TLS_KEY_FILE"); tlsKeyFile != "" {
 		cfg.Redis.TLSKeyFile = tlsKeyFile
+	}
+	if sentinelAddrs := os.Getenv("REDIS_SENTINEL_ADDRS"); sentinelAddrs != "" {
+		cfg.Redis.SentinelAddrs = strings.Split(sentinelAddrs, ",")
+		for i := range cfg.Redis.SentinelAddrs {
+			cfg.Redis.SentinelAddrs[i] = strings.TrimSpace(cfg.Redis.SentinelAddrs[i])
+		}
+	}
+	if sentinelMaster := os.Getenv("REDIS_SENTINEL_MASTER"); sentinelMaster != "" {
+		cfg.Redis.SentinelMaster = sentinelMaster
 	}
 	if tlsSkipVerify := os.Getenv("REDIS_TLS_SKIP_VERIFY"); tlsSkipVerify != "" {
 		cfg.Redis.TLSSkipVerify = tlsSkipVerify == "true"

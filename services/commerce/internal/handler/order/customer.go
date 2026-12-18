@@ -1,6 +1,7 @@
 package order
 
 import (
+	pmiddleware "github.com/bhukkad/platform/middleware"
 	"strconv"
 	"time"
 
@@ -42,7 +43,7 @@ func (h *CustomerHandler) ListCustomerOrders(c *fiber.Ctx) error {
 
 	orders, err := h.svc.ListOrders(c.Context(), filter)
 	if err != nil {
-		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 500, err)
 	}
 	return c.JSON(fiber.Map{"data": orders, "count": len(orders)})
 }
@@ -58,7 +59,7 @@ func (h *CustomerHandler) GetCustomerOrder(c *fiber.Ctx) error {
 	}
 	order, err := h.svc.GetOrder(c.Context(), int64(id))
 	if err != nil {
-		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 500, err)
 	}
 	if order == nil {
 		return c.Status(404).JSON(fiber.Map{"error": "order not found"})
@@ -84,7 +85,7 @@ func (h *CustomerHandler) ReorderOrder(c *fiber.Ctx) error {
 	}
 	resp, err := h.svc.Reorder(c.Context(), int64(id), int64(customerID), idempotencyKey)
 	if err != nil {
-		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, 500, err)
 	}
 	return c.Status(201).JSON(resp)
 }

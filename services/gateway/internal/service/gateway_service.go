@@ -13,27 +13,39 @@ import (
 
 	"github.com/bhukkad/gateway/internal/models"
 	"github.com/bhukkad/gateway/internal/repository"
+	platformhttp "github.com/bhukkad/platform/http"
 	"github.com/gofiber/fiber/v2"
 	"github.com/google/uuid"
 )
 
 type GatewayService struct {
-	repo            *repository.GatewayRepository
+	repo            repository.GatewayRepositoryInterface
 	mu              sync.RWMutex
 	proxies         map[string]*httputil.ReverseProxy
 	healthCheckMu   sync.RWMutex
 	healthCheckDone map[string]chan struct{}
 	httpClient      *http.Client
+	healthCheckWg   sync.WaitGroup
 }
 
-func NewGatewayService(repo *repository.GatewayRepository) *GatewayService {
-	return &GatewayService{
+func NewGatewayService(repo repository.GatewayRepositoryInterface, opts ...GatewayServiceOption) *GatewayService {
+	svc := &GatewayService{
 		repo:            repo,
 		proxies:         make(map[string]*httputil.ReverseProxy),
 		healthCheckDone: make(map[string]chan struct{}),
-		httpClient: &http.Client{
-			Timeout: 10 * time.Second,
-		},
+		httpClient: platformhttp.GetHTTPClient(),
+	}
+	for _, opt := range opts {
+		opt(svc)
+	}
+	return svc
+}
+
+type GatewayServiceOption func(*GatewayService)
+
+func WithHTTPClient(client *http.Client) GatewayServiceOption {
+	return func(s *GatewayService) {
+		s.httpClient = client
 	}
 }
 
@@ -336,7 +348,14 @@ func (s *GatewayService) startHealthCheck(service *models.Service) {
 	s.healthCheckDone[service.Name] = done
 	s.healthCheckMu.Unlock()
 
+	s.healthCheckWg.Add(1)
 	go func() {
+		defer s.healthCheckWg.Done()
+
+		// Initial health check
+		s.checkServiceHealth(service.Name, service.URL, service.HealthPath)
+
+		// Periodic health checks
 		ticker := time.NewTicker(30 * time.Second)
 		defer ticker.Stop()
 
@@ -345,13 +364,15 @@ func (s *GatewayService) startHealthCheck(service *models.Service) {
 			case <-done:
 				return
 			case <-ticker.C:
-				s.checkServiceHealth(service.Name, service.URL, service.HealthPath)
+				select {
+				case <-done:
+					return
+				default:
+					s.checkServiceHealth(service.Name, service.URL, service.HealthPath)
+				}
 			}
 		}
 	}()
-
-	// Initial health check
-	go s.checkServiceHealth(service.Name, service.URL, service.HealthPath)
 }
 
 func (s *GatewayService) stopHealthCheck(serviceName string) {
@@ -365,6 +386,10 @@ func (s *GatewayService) stopHealthCheck(serviceName string) {
 }
 
 func (s *GatewayService) checkServiceHealth(name, baseURL, healthPath string) {
+	if s.httpClient == nil {
+		return
+	}
+
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
@@ -430,4 +455,24 @@ func toRouteInfo(r *models.Route) *models.RouteInfo {
 		CreatedAt: r.CreatedAt.Format(time.RFC3339),
 		UpdatedAt: r.UpdatedAt.Format(time.RFC3339),
 	}
+}
+
+// Close releases the HTTP client back to the platform pool.
+func (s *GatewayService) Close() error {
+	// Stop all health checks first to avoid using nil httpClient
+	s.healthCheckMu.Lock()
+	for name, done := range s.healthCheckDone {
+		close(done)
+		delete(s.healthCheckDone, name)
+	}
+	s.healthCheckMu.Unlock()
+
+	// Wait for all health check goroutines to complete
+	s.healthCheckWg.Wait()
+
+	if s.httpClient != nil {
+		platformhttp.PutHTTPClient(s.httpClient)
+		s.httpClient = nil
+	}
+	return nil
 }

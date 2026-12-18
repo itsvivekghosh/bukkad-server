@@ -1,6 +1,7 @@
 package dashboard
 
 import (
+	pmiddleware "github.com/bhukkad/platform/middleware"
 	"net/http"
 
 	"github.com/bhukkad/admin/internal/service"
@@ -8,10 +9,10 @@ import (
 )
 
 type DashboardHandler struct {
-	service *service.AdminService
+	service service.AdminServiceInterface
 }
 
-func NewDashboardHandler(svc *service.AdminService) *DashboardHandler {
+func NewDashboardHandler(svc service.AdminServiceInterface) *DashboardHandler {
 	return &DashboardHandler{
 		service: svc,
 	}
@@ -31,7 +32,7 @@ func (h *DashboardHandler) GetDashboard(c *fiber.Ctx) error {
 
 	dashboard, err := h.service.GetDashboard(ctx)
 	if err != nil {
-		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
 	}
 	return c.Status(http.StatusOK).JSON(dashboard)
 }
@@ -41,7 +42,7 @@ func (h *DashboardHandler) GetFraudDashboard(c *fiber.Ctx) error {
 
 	dashboard, err := h.service.GetFraudDashboard(ctx)
 	if err != nil {
-		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
 	}
 	return c.Status(http.StatusOK).JSON(dashboard)
 }
@@ -51,7 +52,7 @@ func (h *DashboardHandler) GetOperationsDashboard(c *fiber.Ctx) error {
 
 	dashboard, err := h.service.GetOperationsDashboard(ctx)
 	if err != nil {
-		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
 	}
 	return c.Status(http.StatusOK).JSON(dashboard)
 }
@@ -61,7 +62,7 @@ func (h *DashboardHandler) GetSystemHealth(c *fiber.Ctx) error {
 
 	health, err := h.service.GetSystemHealth(ctx)
 	if err != nil {
-		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
 	}
 	return c.Status(http.StatusOK).JSON(health)
 }
@@ -71,7 +72,7 @@ func (h *DashboardHandler) GetSystemHealthSummary(c *fiber.Ctx) error {
 
 	summary, err := h.service.GetSystemHealthSummary(ctx)
 	if err != nil {
-		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
 	}
 	return c.Status(http.StatusOK).JSON(summary)
 }

@@ -1,14 +1,19 @@
 package routes
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
+	"fmt"
+	"io"
+	"net"
 	"net/http"
 	"net/http/httputil"
 	"net/url"
 	"os"
+	"regexp"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -19,6 +24,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promauto"
 	"github.com/sony/gobreaker"
+	"github.com/valyala/fasthttp"
 )
 
 var (
@@ -45,48 +51,101 @@ var (
 	}, []string{"service", "method", "path", "error_type"})
 )
 
+// responseRecorder implements http.ResponseWriter for recording response
+type responseRecorder struct {
+	http.ResponseWriter
+	statusCode int
+}
+
+func (r *responseRecorder) WriteHeader(statusCode int) {
+	r.statusCode = statusCode
+	r.ResponseWriter.WriteHeader(statusCode)
+}
+
+func (r *responseRecorder) Write(data []byte) (int, error) {
+	return r.ResponseWriter.Write(data)
+}
+
+// fasthttpResponseRecorder wraps fasthttp.Response to implement http.ResponseWriter
+type fasthttpResponseRecorder struct {
+	*fasthttp.Response
+	statusCode int
+	header     http.Header
+}
+
+func (r *fasthttpResponseRecorder) WriteHeader(statusCode int) {
+	r.statusCode = statusCode
+	r.Response.SetStatusCode(statusCode)
+	// Flush headers collected via Header() (ReverseProxy sets upstream
+	// headers such as Content-Type on the returned map, not on the
+	// underlying fasthttp response).
+	if r.header == nil {
+		r.header = make(http.Header)
+	}
+	for k, values := range r.header {
+		for _, v := range values {
+			r.Response.Header.Set(k, v)
+		}
+	}
+}
+
+func (r *fasthttpResponseRecorder) Write(data []byte) (int, error) {
+	// Append, never replace: ReverseProxy streams the upstream body in
+	// multiple chunks, and SetBody would keep only the last chunk
+	// (corrupting larger JSON responses).
+	r.Response.AppendBody(data)
+	return len(data), nil
+}
+
+func (r *fasthttpResponseRecorder) Header() http.Header {
+	if r.header == nil {
+		r.header = make(http.Header)
+	}
+	return r.header
+}
+
 // RouteConfig holds configuration for a single route
 type RouteConfig struct {
 	// Service identification
-	Service     string   `json:"service"`     // e.g., "identity-service"
-	PathPrefix  string   `json:"path_prefix"` // e.g., "/api/v1/auth"
-	Upstreams   []string `json:"upstreams"`   // Upstream URLs
+	Service    string   `json:"service"`     // e.g., "identity-service"
+	PathPrefix string   `json:"path_prefix"` // e.g., "/api/v1/auth"
+	Upstreams  []string `json:"upstreams"`   // Upstream URLs
 
 	// Path rewriting
-	StripPrefix    bool   `json:"strip_prefix"`    // Strip path prefix before forwarding
-	RewritePath    string `json:"rewrite_path"`    // Rewrite path template
-	RegexRewrite   string `json:"regex_rewrite"`   // Regex rewrite pattern
+	StripPrefix  bool   `json:"strip_prefix"`  // Strip path prefix before forwarding
+	RewritePath  string `json:"rewrite_path"`  // Rewrite path template
+	RegexRewrite string `json:"regex_rewrite"` // Regex rewrite pattern
 
 	// Timeout and retry
-	Timeout        time.Duration `json:"timeout"`         // Request timeout
-	IdleTimeout    time.Duration `json:"idle_timeout"`    // Idle connection timeout
-	MaxRetries     int           `json:"max_retries"`     // Max retry attempts
-	RetryDelay     time.Duration `json:"retry_delay"`     // Base retry delay
-	RetryBackoff   float64       `json:"retry_backoff"`   // Exponential backoff multiplier
-	RetryStatuses  []int         `json:"retry_statuses"`  // HTTP statuses to retry
-	RetryMethods   []string      `json:"retry_methods"`   // HTTP methods to retry
+	Timeout       time.Duration `json:"timeout"`        // Request timeout
+	IdleTimeout   time.Duration `json:"idle_timeout"`   // Idle connection timeout
+	MaxRetries    int           `json:"max_retries"`    // Max retry attempts
+	RetryDelay    time.Duration `json:"retry_delay"`    // Base retry delay
+	RetryBackoff  float64       `json:"retry_backoff"`  // Exponential backoff multiplier
+	RetryStatuses []int         `json:"retry_statuses"` // HTTP statuses to retry
+	RetryMethods  []string      `json:"retry_methods"`  // HTTP methods to retry
 
 	// Circuit breaker
-	CircuitBreakerEnabled bool `json:"circuit_breaker_enabled"`
-	CBMaxRequests         uint32 `json:"cb_max_requests"`
+	CircuitBreakerEnabled bool          `json:"circuit_breaker_enabled"`
+	CBMaxRequests         uint32        `json:"cb_max_requests"`
 	CBInterval            time.Duration `json:"cb_interval"`
 	CBTimeout             time.Duration `json:"cb_timeout"`
-	CBFailureRatio        float64 `json:"cb_failure_ratio"`
-	CBMinRequests         uint32 `json:"cb_min_requests"`
+	CBFailureRatio        float64       `json:"cb_failure_ratio"`
+	CBMinRequests         uint32        `json:"cb_min_requests"`
 
 	// Rate limiting (per route)
-	RateLimitEnabled bool `json:"rate_limit_enabled"`
-	RLRequests       int  `json:"rl_requests"`
+	RateLimitEnabled bool          `json:"rate_limit_enabled"`
+	RLRequests       int           `json:"rl_requests"`
 	RLWindow         time.Duration `json:"rl_window"`
 
 	// Load balancing
 	LBStrategy string `json:"lb_strategy"` // "round_robin", "least_conn", "random"
 
 	// Headers
-	AddRequestHeaders    map[string]string `json:"add_request_headers"`
-	AddResponseHeaders   map[string]string `json:"add_response_headers"`
-	RemoveRequestHeaders []string          `json:"remove_request_headers"`
-	RemoveResponseHeaders []string         `json:"remove_response_headers"`
+	AddRequestHeaders     map[string]string `json:"add_request_headers"`
+	AddResponseHeaders    map[string]string `json:"add_response_headers"`
+	RemoveRequestHeaders  []string          `json:"remove_request_headers"`
+	RemoveResponseHeaders []string          `json:"remove_response_headers"`
 
 	// WebSocket/SSE support
 	WebSocketEnabled bool `json:"websocket_enabled"`
@@ -97,11 +156,11 @@ type RouteConfig struct {
 	WriteBufferSize int `json:"write_buffer_size"`
 
 	// TLS/mTLS
-	TLSEnabled       bool `json:"tls_enabled"`
-	TLSInsecureSkip  bool `json:"tls_insecure_skip"`
-	ClientCertFile   string `json:"client_cert_file"`
-	ClientKeyFile    string `json:"client_key_file"`
-	CACertFile       string `json:"ca_cert_file"`
+	TLSEnabled      bool   `json:"tls_enabled"`
+	TLSInsecureSkip bool   `json:"tls_insecure_skip"`
+	ClientCertFile  string `json:"client_cert_file"`
+	ClientKeyFile   string `json:"client_key_file"`
+	CACertFile      string `json:"ca_cert_file"`
 
 	// Feature flags
 	RequiredFeatureFlags []string `json:"required_feature_flags"`
@@ -111,22 +170,36 @@ type RouteConfig struct {
 	Description string   `json:"description"`
 }
 
+// upstreamURL returns the upstream URL for a service, allowing operators to
+// override it via environment (e.g. local E2E: IDENTITY_SERVICE_URL=http://127.0.0.1:8107).
+// Defaults keep the Kubernetes DNS names used in production.
+func upstreamURL(envKey, def string) string {
+	if v := strings.TrimSpace(os.Getenv(envKey)); v != "" {
+		return v
+	}
+	return def
+}
+
+func serviceUpstreams(envKey, def string) []string {
+	return []string{upstreamURL(envKey, def)}
+}
+
 // DefaultRouteConfigs returns default route configurations for all downstream services
 func DefaultRouteConfigs() []RouteConfig {
 	return []RouteConfig{
 		// Identity Service
 		{
-			Service:       "identity-service",
-			PathPrefix:    "/api/v1/auth",
-			Upstreams:     []string{"http://identity-service:8080"},
-			StripPrefix:   false,
-			Timeout:       30 * time.Second,
-			IdleTimeout:   90 * time.Second,
-			MaxRetries:    3,
-			RetryDelay:    100 * time.Millisecond,
-			RetryBackoff:  2.0,
-			RetryStatuses: []int{500, 502, 503, 504},
-			RetryMethods:  []string{"GET", "HEAD", "OPTIONS", "POST"},
+			Service:               "identity-service",
+			PathPrefix:            "/api/v1/auth",
+			Upstreams:             serviceUpstreams("IDENTITY_SERVICE_URL", "http://identity-service:8080"),
+			StripPrefix:           false,
+			Timeout:               30 * time.Second,
+			IdleTimeout:           90 * time.Second,
+			MaxRetries:            3,
+			RetryDelay:            100 * time.Millisecond,
+			RetryBackoff:          2.0,
+			RetryStatuses:         []int{500, 502, 503, 504},
+			RetryMethods:          []string{"GET", "HEAD", "OPTIONS", "POST"},
 			CircuitBreakerEnabled: true,
 			CBMaxRequests:         3,
 			CBInterval:            10 * time.Second,
@@ -148,16 +221,16 @@ func DefaultRouteConfigs() []RouteConfig {
 			Description: "Authentication and identity management",
 		},
 		{
-			Service:       "identity-service",
-			PathPrefix:    "/api/v1/users",
-			Upstreams:     []string{"http://identity-service:8080"},
-			StripPrefix:   false,
-			Timeout:       30 * time.Second,
-			MaxRetries:    3,
-			RetryDelay:    100 * time.Millisecond,
-			RetryBackoff:  2.0,
-			RetryStatuses: []int{500, 502, 503, 504},
-			RetryMethods:  []string{"GET", "HEAD", "OPTIONS"},
+			Service:               "identity-service",
+			PathPrefix:            "/api/v1/users",
+			Upstreams:             serviceUpstreams("IDENTITY_SERVICE_URL", "http://identity-service:8080"),
+			StripPrefix:           false,
+			Timeout:               30 * time.Second,
+			MaxRetries:            3,
+			RetryDelay:            100 * time.Millisecond,
+			RetryBackoff:          2.0,
+			RetryStatuses:         []int{500, 502, 503, 504},
+			RetryMethods:          []string{"GET", "HEAD", "OPTIONS"},
 			CircuitBreakerEnabled: true,
 			RateLimitEnabled:      true,
 			RLRequests:            500,
@@ -170,14 +243,14 @@ func DefaultRouteConfigs() []RouteConfig {
 			Description: "User management",
 		},
 		{
-			Service:       "identity-service",
-			PathPrefix:    "/.well-known/jwks.json",
-			Upstreams:     []string{"http://identity-service:8080"},
-			StripPrefix:   false,
-			Timeout:       10 * time.Second,
-			MaxRetries:    3,
-			RetryStatuses: []int{500, 502, 503, 504},
-			RetryMethods:  []string{"GET", "HEAD"},
+			Service:               "identity-service",
+			PathPrefix:            "/.well-known/jwks.json",
+			Upstreams:             serviceUpstreams("IDENTITY_SERVICE_URL", "http://identity-service:8080"),
+			StripPrefix:           false,
+			Timeout:               10 * time.Second,
+			MaxRetries:            3,
+			RetryStatuses:         []int{500, 502, 503, 504},
+			RetryMethods:          []string{"GET", "HEAD"},
 			CircuitBreakerEnabled: true,
 			RateLimitEnabled:      true,
 			RLRequests:            2000,
@@ -190,18 +263,139 @@ func DefaultRouteConfigs() []RouteConfig {
 			Description: "JWKS endpoint for JWT verification",
 		},
 
-		// Catalog Service
+		{
+			Service:               "identity-service",
+			PathPrefix:            "/api/v1/customers",
+			Upstreams:             serviceUpstreams("IDENTITY_SERVICE_URL", "http://identity-service:8080"),
+			StripPrefix:           false,
+			Timeout:               30 * time.Second,
+			MaxRetries:            3,
+			RetryDelay:            100 * time.Millisecond,
+			RetryBackoff:          2.0,
+			RetryStatuses:         []int{500, 502, 503, 504},
+			RetryMethods:          []string{"GET", "HEAD", "OPTIONS", "POST", "PUT", "PATCH", "DELETE"},
+			CircuitBreakerEnabled: true,
+			RateLimitEnabled:      true,
+			RLRequests:            1000,
+			RLWindow:              time.Minute,
+			LBStrategy:            "round_robin",
+			AddRequestHeaders: map[string]string{
+				"X-Service-Name": "identity-service",
+			},
+			Tags:        []string{"customers", "identity"},
+			Description: "Customer profile, addresses, favorites (identity service)",
+		},
+
+		// Service-prefixed aliases (rewrite to canonical upstream paths)
+		{
+			Service:       "identity-service",
+			PathPrefix:    "/api/v1/identity/register",
+			Upstreams:     serviceUpstreams("IDENTITY_SERVICE_URL", "http://identity-service:8080"),
+			RegexRewrite:  `^/api/v1/identity/register$`,
+			RewritePath:   "/api/v1/auth/register",
+			Timeout:       30 * time.Second,
+			MaxRetries:    3,
+			RetryDelay:    100 * time.Millisecond,
+			RetryBackoff:  2.0,
+			RetryStatuses: []int{500, 502, 503, 504},
+			RetryMethods:  []string{"POST"},
+			LBStrategy:    "round_robin",
+			Description:   "Identity register alias",
+		},
+		{
+			Service:       "identity-service",
+			PathPrefix:    "/api/v1/identity/login",
+			Upstreams:     serviceUpstreams("IDENTITY_SERVICE_URL", "http://identity-service:8080"),
+			RegexRewrite:  `^/api/v1/identity/login$`,
+			RewritePath:   "/api/v1/auth/login",
+			Timeout:       30 * time.Second,
+			MaxRetries:    3,
+			RetryDelay:    100 * time.Millisecond,
+			RetryBackoff:  2.0,
+			RetryStatuses: []int{500, 502, 503, 504},
+			RetryMethods:  []string{"POST"},
+			LBStrategy:    "round_robin",
+			Description:   "Identity login alias",
+		},
+		{
+			Service:       "identity-service",
+			PathPrefix:    "/api/v1/identity",
+			Upstreams:     serviceUpstreams("IDENTITY_SERVICE_URL", "http://identity-service:8080"),
+			RegexRewrite:  `^/api/v1/identity(/.*)$`,
+			RewritePath:   "/api/v1$1",
+			Timeout:       30 * time.Second,
+			MaxRetries:    3,
+			RetryDelay:    100 * time.Millisecond,
+			RetryBackoff:  2.0,
+			RetryStatuses: []int{500, 502, 503, 504},
+			RetryMethods:  []string{"GET", "HEAD", "OPTIONS", "POST", "PUT", "DELETE"},
+			LBStrategy:    "round_robin",
+			Description:   "Identity service-prefixed alias",
+		},
 		{
 			Service:       "catalog-service",
-			PathPrefix:    "/api/v1/catalog",
-			Upstreams:     []string{"http://catalog-service:8080"},
-			StripPrefix:   false,
+			PathPrefix:    "/api/v1/catalog/menu-items",
+			Upstreams:     serviceUpstreams("CATALOG_SERVICE_URL", "http://catalog-service:8080"),
+			RegexRewrite:  `^/api/v1/catalog/menu-items(/.*)?$`,
+			RewritePath:   "/api/v1/menu/items$1",
 			Timeout:       30 * time.Second,
 			MaxRetries:    3,
 			RetryDelay:    100 * time.Millisecond,
 			RetryBackoff:  2.0,
 			RetryStatuses: []int{500, 502, 503, 504},
 			RetryMethods:  []string{"GET", "HEAD", "OPTIONS"},
+			LBStrategy:    "round_robin",
+			Description:   "Catalog menu-items alias",
+		},
+		{
+			Service:               "catalog-service",
+			PathPrefix:            "/api/v1/menu",
+			Upstreams:             serviceUpstreams("CATALOG_SERVICE_URL", "http://catalog-service:8080"),
+			StripPrefix:           false,
+			Timeout:               30 * time.Second,
+			MaxRetries:            3,
+			RetryStatuses:         []int{500, 502, 503, 504},
+			RetryMethods:          []string{"GET", "HEAD", "OPTIONS"},
+			CircuitBreakerEnabled: true,
+			RateLimitEnabled:      true,
+			RLRequests:            2000,
+			RLWindow:              time.Minute,
+			LBStrategy:            "round_robin",
+			AddRequestHeaders: map[string]string{
+				"X-Service-Name": "catalog-service",
+			},
+			Tags:        []string{"menu"},
+			Description: "Catalog menu proxy",
+		},
+
+		{
+			Service:       "commerce-service",
+			PathPrefix:    "/api/v1/commerce",
+			Upstreams:     serviceUpstreams("COMMERCE_SERVICE_URL", "http://commerce-service:8103"),
+			RegexRewrite:  `^/api/v1/commerce(/.*)$`,
+			RewritePath:   "/api/v1$1",
+			Timeout:       60 * time.Second,
+			MaxRetries:    3,
+			RetryDelay:    200 * time.Millisecond,
+			RetryBackoff:  2.0,
+			RetryStatuses: []int{500, 502, 503, 504},
+			RetryMethods:  []string{"GET", "HEAD", "OPTIONS", "POST", "PUT", "PATCH", "DELETE"},
+			LBStrategy:    "round_robin",
+			Description:   "Commerce service-prefixed alias",
+		},
+
+		// Catalog Service
+		{
+			Service:               "catalog-service",
+			PathPrefix:            "/api/v1/catalog",
+			Upstreams:             serviceUpstreams("CATALOG_SERVICE_URL", "http://catalog-service:8080"),
+			StripPrefix:           false,
+			Timeout:               30 * time.Second,
+			MaxRetries:            3,
+			RetryDelay:            100 * time.Millisecond,
+			RetryBackoff:          2.0,
+			RetryStatuses:         []int{500, 502, 503, 504},
+			RetryMethods:          []string{"GET", "HEAD", "OPTIONS"},
 			CircuitBreakerEnabled: true,
 			RateLimitEnabled:      true,
 			RLRequests:            2000,
@@ -217,14 +411,14 @@ func DefaultRouteConfigs() []RouteConfig {
 			Description: "Catalog and menu management",
 		},
 		{
-			Service:       "catalog-service",
-			PathPrefix:    "/api/v1/restaurants",
-			Upstreams:     []string{"http://catalog-service:8080"},
-			StripPrefix:   false,
-			Timeout:       30 * time.Second,
-			MaxRetries:    3,
-			RetryStatuses: []int{500, 502, 503, 504},
-			RetryMethods:  []string{"GET", "HEAD", "OPTIONS"},
+			Service:               "catalog-service",
+			PathPrefix:            "/api/v1/restaurants",
+			Upstreams:             serviceUpstreams("CATALOG_SERVICE_URL", "http://catalog-service:8080"),
+			StripPrefix:           false,
+			Timeout:               30 * time.Second,
+			MaxRetries:            3,
+			RetryStatuses:         []int{500, 502, 503, 504},
+			RetryMethods:          []string{"GET", "HEAD", "OPTIONS"},
 			CircuitBreakerEnabled: true,
 			RateLimitEnabled:      true,
 			RLRequests:            2000,
@@ -237,18 +431,439 @@ func DefaultRouteConfigs() []RouteConfig {
 			Description: "Public restaurant browsing",
 		},
 
+		{
+			Service:               "catalog-service",
+			PathPrefix:            "/api/v1/cuisines",
+			Upstreams:             serviceUpstreams("CATALOG_SERVICE_URL", "http://catalog-service:8080"),
+			StripPrefix:           false,
+			Timeout:               30 * time.Second,
+			MaxRetries:            3,
+			RetryStatuses:         []int{500, 502, 503, 504},
+			RetryMethods:          []string{"GET", "HEAD", "OPTIONS"},
+			CircuitBreakerEnabled: true,
+			RateLimitEnabled:      true,
+			RLRequests:            2000,
+			RLWindow:              time.Minute,
+			LBStrategy:            "round_robin",
+			AddRequestHeaders: map[string]string{
+				"X-Service-Name": "catalog-service",
+			},
+			Tags:        []string{"cuisines", "public"},
+			Description: "Public cuisine browsing (catalog service)",
+		},
+
+		{
+			Service:               "catalog-service",
+			PathPrefix:            "/api/v1/search",
+			Upstreams:             serviceUpstreams("CATALOG_SERVICE_URL", "http://catalog-service:8080"),
+			StripPrefix:           false,
+			Timeout:               30 * time.Second,
+			MaxRetries:            3,
+			RetryStatuses:         []int{500, 502, 503, 504},
+			RetryMethods:          []string{"GET", "HEAD", "OPTIONS"},
+			CircuitBreakerEnabled: true,
+			RateLimitEnabled:      true,
+			RLRequests:            2000,
+			RLWindow:              time.Minute,
+			LBStrategy:            "round_robin",
+			AddRequestHeaders: map[string]string{
+				"X-Service-Name": "catalog-service",
+			},
+			Tags:        []string{"search"},
+			Description: "Unified search proxy",
+		},
+
+		{
+			Service:               "catalog-service",
+			PathPrefix:            "/api/v1/reviews",
+			Upstreams:             serviceUpstreams("CATALOG_SERVICE_URL", "http://catalog-service:8080"),
+			StripPrefix:           false,
+			Timeout:               30 * time.Second,
+			MaxRetries:            3,
+			RetryStatuses:         []int{500, 502, 503, 504},
+			RetryMethods:          []string{"GET", "HEAD", "OPTIONS"},
+			CircuitBreakerEnabled: true,
+			RateLimitEnabled:      true,
+			RLRequests:            2000,
+			RLWindow:              time.Minute,
+			LBStrategy:            "round_robin",
+			AddRequestHeaders: map[string]string{
+				"X-Service-Name": "catalog-service",
+			},
+			Tags:        []string{"reviews"},
+			Description: "Reviews proxy",
+		},
+
+		{
+			Service:               "catalog-service",
+			PathPrefix:            "/api/v1/home",
+			Upstreams:             serviceUpstreams("CATALOG_SERVICE_URL", "http://catalog-service:8080"),
+			StripPrefix:           false,
+			Timeout:               30 * time.Second,
+			MaxRetries:            3,
+			RetryStatuses:         []int{500, 502, 503, 504},
+			RetryMethods:          []string{"GET", "HEAD", "OPTIONS"},
+			CircuitBreakerEnabled: true,
+			RateLimitEnabled:      true,
+			RLRequests:            2000,
+			RLWindow:              time.Minute,
+			LBStrategy:            "round_robin",
+			AddRequestHeaders: map[string]string{
+				"X-Service-Name": "catalog-service",
+			},
+			Tags:        []string{"home"},
+			Description: "Home feed proxy",
+		},
+
+		{
+			Service:               "commerce-service",
+			PathPrefix:            "/api/v1/cart",
+			Upstreams:             serviceUpstreams("COMMERCE_SERVICE_URL", "http://commerce-service:8103"),
+			StripPrefix:           false,
+			Timeout:               30 * time.Second,
+			MaxRetries:            3,
+			RetryStatuses:         []int{500, 502, 503, 504},
+			RetryMethods:          []string{"GET", "HEAD", "OPTIONS"},
+			CircuitBreakerEnabled: true,
+			RateLimitEnabled:      true,
+			RLRequests:            2000,
+			RLWindow:              time.Minute,
+			LBStrategy:            "round_robin",
+			AddRequestHeaders: map[string]string{
+				"X-Service-Name": "commerce-service",
+			},
+			Tags:        []string{"cart"},
+			Description: "Cart proxy",
+		},
+
+		{
+			Service:               "commerce-service",
+			PathPrefix:            "/api/v1/coupons",
+			Upstreams:             serviceUpstreams("COMMERCE_SERVICE_URL", "http://commerce-service:8103"),
+			StripPrefix:           false,
+			Timeout:               30 * time.Second,
+			MaxRetries:            3,
+			RetryStatuses:         []int{500, 502, 503, 504},
+			RetryMethods:          []string{"GET", "HEAD", "OPTIONS"},
+			CircuitBreakerEnabled: true,
+			RateLimitEnabled:      true,
+			RLRequests:            2000,
+			RLWindow:              time.Minute,
+			LBStrategy:            "round_robin",
+			AddRequestHeaders: map[string]string{
+				"X-Service-Name": "commerce-service",
+			},
+			Tags:        []string{"coupons"},
+			Description: "Coupons proxy",
+		},
+
+		{
+			Service:               "commerce-service",
+			PathPrefix:            "/api/v1/wallets",
+			Upstreams:             serviceUpstreams("COMMERCE_SERVICE_URL", "http://commerce-service:8103"),
+			StripPrefix:           false,
+			Timeout:               30 * time.Second,
+			MaxRetries:            3,
+			RetryStatuses:         []int{500, 502, 503, 504},
+			RetryMethods:          []string{"GET", "HEAD", "OPTIONS"},
+			CircuitBreakerEnabled: true,
+			RateLimitEnabled:      true,
+			RLRequests:            2000,
+			RLWindow:              time.Minute,
+			LBStrategy:            "round_robin",
+			AddRequestHeaders: map[string]string{
+				"X-Service-Name": "commerce-service",
+			},
+			Tags:        []string{"wallets"},
+			Description: "Wallet proxy",
+		},
+
+		{
+			Service:               "commerce-service",
+			PathPrefix:            "/api/v1/gift-cards",
+			Upstreams:             serviceUpstreams("COMMERCE_SERVICE_URL", "http://commerce-service:8103"),
+			StripPrefix:           false,
+			Timeout:               30 * time.Second,
+			MaxRetries:            3,
+			RetryStatuses:         []int{500, 502, 503, 504},
+			RetryMethods:          []string{"GET", "HEAD", "OPTIONS"},
+			CircuitBreakerEnabled: true,
+			RateLimitEnabled:      true,
+			RLRequests:            2000,
+			RLWindow:              time.Minute,
+			LBStrategy:            "round_robin",
+			AddRequestHeaders: map[string]string{
+				"X-Service-Name": "commerce-service",
+			},
+			Tags:        []string{"gift-cards"},
+			Description: "Gift cards proxy",
+		},
+
+		{
+			Service:               "identity-service",
+			PathPrefix:            "/api/v1/membership",
+			Upstreams:             serviceUpstreams("IDENTITY_SERVICE_URL", "http://identity-service:8107"),
+			StripPrefix:           false,
+			Timeout:               30 * time.Second,
+			MaxRetries:            3,
+			RetryStatuses:         []int{500, 502, 503, 504},
+			RetryMethods:          []string{"GET", "HEAD", "OPTIONS"},
+			CircuitBreakerEnabled: true,
+			RateLimitEnabled:      true,
+			RLRequests:            2000,
+			RLWindow:              time.Minute,
+			LBStrategy:            "round_robin",
+			AddRequestHeaders: map[string]string{
+				"X-Service-Name": "identity-service",
+			},
+			Tags:        []string{"membership"},
+			Description: "Membership proxy",
+		},
+
+		{
+			Service:               "engagement-service",
+			PathPrefix:            "/api/v1/referrals",
+			Upstreams:             serviceUpstreams("ENGAGEMENT_SERVICE_URL", "http://engagement-service:8104"),
+			StripPrefix:           false,
+			Timeout:               30 * time.Second,
+			MaxRetries:            3,
+			RetryStatuses:         []int{500, 502, 503, 504},
+			RetryMethods:          []string{"GET", "HEAD", "OPTIONS"},
+			CircuitBreakerEnabled: true,
+			RateLimitEnabled:      true,
+			RLRequests:            2000,
+			RLWindow:              time.Minute,
+			LBStrategy:            "round_robin",
+			AddRequestHeaders: map[string]string{
+				"X-Service-Name": "engagement-service",
+			},
+			Tags:        []string{"referrals"},
+			Description: "Referrals proxy",
+		},
+
+		{
+			Service:               "commerce-service",
+			PathPrefix:            "/api/v1/delivery",
+			Upstreams:             serviceUpstreams("COMMERCE_SERVICE_URL", "http://commerce-service:8103"),
+			StripPrefix:           false,
+			Timeout:               30 * time.Second,
+			MaxRetries:            3,
+			RetryStatuses:         []int{500, 502, 503, 504},
+			RetryMethods:          []string{"GET", "HEAD", "OPTIONS"},
+			CircuitBreakerEnabled: true,
+			RateLimitEnabled:      true,
+			RLRequests:            2000,
+			RLWindow:              time.Minute,
+			LBStrategy:            "round_robin",
+			AddRequestHeaders: map[string]string{
+				"X-Service-Name": "commerce-service",
+			},
+			Tags:        []string{"delivery"},
+			Description: "Delivery rider self-service proxy",
+		},
+
+		{
+			Service:               "commerce-service",
+			PathPrefix:            "/api/v1/subscriptions",
+			Upstreams:             serviceUpstreams("COMMERCE_SERVICE_URL", "http://commerce-service:8103"),
+			StripPrefix:           false,
+			Timeout:               30 * time.Second,
+			MaxRetries:            3,
+			RetryStatuses:         []int{500, 502, 503, 504},
+			RetryMethods:          []string{"GET", "HEAD", "OPTIONS"},
+			CircuitBreakerEnabled: true,
+			RateLimitEnabled:      true,
+			RLRequests:            2000,
+			RLWindow:              time.Minute,
+			LBStrategy:            "round_robin",
+			AddRequestHeaders: map[string]string{
+				"X-Service-Name": "commerce-service",
+			},
+			Tags:        []string{"subscriptions"},
+			Description: "Subscriptions proxy",
+		},
+
+		{
+			Service:               "commerce-service",
+			PathPrefix:            "/api/v1/serviceability",
+			Upstreams:             serviceUpstreams("COMMERCE_SERVICE_URL", "http://commerce-service:8103"),
+			StripPrefix:           false,
+			Timeout:               30 * time.Second,
+			MaxRetries:            3,
+			RetryStatuses:         []int{500, 502, 503, 504},
+			RetryMethods:          []string{"GET", "HEAD", "OPTIONS"},
+			CircuitBreakerEnabled: true,
+			RateLimitEnabled:      true,
+			RLRequests:            2000,
+			RLWindow:              time.Minute,
+			LBStrategy:            "round_robin",
+			AddRequestHeaders: map[string]string{
+				"X-Service-Name": "commerce-service",
+			},
+			Tags:        []string{"serviceability"},
+			Description: "Serviceability proxy",
+		},
+
+		{
+			Service:               "commerce-service",
+			PathPrefix:            "/api/v1/delivery-truth",
+			Upstreams:             serviceUpstreams("COMMERCE_SERVICE_URL", "http://commerce-service:8103"),
+			StripPrefix:           false,
+			Timeout:               30 * time.Second,
+			MaxRetries:            3,
+			RetryStatuses:         []int{500, 502, 503, 504},
+			RetryMethods:          []string{"GET", "HEAD", "OPTIONS"},
+			CircuitBreakerEnabled: true,
+			RateLimitEnabled:      true,
+			RLRequests:            2000,
+			RLWindow:              time.Minute,
+			LBStrategy:            "round_robin",
+			AddRequestHeaders: map[string]string{
+				"X-Service-Name": "commerce-service",
+			},
+			Tags:        []string{"delivery-truth"},
+			Description: "Delivery truth proxy",
+		},
+
+		{
+			Service:               "commerce-service",
+			PathPrefix:            "/api/v1/disputes",
+			Upstreams:             serviceUpstreams("COMMERCE_SERVICE_URL", "http://commerce-service:8103"),
+			StripPrefix:           false,
+			Timeout:               30 * time.Second,
+			MaxRetries:            3,
+			RetryStatuses:         []int{500, 502, 503, 504},
+			RetryMethods:          []string{"GET", "HEAD", "OPTIONS"},
+			CircuitBreakerEnabled: true,
+			RateLimitEnabled:      true,
+			RLRequests:            2000,
+			RLWindow:              time.Minute,
+			LBStrategy:            "round_robin",
+			AddRequestHeaders: map[string]string{
+				"X-Service-Name": "commerce-service",
+			},
+			Tags:        []string{"disputes"},
+			Description: "Disputes proxy",
+		},
+
+		{
+			Service:               "engagement-service",
+			PathPrefix:            "/api/v1/social",
+			Upstreams:             serviceUpstreams("ENGAGEMENT_SERVICE_URL", "http://engagement-service:8104"),
+			StripPrefix:           false,
+			Timeout:               30 * time.Second,
+			MaxRetries:            3,
+			RetryStatuses:         []int{500, 502, 503, 504},
+			RetryMethods:          []string{"GET", "HEAD", "OPTIONS"},
+			CircuitBreakerEnabled: true,
+			RateLimitEnabled:      true,
+			RLRequests:            2000,
+			RLWindow:              time.Minute,
+			LBStrategy:            "round_robin",
+			AddRequestHeaders: map[string]string{
+				"X-Service-Name": "engagement-service",
+			},
+			Tags:        []string{"social"},
+			Description: "Social proxy",
+		},
+
+		{
+			Service:               "engagement-service",
+			PathPrefix:            "/api/v1/fraud",
+			Upstreams:             serviceUpstreams("ENGAGEMENT_SERVICE_URL", "http://engagement-service:8104"),
+			StripPrefix:           false,
+			Timeout:               30 * time.Second,
+			MaxRetries:            3,
+			RetryStatuses:         []int{500, 502, 503, 504},
+			RetryMethods:          []string{"GET", "HEAD", "OPTIONS"},
+			CircuitBreakerEnabled: true,
+			RateLimitEnabled:      true,
+			RLRequests:            2000,
+			RLWindow:              time.Minute,
+			LBStrategy:            "round_robin",
+			AddRequestHeaders: map[string]string{
+				"X-Service-Name": "engagement-service",
+			},
+			Tags:        []string{"fraud"},
+			Description: "Fraud proxy",
+		},
+
+		{
+			Service:               "engagement-service",
+			PathPrefix:            "/api/v1/support",
+			Upstreams:             serviceUpstreams("ENGAGEMENT_SERVICE_URL", "http://engagement-service:8104"),
+			StripPrefix:           false,
+			Timeout:               30 * time.Second,
+			MaxRetries:            3,
+			RetryStatuses:         []int{500, 502, 503, 504},
+			RetryMethods:          []string{"GET", "HEAD", "OPTIONS"},
+			CircuitBreakerEnabled: true,
+			RateLimitEnabled:      true,
+			RLRequests:            2000,
+			RLWindow:              time.Minute,
+			LBStrategy:            "round_robin",
+			AddRequestHeaders: map[string]string{
+				"X-Service-Name": "engagement-service",
+			},
+			Tags:        []string{"support"},
+			Description: "Support proxy",
+		},
+
+		{
+			Service:               "engagement-service",
+			PathPrefix:            "/api/v1/live",
+			Upstreams:             serviceUpstreams("ENGAGEMENT_SERVICE_URL", "http://engagement-service:8104"),
+			StripPrefix:           false,
+			Timeout:               30 * time.Second,
+			MaxRetries:            3,
+			RetryStatuses:         []int{500, 502, 503, 504},
+			RetryMethods:          []string{"GET", "HEAD", "OPTIONS"},
+			CircuitBreakerEnabled: true,
+			RateLimitEnabled:      true,
+			RLRequests:            2000,
+			RLWindow:              time.Minute,
+			LBStrategy:            "round_robin",
+			AddRequestHeaders: map[string]string{
+				"X-Service-Name": "engagement-service",
+			},
+			Tags:        []string{"live"},
+			Description: "Live streaming proxy",
+		},
+
+		{
+			Service:               "identity-service",
+			PathPrefix:            "/api/v1/platform",
+			Upstreams:             serviceUpstreams("IDENTITY_SERVICE_URL", "http://identity-service:8107"),
+			StripPrefix:           false,
+			Timeout:               30 * time.Second,
+			MaxRetries:            3,
+			RetryStatuses:         []int{500, 502, 503, 504},
+			RetryMethods:          []string{"GET", "HEAD", "OPTIONS"},
+			CircuitBreakerEnabled: true,
+			RateLimitEnabled:      true,
+			RLRequests:            2000,
+			RLWindow:              time.Minute,
+			LBStrategy:            "round_robin",
+			AddRequestHeaders: map[string]string{
+				"X-Service-Name": "identity-service",
+			},
+			Tags:        []string{"platform"},
+			Description: "Platform proxy",
+		},
+
+
 		// Commerce Service
 		{
-			Service:       "commerce-service",
-			PathPrefix:    "/api/v1/orders",
-			Upstreams:     []string{"http://commerce-service:8103"},
-			StripPrefix:   false,
-			Timeout:       60 * time.Second,
-			MaxRetries:    3,
-			RetryDelay:    200 * time.Millisecond,
-			RetryBackoff:  2.0,
-			RetryStatuses: []int{500, 502, 503, 504},
-			RetryMethods:  []string{"GET", "HEAD", "OPTIONS", "POST", "PUT", "PATCH"},
+			Service:               "commerce-service",
+			PathPrefix:            "/api/v1/orders",
+			Upstreams:             serviceUpstreams("COMMERCE_SERVICE_URL", "http://commerce-service:8103"),
+			StripPrefix:           false,
+			Timeout:               60 * time.Second,
+			MaxRetries:            3,
+			RetryDelay:            200 * time.Millisecond,
+			RetryBackoff:          2.0,
+			RetryStatuses:         []int{500, 502, 503, 504},
+			RetryMethods:          []string{"GET", "HEAD", "OPTIONS", "POST", "PUT", "PATCH"},
 			CircuitBreakerEnabled: true,
 			CBMaxRequests:         5,
 			CBInterval:            15 * time.Second,
@@ -269,16 +884,16 @@ func DefaultRouteConfigs() []RouteConfig {
 			Description: "Order management and processing",
 		},
 		{
-			Service:       "commerce-service",
-			PathPrefix:    "/api/v1/payments",
-			Upstreams:     []string{"http://commerce-service:8103"},
-			StripPrefix:   false,
-			Timeout:       60 * time.Second,
-			MaxRetries:    2,
-			RetryDelay:    500 * time.Millisecond,
-			RetryBackoff:  2.0,
-			RetryStatuses: []int{500, 502, 503, 504},
-			RetryMethods:  []string{"GET", "HEAD", "OPTIONS", "POST"},
+			Service:               "commerce-service",
+			PathPrefix:            "/api/v1/payments",
+			Upstreams:             serviceUpstreams("COMMERCE_SERVICE_URL", "http://commerce-service:8103"),
+			StripPrefix:           false,
+			Timeout:               60 * time.Second,
+			MaxRetries:            2,
+			RetryDelay:            500 * time.Millisecond,
+			RetryBackoff:          2.0,
+			RetryStatuses:         []int{500, 502, 503, 504},
+			RetryMethods:          []string{"GET", "HEAD", "OPTIONS", "POST"},
 			CircuitBreakerEnabled: true,
 			CBMaxRequests:         3,
 			CBInterval:            10 * time.Second,
@@ -296,14 +911,14 @@ func DefaultRouteConfigs() []RouteConfig {
 			Description: "Payment processing",
 		},
 		{
-			Service:       "commerce-service",
-			PathPrefix:    "/api/v1/deliveries",
-			Upstreams:     []string{"http://commerce-service:8103"},
-			StripPrefix:   false,
-			Timeout:       30 * time.Second,
-			MaxRetries:    3,
-			RetryStatuses: []int{500, 502, 503, 504},
-			RetryMethods:  []string{"GET", "HEAD", "OPTIONS", "POST", "PUT"},
+			Service:               "commerce-service",
+			PathPrefix:            "/api/v1/deliveries",
+			Upstreams:             serviceUpstreams("COMMERCE_SERVICE_URL", "http://commerce-service:8103"),
+			StripPrefix:           false,
+			Timeout:               30 * time.Second,
+			MaxRetries:            3,
+			RetryStatuses:         []int{500, 502, 503, 504},
+			RetryMethods:          []string{"GET", "HEAD", "OPTIONS", "POST", "PUT"},
 			CircuitBreakerEnabled: true,
 			RateLimitEnabled:      true,
 			RLRequests:            2000,
@@ -316,14 +931,14 @@ func DefaultRouteConfigs() []RouteConfig {
 			Description: "Delivery management",
 		},
 		{
-			Service:       "commerce-service",
-			PathPrefix:    "/api/v1/inventory",
-			Upstreams:     []string{"http://commerce-service:8103"},
-			StripPrefix:   false,
-			Timeout:       10 * time.Second,
-			MaxRetries:    3,
-			RetryStatuses: []int{500, 502, 503, 504},
-			RetryMethods:  []string{"GET", "HEAD", "OPTIONS", "POST", "PUT"},
+			Service:               "commerce-service",
+			PathPrefix:            "/api/v1/inventory",
+			Upstreams:             serviceUpstreams("COMMERCE_SERVICE_URL", "http://commerce-service:8103"),
+			StripPrefix:           false,
+			Timeout:               10 * time.Second,
+			MaxRetries:            3,
+			RetryStatuses:         []int{500, 502, 503, 504},
+			RetryMethods:          []string{"GET", "HEAD", "OPTIONS", "POST", "PUT"},
 			CircuitBreakerEnabled: true,
 			RateLimitEnabled:      true,
 			RLRequests:            1000,
@@ -338,14 +953,16 @@ func DefaultRouteConfigs() []RouteConfig {
 
 		// Engagement Service
 		{
-			Service:       "engagement-service",
-			PathPrefix:    "/api/v1/engagement",
-			Upstreams:     []string{"http://engagement-service:8104"},
-			StripPrefix:   false,
-			Timeout:       30 * time.Second,
-			MaxRetries:    3,
-			RetryStatuses: []int{500, 502, 503, 504},
-			RetryMethods:  []string{"GET", "HEAD", "OPTIONS", "POST", "PUT"},
+			Service:               "engagement-service",
+			PathPrefix:            "/api/v1/engagement",
+			Upstreams:             serviceUpstreams("ENGAGEMENT_SERVICE_URL", "http://engagement-service:8104"),
+			StripPrefix:           false,
+			RegexRewrite:          `^/api/v1/engagement(/.*)$`,
+			RewritePath:           "/api/v1$1",
+			Timeout:               30 * time.Second,
+			MaxRetries:            3,
+			RetryStatuses:         []int{500, 502, 503, 504},
+			RetryMethods:          []string{"GET", "HEAD", "OPTIONS", "POST", "PUT"},
 			CircuitBreakerEnabled: true,
 			RateLimitEnabled:      true,
 			RLRequests:            2000,
@@ -357,18 +974,18 @@ func DefaultRouteConfigs() []RouteConfig {
 			AddResponseHeaders: map[string]string{
 				"X-Upstream": "engagement-service",
 			},
-			SSEEnabled:       true,
-			Tags:             []string{"engagement", "social", "chat"},
-			Description:      "Social engagement, chat, and notifications",
+			SSEEnabled:  true,
+			Tags:        []string{"engagement", "social", "chat"},
+			Description: "Social engagement, chat, and notifications",
 		},
 		{
-			Service:       "engagement-service",
-			PathPrefix:    "/api/v1/live/stream",
-			Upstreams:     []string{"http://engagement-service:8104"},
-			StripPrefix:   false,
-			Timeout:       0, // No timeout for SSE
-			MaxRetries:    0,
-			RetryMethods:  []string{"GET"},
+			Service:               "engagement-service",
+			PathPrefix:            "/api/v1/live/stream",
+			Upstreams:             serviceUpstreams("ENGAGEMENT_SERVICE_URL", "http://engagement-service:8104"),
+			StripPrefix:           false,
+			Timeout:               0, // No timeout for SSE
+			MaxRetries:            0,
+			RetryMethods:          []string{"GET"},
 			CircuitBreakerEnabled: false,
 			RateLimitEnabled:      true,
 			RLRequests:            500,
@@ -382,38 +999,133 @@ func DefaultRouteConfigs() []RouteConfig {
 			Description: "Server-Sent Events for live updates",
 		},
 		{
-			Service:       "engagement-service",
-			PathPrefix:    "/api/v1/notifications",
-			Upstreams:     []string{"http://engagement-service:8104"},
-			StripPrefix:   false,
-			Timeout:       30 * time.Second,
-			MaxRetries:    3,
-			RetryStatuses: []int{500, 502, 503, 504},
-			RetryMethods:  []string{"GET", "HEAD", "OPTIONS", "POST"},
+			Service:               "notification-service",
+			PathPrefix:            "/api/v1/notifications",
+			Upstreams:             serviceUpstreams("NOTIFICATION_SERVICE_URL", "http://notification-service:8105"),
+			StripPrefix:           false,
+			Timeout:               30 * time.Second,
+			MaxRetries:            3,
+			RetryStatuses:         []int{500, 502, 503, 504},
+			RetryMethods:          []string{"GET", "HEAD", "OPTIONS", "POST"},
 			CircuitBreakerEnabled: true,
 			RateLimitEnabled:      true,
 			RLRequests:            1000,
 			RLWindow:              time.Minute,
 			LBStrategy:            "round_robin",
 			AddRequestHeaders: map[string]string{
-				"X-Service-Name": "engagement-service",
+				"X-Service-Name": "notification-service",
 			},
-			Tags:        []string{"notifications", "engagement"},
+			Tags:        []string{"notifications"},
 			Description: "Push notifications and in-app messages",
+		},
+
+		{
+			Service:               "tenant-service",
+			PathPrefix:            "/api/v1/tenants",
+			Upstreams:             serviceUpstreams("TENANT_SERVICE_URL", "http://tenant-service:8080"),
+			StripPrefix:           false,
+			Timeout:               30 * time.Second,
+			MaxRetries:            3,
+			RetryDelay:            100 * time.Millisecond,
+			RetryBackoff:          2.0,
+			RetryStatuses:         []int{500, 502, 503, 504},
+			RetryMethods:          []string{"GET", "HEAD", "OPTIONS", "POST", "PUT", "PATCH", "DELETE"},
+			CircuitBreakerEnabled: true,
+			RateLimitEnabled:      true,
+			RLRequests:            1000,
+			RLWindow:              time.Minute,
+			LBStrategy:            "round_robin",
+			AddRequestHeaders: map[string]string{
+				"X-Service-Name": "tenant-service",
+			},
+			Tags:        []string{"tenants"},
+			Description: "Tenant management (tenant service)",
+		},
+
+		// Admin-prefixed surfaces owned by other services. These MUST be
+		// listed before the /api/v1/admin catch-all (first match wins):
+		// restaurant admin lives in catalog, delivery zones in commerce,
+		// promotion campaigns/banners in catalog. Previously they fell
+		// through to admin-service, which does not implement them (404).
+		{
+			Service:               "catalog-service",
+			PathPrefix:            "/api/v1/admin/restaurants",
+			Upstreams:             serviceUpstreams("CATALOG_SERVICE_URL", "http://catalog-service:8080"),
+			StripPrefix:           false,
+			Timeout:               30 * time.Second,
+			MaxRetries:            3,
+			RetryDelay:            100 * time.Millisecond,
+			RetryBackoff:          2.0,
+			RetryStatuses:         []int{500, 502, 503, 504},
+			RetryMethods:          []string{"GET", "HEAD", "OPTIONS", "POST", "PUT", "PATCH", "DELETE"},
+			CircuitBreakerEnabled: true,
+			RateLimitEnabled:      true,
+			RLRequests:            1000,
+			RLWindow:              time.Minute,
+			LBStrategy:            "round_robin",
+			AddRequestHeaders: map[string]string{
+				"X-Service-Name": "catalog-service",
+			},
+			Tags:        []string{"admin", "restaurants"},
+			Description: "Admin restaurant management (catalog service)",
+		},
+		{
+			Service:               "commerce-service",
+			PathPrefix:            "/api/v1/admin/zones",
+			Upstreams:             serviceUpstreams("COMMERCE_SERVICE_URL", "http://commerce-service:8083"),
+			StripPrefix:           false,
+			Timeout:               30 * time.Second,
+			MaxRetries:            3,
+			RetryDelay:            100 * time.Millisecond,
+			RetryBackoff:          2.0,
+			RetryStatuses:         []int{500, 502, 503, 504},
+			RetryMethods:          []string{"GET", "HEAD", "OPTIONS", "POST", "PUT", "PATCH", "DELETE"},
+			CircuitBreakerEnabled: true,
+			RateLimitEnabled:      true,
+			RLRequests:            1000,
+			RLWindow:              time.Minute,
+			LBStrategy:            "round_robin",
+			AddRequestHeaders: map[string]string{
+				"X-Service-Name": "commerce-service",
+			},
+			Tags:        []string{"admin", "zones"},
+			Description: "Admin delivery zones (commerce service)",
+		},
+		{
+			Service:               "catalog-service",
+			PathPrefix:            "/api/v1/admin/promotions",
+			Upstreams:             serviceUpstreams("CATALOG_SERVICE_URL", "http://catalog-service:8080"),
+			StripPrefix:           false,
+			Timeout:               30 * time.Second,
+			MaxRetries:            3,
+			RetryDelay:            100 * time.Millisecond,
+			RetryBackoff:          2.0,
+			RetryStatuses:         []int{500, 502, 503, 504},
+			RetryMethods:          []string{"GET", "HEAD", "OPTIONS", "POST", "PUT", "PATCH", "DELETE"},
+			CircuitBreakerEnabled: true,
+			RateLimitEnabled:      true,
+			RLRequests:            1000,
+			RLWindow:              time.Minute,
+			LBStrategy:            "round_robin",
+			AddRequestHeaders: map[string]string{
+				"X-Service-Name": "catalog-service",
+			},
+			Tags:        []string{"admin", "promotions"},
+			Description: "Admin promotion campaigns and banners (catalog service)",
 		},
 
 		// Admin Service
 		{
-			Service:       "admin-service",
-			PathPrefix:    "/api/v1/admin",
-			Upstreams:     []string{"http://admin-service:8102"},
-			StripPrefix:   false,
-			Timeout:       60 * time.Second,
-			MaxRetries:    3,
-			RetryDelay:    200 * time.Millisecond,
-			RetryBackoff:  2.0,
-			RetryStatuses: []int{500, 502, 503, 504},
-			RetryMethods:  []string{"GET", "HEAD", "OPTIONS", "POST", "PUT", "PATCH", "DELETE"},
+			Service:               "admin-service",
+			PathPrefix:            "/api/v1/admin",
+			Upstreams:             serviceUpstreams("ADMIN_SERVICE_URL", "http://admin-service:8102"),
+			StripPrefix:           false,
+			Timeout:               60 * time.Second,
+			MaxRetries:            3,
+			RetryDelay:            200 * time.Millisecond,
+			RetryBackoff:          2.0,
+			RetryStatuses:         []int{500, 502, 503, 504},
+			RetryMethods:          []string{"GET", "HEAD", "OPTIONS", "POST", "PUT", "PATCH", "DELETE"},
 			CircuitBreakerEnabled: true,
 			CBMaxRequests:         3,
 			CBInterval:            10 * time.Second,
@@ -436,14 +1148,14 @@ func DefaultRouteConfigs() []RouteConfig {
 
 		// Gateway Service (self)
 		{
-			Service:       "gateway-service",
-			PathPrefix:    "/api/v1/gateway",
-			Upstreams:     []string{"http://localhost:8000"},
-			StripPrefix:   false,
-			Timeout:       30 * time.Second,
-			MaxRetries:    3,
-			RetryStatuses: []int{500, 502, 503, 504},
-			RetryMethods:  []string{"GET", "HEAD", "OPTIONS", "POST", "PUT", "DELETE"},
+			Service:               "gateway-service",
+			PathPrefix:            "/api/v1/gateway",
+			Upstreams:             serviceUpstreams("GATEWAY_SELF_URL", "http://localhost:8090"),
+			StripPrefix:           false,
+			Timeout:               30 * time.Second,
+			MaxRetries:            3,
+			RetryStatuses:         []int{500, 502, 503, 504},
+			RetryMethods:          []string{"GET", "HEAD", "OPTIONS", "POST", "PUT", "DELETE"},
 			CircuitBreakerEnabled: false, // Don't circuit break self
 			RateLimitEnabled:      true,
 			RLRequests:            1000,
@@ -458,41 +1170,52 @@ func DefaultRouteConfigs() []RouteConfig {
 
 		// Health checks (passthrough)
 		{
-			Service:       "health",
-			PathPrefix:    "/health",
-			Upstreams:     []string{}, // Handled locally
-			StripPrefix:   false,
-			Timeout:       5 * time.Second,
-			MaxRetries:    0,
-			RateLimitEnabled: false,
+			Service:               "health",
+			PathPrefix:            "/health",
+			Upstreams:             []string{}, // Handled locally
+			StripPrefix:           false,
+			Timeout:               5 * time.Second,
+			MaxRetries:            0,
+			RateLimitEnabled:      false,
 			CircuitBreakerEnabled: false,
 			LBStrategy:            "round_robin",
-			Tags:        []string{"health", "monitoring"},
-			Description: "Health check endpoints",
+			Tags:                  []string{"health", "monitoring"},
+			Description:           "Health check endpoints",
 		},
 		{
-			Service:       "metrics",
-			PathPrefix:    "/metrics",
-			Upstreams:     []string{}, // Handled locally
-			StripPrefix:   false,
-			Timeout:       10 * time.Second,
-			MaxRetries:    0,
-			RateLimitEnabled: false,
+			Service:               "metrics",
+			PathPrefix:            "/metrics",
+			Upstreams:             []string{}, // Handled locally
+			StripPrefix:           false,
+			Timeout:               10 * time.Second,
+			MaxRetries:            0,
+			RateLimitEnabled:      false,
 			CircuitBreakerEnabled: false,
 			LBStrategy:            "round_robin",
-			Tags:        []string{"metrics", "monitoring"},
-			Description: "Prometheus metrics endpoint",
+			Tags:                  []string{"metrics", "monitoring"},
+			Description:           "Prometheus metrics endpoint",
 		},
 	}
 }
 
 // RouteTable manages all routes and their proxies
 type RouteTable struct {
-	routes       []*Route
-	proxies      map[string]*httputil.ReverseProxy
-	lbCounters   map[string]*uint64
-	mu           sync.RWMutex
-	sseRelay     *sse.DualPoolRelay
+	routes     []*Route
+	proxies    map[string]*httputil.ReverseProxy
+	lbCounters sync.Map // string -> *uint64 (lock-free hot path)
+	mu         sync.RWMutex
+	sseRelay   *sse.DualPoolRelay
+}
+
+// lbCounterFor returns (creating if needed) the atomic round-robin counter
+// for a service without taking the route-table mutex on the fast path.
+func (rt *RouteTable) lbCounterFor(service string) *uint64 {
+	if v, ok := rt.lbCounters.Load(service); ok {
+		return v.(*uint64)
+	}
+	var counter uint64
+	actual, _ := rt.lbCounters.LoadOrStore(service, &counter)
+	return actual.(*uint64)
 }
 
 // Route represents a compiled route with its proxy
@@ -506,10 +1229,9 @@ type Route struct {
 // NewRouteTable creates a new route table
 func NewRouteTable(sseRelay *sse.DualPoolRelay) *RouteTable {
 	return &RouteTable{
-		routes:     make([]*Route, 0),
-		proxies:    make(map[string]*httputil.ReverseProxy),
-		lbCounters: make(map[string]*uint64),
-		sseRelay:   sseRelay,
+		routes:   make([]*Route, 0),
+		proxies:  make(map[string]*httputil.ReverseProxy),
+		sseRelay: sseRelay,
 	}
 }
 
@@ -581,14 +1303,39 @@ func (rt *RouteTable) createRoute(cfg RouteConfig) (*Route, error) {
 	return route, nil
 }
 
-// createTransport creates HTTP transport for the route
+// createTransport creates HTTP transport for the route. Idle pools are
+// sized for high-TPS proxying (the stdlib default of 2 idle conns/host
+// causes constant TCP/TLS churn); override per-host idle pool via
+// GATEWAY_MAX_IDLE_CONNS_PER_HOST.
 func (rt *RouteTable) createTransport(cfg RouteConfig) *http.Transport {
+	maxIdlePerHost := 256
+	if v := os.Getenv("GATEWAY_MAX_IDLE_CONNS_PER_HOST"); v != "" {
+		if n, err := fmt.Sscanf(v, "%d", &maxIdlePerHost); err != nil || n != 1 || maxIdlePerHost < 1 {
+			maxIdlePerHost = 256
+		}
+	}
+	idleTimeout := cfg.IdleTimeout
+	if idleTimeout <= 0 {
+		idleTimeout = 90 * time.Second
+	}
+	headerTimeout := cfg.Timeout
+	if headerTimeout <= 0 {
+		headerTimeout = 30 * time.Second
+	}
 	t := &http.Transport{
-		MaxIdleConns:        100,
-		MaxIdleConnsPerHost: 10,
-		IdleConnTimeout:     cfg.IdleTimeout,
+		MaxIdleConns:        1024,
+		MaxIdleConnsPerHost: maxIdlePerHost,
+		IdleConnTimeout:     idleTimeout,
+		ForceAttemptHTTP2:   true,
+		DialContext: (&net.Dialer{
+			Timeout:   5 * time.Second,
+			KeepAlive: 30 * time.Second,
+		}).DialContext,
+		TLSHandshakeTimeout:   5 * time.Second,
+		ResponseHeaderTimeout: headerTimeout,
+		ExpectContinueTimeout: time.Second,
 		TLSClientConfig: &tls.Config{
-			InsecureSkipVerify: cfg.TLSInsecureSkip,
+			MinVersion: tls.VersionTLS12,
 		},
 	}
 
@@ -613,6 +1360,12 @@ func (rt *RouteTable) createTransport(cfg RouteConfig) *http.Transport {
 
 // createDirector creates the request director for the reverse proxy
 func (rt *RouteTable) createDirector(cfg RouteConfig) func(*http.Request) {
+	// Compile the rewrite regex once (hot path: per-request compilation
+	// dominated director cost in benchmarks).
+	var rewriteRe *regexp.Regexp
+	if cfg.RegexRewrite != "" {
+		rewriteRe, _ = regexp.Compile(cfg.RegexRewrite)
+	}
 	return func(req *http.Request) {
 		// Select upstream using load balancing strategy
 		upstream := rt.selectUpstream(cfg)
@@ -627,16 +1380,15 @@ func (rt *RouteTable) createDirector(cfg RouteConfig) func(*http.Request) {
 			}
 		}
 
-		if cfg.RewritePath != "" {
+		if rewriteRe != nil {
+			path = rewriteRe.ReplaceAllString(path, cfg.RewritePath)
+		} else if cfg.RewritePath != "" {
 			path = cfg.RewritePath
 		}
 
 		req.URL.Scheme = target.Scheme
 		req.URL.Host = target.Host
 		req.URL.Path = singleJoiningSlash(target.Path, path)
-		if req.URL.RawQuery != "" {
-			req.URL.RawQuery = req.URL.RawQuery
-		}
 
 		// Add request headers
 		for k, v := range cfg.AddRequestHeaders {
@@ -706,15 +1458,10 @@ func (rt *RouteTable) selectUpstream(cfg RouteConfig) string {
 	case "round_robin":
 		fallthrough
 	default:
-		// Get or create counter pointer
-		rt.mu.Lock()
-		counterPtr, ok := rt.lbCounters[cfg.Service]
-		if !ok {
-			var counter uint64
-			counterPtr = &counter
-			rt.lbCounters[cfg.Service] = counterPtr
-		}
-		rt.mu.Unlock()
+		// Lock-free counter lookup (sync.Map fast path) — this runs on
+		// every proxied request, so a mutex here would serialize the
+		// gateway data plane.
+		counterPtr := rt.lbCounterFor(cfg.Service)
 		counter := atomic.AddUint64(counterPtr, 1)
 		return cfg.Upstreams[counter%uint64(len(cfg.Upstreams))]
 	}
@@ -798,17 +1545,79 @@ func (rt *RouteTable) executeProxy(c *fiber.Ctx, route *Route) error {
 	method := c.Method()
 	service := route.Config.Service
 
-	// For now, use the existing proxy logic from gateway_service
-	// In production, you'd want a proper fasthttp-compatible proxy
+	// Use the pre-configured reverse proxy
+	if route.Proxy != nil {
+		// Convert Fiber context to standard library request/response
+		req := c.Request()
 
-	// Record metrics
-	routeRequests.WithLabelValues(service, method, path, "200").Inc()
-	routeLatency.WithLabelValues(service, method, path).Observe(time.Since(start).Seconds())
+		// Create a standard library request.
+		// BUG FIX: previously created with an empty URL ("") — the director
+		// then forwarded "/" to every upstream, so all proxied API calls
+		// returned 404. Carry the original path + query string; the
+		// director rewrites scheme/host (and path when configured).
+		targetURL := c.Path()
+		if qs := string(c.Request().URI().QueryString()); qs != "" {
+			targetURL += "?" + qs
+		}
+		stdReq, err := http.NewRequestWithContext(c.UserContext(), string(req.Header.Method()), targetURL, nil)
+		if err != nil {
+			return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "failed to create request"})
+		}
 
-	return c.Status(fiber.StatusNotImplemented).JSON(fiber.Map{
-		"error":   "proxy not fully implemented in route table",
+		// Copy headers
+		req.Header.VisitAll(func(key, value []byte) {
+			keyStr := string(key)
+			// Skip hop-by-hop headers
+			if keyStr == "Connection" || keyStr == "Proxy-Connection" || keyStr == "Keep-Alive" ||
+				keyStr == "Transfer-Encoding" || keyStr == "Upgrade" || keyStr == "Host" {
+				return
+			}
+			stdReq.Header.Set(keyStr, string(value))
+		})
+
+		// Add forwarding headers
+		stdReq.Header.Set("X-Forwarded-For", c.IP())
+		stdReq.Header.Set("X-Forwarded-Host", c.Hostname())
+		stdReq.Header.Set("X-Forwarded-Proto", c.Protocol())
+
+		// Forward auth headers
+		if auth := c.Get("Authorization"); auth != "" {
+			stdReq.Header.Set("Authorization", auth)
+		}
+		if tenantID := c.Get("X-Tenant-ID"); tenantID != "" {
+			stdReq.Header.Set("X-Tenant-ID", tenantID)
+		}
+		if userID := c.Get("X-User-ID"); userID != "" {
+			stdReq.Header.Set("X-User-ID", userID)
+		}
+
+		// Set body if present
+		if len(c.Request().Body()) > 0 {
+			stdReq.Body = io.NopCloser(bytes.NewReader(c.Request().Body()))
+			stdReq.ContentLength = int64(len(c.Request().Body()))
+		}
+
+		// Create a response recorder that wraps the fasthttp response
+		rec := &fasthttpResponseRecorder{
+			Response:   c.Response(),
+			statusCode: 200,
+		}
+
+		// Use the reverse proxy
+		route.Proxy.ServeHTTP(rec, stdReq)
+
+		// Record metrics
+		routeRequests.WithLabelValues(service, method, path, fmt.Sprintf("%d", rec.statusCode)).Inc()
+		routeLatency.WithLabelValues(service, method, path).Observe(time.Since(start).Seconds())
+
+		return nil
+	}
+
+	// Fallback if no proxy
+	routeRequests.WithLabelValues(service, method, path, "503").Inc()
+	return c.Status(fiber.StatusServiceUnavailable).JSON(fiber.Map{
+		"error":   "service temporarily unavailable",
 		"service": service,
-		"route":   route.Config.PathPrefix,
 	})
 }
 
@@ -820,16 +1629,16 @@ func (rt *RouteTable) GetRouteInfo() []RouteInfo {
 	info := make([]RouteInfo, 0, len(rt.routes))
 	for _, r := range rt.routes {
 		info = append(info, RouteInfo{
-			Service:       r.Config.Service,
-			PathPrefix:    r.Config.PathPrefix,
-			Upstreams:     r.Config.Upstreams,
-			Timeout:       r.Config.Timeout,
-			MaxRetries:    r.Config.MaxRetries,
+			Service:        r.Config.Service,
+			PathPrefix:     r.Config.PathPrefix,
+			Upstreams:      r.Config.Upstreams,
+			Timeout:        r.Config.Timeout,
+			MaxRetries:     r.Config.MaxRetries,
 			CircuitBreaker: r.Config.CircuitBreakerEnabled,
-			RateLimit:     r.Config.RateLimitEnabled,
-			SSEEnabled:    r.Config.SSEEnabled,
-			Tags:          r.Config.Tags,
-			Description:   r.Config.Description,
+			RateLimit:      r.Config.RateLimitEnabled,
+			SSEEnabled:     r.Config.SSEEnabled,
+			Tags:           r.Config.Tags,
+			Description:    r.Config.Description,
 		})
 	}
 	return info
@@ -837,16 +1646,16 @@ func (rt *RouteTable) GetRouteInfo() []RouteInfo {
 
 // RouteInfo holds route information for display
 type RouteInfo struct {
-	Service         string   `json:"service"`
-	PathPrefix      string   `json:"path_prefix"`
-	Upstreams       []string `json:"upstreams"`
-	Timeout         time.Duration `json:"timeout"`
-	MaxRetries      int      `json:"max_retries"`
-	CircuitBreaker  bool     `json:"circuit_breaker"`
-	RateLimit       bool     `json:"rate_limit"`
-	SSEEnabled      bool     `json:"sse_enabled"`
-	Tags            []string `json:"tags"`
-	Description     string   `json:"description"`
+	Service        string        `json:"service"`
+	PathPrefix     string        `json:"path_prefix"`
+	Upstreams      []string      `json:"upstreams"`
+	Timeout        time.Duration `json:"timeout"`
+	MaxRetries     int           `json:"max_retries"`
+	CircuitBreaker bool          `json:"circuit_breaker"`
+	RateLimit      bool          `json:"rate_limit"`
+	SSEEnabled     bool          `json:"sse_enabled"`
+	Tags           []string      `json:"tags"`
+	Description    string        `json:"description"`
 }
 
 // sortRoutesByPrefix sorts routes by path prefix length (longest first)

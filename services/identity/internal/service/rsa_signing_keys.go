@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"math/big"
 	"os"
+	"strings"
 	"sync"
 
 	"github.com/bhukkad/platform/config"
@@ -17,16 +18,16 @@ import (
 )
 
 type RsaSigningKeys struct {
-	privateKey     *rsa.PrivateKey
-	publicKey      *rsa.PublicKey
-	keyID          string
-	keyVersion     int
-	mu             sync.RWMutex
-	secretManager  secrets.SecretManager
-	config         *config.JWTConfig
+	privateKey    *rsa.PrivateKey
+	publicKey     *rsa.PublicKey
+	keyID         string
+	keyVersion    int
+	mu            sync.RWMutex
+	secretManager *secrets.SecretsManager
+	config        *config.JWTConfig
 }
 
-func NewRsaSigningKeys(secretManager secrets.SecretManager, cfg *config.JWTConfig) *RsaSigningKeys {
+func NewRsaSigningKeys(secretManager *secrets.SecretsManager, cfg *config.JWTConfig) *RsaSigningKeys {
 	return &RsaSigningKeys{
 		secretManager: secretManager,
 		config:        cfg,
@@ -58,6 +59,8 @@ func (k *RsaSigningKeys) Initialize(ctx context.Context) error {
 }
 
 func (k *RsaSigningKeys) loadFromPEM(pemStr string) error {
+	// Env/config-provided PEMs commonly carry literal \n escapes; normalize.
+	pemStr = strings.ReplaceAll(pemStr, "\\n", "\n")
 	privateKey, err := parseRSAPrivateKeyFromPEM([]byte(pemStr))
 	if err != nil {
 		return fmt.Errorf("failed to parse RSA private key: %w", err)
@@ -142,11 +145,9 @@ func (k *RsaSigningKeys) GetJWKS(ctx context.Context) (map[string]interface{}, e
 		return nil, err
 	}
 
-	pemBlock := &pem.Block{
-		Type:  "PUBLIC KEY",
-		Bytes: pubKeyBytes,
-	}
-	pemStr := string(pem.EncodeToMemory(pemBlock))
+	// RFC 7517 §4.7: x5c values are base64-encoded (standard, not URL)
+	// DER-encoded certificates — NOT PEM text. No line breaks.
+	x5c := base64.StdEncoding.EncodeToString(pubKeyBytes)
 
 	// Extract modulus and exponent for JWK
 	n := k.publicKey.N
@@ -163,7 +164,7 @@ func (k *RsaSigningKeys) GetJWKS(ctx context.Context) (map[string]interface{}, e
 		"alg": "RS256",
 		"n":   base64.RawURLEncoding.EncodeToString(nBytes),
 		"e":   base64.RawURLEncoding.EncodeToString(eBytes),
-		"x5c": []string{pemStr},
+		"x5c": []string{x5c},
 	}
 
 	return map[string]interface{}{

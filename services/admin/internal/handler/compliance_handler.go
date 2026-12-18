@@ -1,89 +1,88 @@
 package handler
 
 import (
-	"crypto/hmac"
-	"crypto/sha256"
-	"encoding/hex"
+	"context"
+	pmiddleware "github.com/bhukkad/platform/middleware"
 	"net/http"
+	"time"
 
 	"github.com/bhukkad/admin/internal/model"
 	"github.com/bhukkad/admin/internal/service"
-	"github.com/bhukkad/platform/auth"
 	"github.com/bhukkad/platform/observability/tracing"
-	"go.opentelemetry.io/otel/trace"
 	"github.com/gofiber/fiber/v2"
+	"github.com/google/uuid"
+	"go.opentelemetry.io/otel/trace"
 )
 
 type ComplianceHandler struct {
-	service *service.AdminService
-	authSvc auth.AuthService
-	metrics interface{}
+	service service.AdminServiceInterface
 	tracer  trace.Tracer
 }
 
-func NewComplianceHandler(svc *service.AdminService, authSvc auth.AuthService, metrics interface{}, tracer trace.Tracer) *ComplianceHandler {
-	return &ComplianceHandler{service: svc, authSvc: authSvc, metrics: metrics, tracer: tracer}
+func NewComplianceHandler(svc service.AdminServiceInterface, tracer trace.Tracer) *ComplianceHandler {
+	return &ComplianceHandler{service: svc, tracer: tracer}
+}
+
+func (h *ComplianceHandler) startSpan(ctx context.Context, name string) (context.Context, trace.Span) {
+	return tracing.StartSpan(ctx, name)
 }
 
 func (h *ComplianceHandler) RegisterRoutes(router fiber.Router) {
 	compliance := router.Group("/compliance")
-	// compliance.Use(h.authSvc.AuthMiddleware(), h.authSvc.RequireAnyRoleMiddleware("super_admin", "admin"))
 	compliance.Get("/audit-logs", h.SearchAuditLogs)
 	compliance.Get("/audit-logs/export", h.ExportAuditLogs)
+
+	// Java-path alias: GET /admin/audit
+	adminAlias := router.Group("/admin")
+	adminAlias.Get("/audit", h.SearchAuditLogs)
 }
 
-func (h *ComplianceHandler) SearchAuditLogs(c *fiber.Ctx) error {
-	ctx, span := tracing.StartSpan(c.Context(), "SearchAuditLogs")
-	defer span.End()
-
-	var filter model.ComplianceAuditFilter
-	if resourceType := c.Query("resourceType"); resourceType != "" {
-		filter.Resource = &resourceType
+func (h *ComplianceHandler) auditFilter(c *fiber.Ctx) model.ComplianceAuditFilter {
+	filter := model.ComplianceAuditFilter{
+		Page:     c.QueryInt("page", 1),
+		PageSize: c.QueryInt("pageSize", 20),
+	}
+	if uid := c.Query("user_id"); uid != "" {
+		if parsed, err := uuid.Parse(uid); err == nil {
+			filter.UserID = &parsed
+		}
 	}
 	if action := c.Query("action"); action != "" {
 		filter.Action = &action
 	}
-
-	logs, total, err := h.service.GetComplianceAuditLogs(ctx, filter)
-	if err != nil {
-		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+	if from := c.Query("from"); from != "" {
+		if t, err := time.Parse(time.RFC3339, from); err == nil {
+			filter.DateFrom = &t
+		}
 	}
+	if to := c.Query("to"); to != "" {
+		if t, err := time.Parse(time.RFC3339, to); err == nil {
+			filter.DateTo = &t
+		}
+	}
+	return filter
+}
 
+func (h *ComplianceHandler) SearchAuditLogs(c *fiber.Ctx) error {
+	ctx, span := h.startSpan(c.Context(), "SearchAuditLogs")
+	defer span.End()
+
+	logs, total, err := h.service.GetComplianceAuditLogs(ctx, h.auditFilter(c))
+	if err != nil {
+		return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
+	}
 	return c.Status(http.StatusOK).JSON(fiber.Map{"data": logs, "total": total})
 }
 
 func (h *ComplianceHandler) ExportAuditLogs(c *fiber.Ctx) error {
-	ctx, span := tracing.StartSpan(c.Context(), "ExportAuditLogs")
+	ctx, span := h.startSpan(c.Context(), "ExportAuditLogs")
 	defer span.End()
 
-	var filter model.ComplianceAuditFilter
-	format := c.Query("format", "json")
-
-	data, err := h.service.ExportAuditLogs(ctx, filter)
+	data, err := h.service.ExportAuditLogs(ctx, h.auditFilter(c))
 	if err != nil {
-		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
 	}
-
-	// Sign the export
-	signature := signExport(string(data))
-
-	if format == "csv" {
-		c.Set("Content-Type", "text/csv")
-		c.Set("Content-Disposition", "attachment; filename=audit-logs.csv")
-	} else {
-		c.Set("Content-Type", "application/json")
-		c.Set("Content-Disposition", "attachment; filename=audit-logs.json")
-	}
-	c.Set("X-Export-Signature", signature)
-	c.Set("X-Export-Signature-Algorithm", "HmacSHA256")
-
-	return c.Send(data)
-}
-
-func signExport(content string) string {
-	// In production, use a proper secret from config/secrets manager
-	key := []byte("bhukkad-compliance-audit-export-v1")
-	h := hmac.New(sha256.New, key)
-	h.Write([]byte(content))
-	return hex.EncodeToString(h.Sum(nil))
+	c.Set("Content-Type", "text/csv")
+	c.Set("Content-Disposition", "attachment; filename=audit-logs.csv")
+	return c.Status(http.StatusOK).Send(data)
 }

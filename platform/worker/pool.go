@@ -116,6 +116,9 @@ func (p *WorkerPool) SubmitWithTenant(ctx context.Context, tenantID uuid.UUID, j
 }
 
 func (p *WorkerPool) SubmitWait(ctx context.Context, job Job) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	select {
 	case <-ctx.Done():
 		return ctx.Err()

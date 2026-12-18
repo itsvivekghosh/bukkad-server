@@ -12,10 +12,10 @@ import (
 )
 
 type JWTRepository struct {
-	db          *pgxpool.Pool
-	privateKey  *rsa.PrivateKey
-	publicKey   *rsa.PublicKey
-	keyID       string
+	db         *pgxpool.Pool
+	privateKey *rsa.PrivateKey
+	publicKey  *rsa.PublicKey
+	keyID      string
 }
 
 func NewJWTRepository(db *pgxpool.Pool) *JWTRepository {
@@ -76,11 +76,8 @@ func (r *JWTRepository) GetJWKS(ctx context.Context) (map[string]interface{}, er
 	if err != nil {
 		return nil, err
 	}
-	pemBlock := &pem.Block{
-		Type:  "PUBLIC KEY",
-		Bytes: pubKeyBytes,
-	}
-	pemStr := string(pem.EncodeToMemory(pemBlock))
+	// RFC 7517 §4.7: x5c is base64 (standard) DER, not PEM text.
+	x5c := base64.StdEncoding.EncodeToString(pubKeyBytes)
 
 	n := r.publicKey.N
 	e := r.publicKey.E
@@ -94,7 +91,7 @@ func (r *JWTRepository) GetJWKS(ctx context.Context) (map[string]interface{}, er
 				"alg": "RS256",
 				"n":   base64.RawURLEncoding.EncodeToString(n.Bytes()),
 				"e":   base64.RawURLEncoding.EncodeToString(big.NewInt(int64(e)).Bytes()),
-				"x5c": []string{pemStr},
+				"x5c": []string{x5c},
 			},
 		},
 	}

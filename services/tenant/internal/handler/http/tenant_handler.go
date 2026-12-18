@@ -2,6 +2,7 @@ package http
 
 import (
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/bhukkad/tenant/internal/domain/dto"
@@ -67,11 +68,11 @@ func (h *TenantHandler) RegisterRoutes(router fiber.Router) {
 
 func (h *TenantHandler) CreateTenant(c *fiber.Ctx) error {
 	var req struct {
-		Name        string            `json:"name" validate:"required"`
-		Slug        string            `json:"slug" validate:"required"`
-		Domain      string            `json:"domain,omitempty"`
-		OwnerID     string            `json:"owner_id" validate:"required"`
-		Settings    map[string]string `json:"settings,omitempty"`
+		Name         string            `json:"name" validate:"required"`
+		Slug         string            `json:"slug" validate:"required"`
+		Domain       string            `json:"domain,omitempty"`
+		OwnerID      string            `json:"owner_id" validate:"required"`
+		Settings     map[string]string `json:"settings,omitempty"`
 		FeatureFlags map[string]string `json:"feature_flags,omitempty"`
 	}
 
@@ -133,10 +134,12 @@ func (h *TenantHandler) GetTenantByDomain(c *fiber.Ctx) error {
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "Domain required"})
 	}
 
-	// The service doesn't have GetTenantByDomain, but we can use GetTenantBySlug with domain as slug?
-	// Actually, let's check if the repo has GetByDomain. The service has GetTenantBySlug but not GetTenantByDomain.
-	// We'll need to use the repository directly or add a service method. For now, let's return a 501.
-	return c.Status(fiber.StatusNotImplemented).JSON(fiber.Map{"error": "Get by domain not yet implemented in service"})
+	resp, err := h.tenantService.GetTenantByDomain(c.Context(), domain)
+	if err != nil {
+		return h.handleError(c, err)
+	}
+
+	return c.JSON(resp)
 }
 
 func (h *TenantHandler) GetTenantsByOwner(c *fiber.Ctx) error {
@@ -220,9 +223,9 @@ func (h *TenantHandler) ListTenants(c *fiber.Ctx) error {
 	}
 
 	return c.JSON(fiber.Map{
-		"data":  resp,
-		"total": total,
-		"limit": limit,
+		"data":   resp,
+		"total":  total,
+		"limit":  limit,
 		"offset": offset,
 	})
 }
@@ -246,9 +249,9 @@ func (h *TenantHandler) StartOnboarding(c *fiber.Ctx) error {
 	}
 
 	resp, err := h.tenantService.StartOnboarding(c.Context(), &service.StartOnboardingRequest{
-		Name:      req.Name,
-		Slug:      req.Slug,
-		OwnerID:   ownerID,
+		Name:    req.Name,
+		Slug:    req.Slug,
+		OwnerID: ownerID,
 	})
 	if err != nil {
 		return h.handleError(c, err)
@@ -439,10 +442,10 @@ func (h *TenantHandler) GetUsage(c *fiber.Ctx) error {
 	}
 
 	var req struct {
-		Metrics    []string  `json:"metrics,omitempty"`
+		Metrics     []string  `json:"metrics,omitempty"`
 		WindowStart time.Time `json:"window_start"`
 		WindowEnd   time.Time `json:"window_end"`
-		Buckets    int       `json:"buckets,omitempty"`
+		Buckets     int       `json:"buckets,omitempty"`
 	}
 
 	if err := c.BodyParser(&req); err != nil {
@@ -521,16 +524,22 @@ func (h *TenantHandler) handleError(c *fiber.Ctx, err error) error {
 		errors.Is(err, service.ErrOnboardingNotFound),
 		errors.Is(err, service.ErrDomainNotVerified),
 		errors.Is(err, service.ErrFeatureFlagNotFound):
-		return c.Status(fiber.StatusNotFound).JSON(fiber.Map{"error": err.Error()})
+		return c.Status(fiber.StatusNotFound).JSON(fiber.Map{"error": "resource not found"})
 	case errors.Is(err, service.ErrTenantSlugExists),
 		errors.Is(err, service.ErrTenantDomainExists):
-		return c.Status(fiber.StatusConflict).JSON(fiber.Map{"error": err.Error()})
+		return c.Status(fiber.StatusConflict).JSON(fiber.Map{"error": "conflict"})
 	case errors.Is(err, service.ErrTenantNotActive):
-		return c.Status(fiber.StatusPreconditionFailed).JSON(fiber.Map{"error": err.Error()})
+		return c.Status(fiber.StatusPreconditionFailed).JSON(fiber.Map{"error": "tenant not active"})
 	case errors.Is(err, service.ErrInvalidStep):
-		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": err.Error()})
+		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "invalid request"})
 	case errors.Is(err, service.ErrQuotaExceeded):
-		return c.Status(fiber.StatusTooManyRequests).JSON(fiber.Map{"error": err.Error()})
+		return c.Status(fiber.StatusTooManyRequests).JSON(fiber.Map{"error": "quota exceeded", "retryable": true})
+	case strings.Contains(err.Error(), "invalid domain format"):
+		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "invalid request"})
+	case strings.Contains(err.Error(), "duplicate key"):
+		// Raw PG unique violations leaking from lower layers are conflicts,
+		// not server faults.
+		return c.Status(fiber.StatusConflict).JSON(fiber.Map{"error": "conflict"})
 	default:
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "Internal server error"})
 	}

@@ -100,6 +100,9 @@ func (s *SupportService) FileDispute(ctx context.Context, customerID uuid.UUID, 
 		return nil, errors.New("a dispute already exists for this order")
 	}
 
+	if s.orderLookup == nil {
+		return nil, fmt.Errorf("order lookup not configured")
+	}
 	owner, err := s.orderLookup.GetOrderCustomerID(ctx, orderID)
 	if err != nil {
 		return nil, err

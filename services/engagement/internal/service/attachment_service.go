@@ -13,7 +13,7 @@ import (
 )
 
 type AttachmentService struct {
-	attachmentRepo *repository.AttachmentRepository
+	attachmentRepo AttachmentRepositoryInterface
 	db             *pgxpool.Pool
 	validator      *AttachmentValidator
 	storageBackend StorageBackend
@@ -92,7 +92,7 @@ func (av *AttachmentValidator) Validate(fileName string, fileSize int64, content
 }
 
 func NewAttachmentService(
-	attachmentRepo *repository.AttachmentRepository,
+	attachmentRepo AttachmentRepositoryInterface,
 	db *pgxpool.Pool,
 	validator *AttachmentValidator,
 	storage StorageBackend,

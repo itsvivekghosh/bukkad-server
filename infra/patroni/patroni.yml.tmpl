@@ -1,0 +1,42 @@
+scope: ${PATRONI_SCOPE}
+name: ${PATRONI_NAME}
+restapi:
+  listen: 0.0.0.0:8008
+  connect_address: ${PATRONI_NAME}:8008
+etcd:
+  hosts: ${ETCD_HOSTS}
+bootstrap:
+  dcs:
+    ttl: 10
+    loop_wait: 2
+    retry_timeout: 5
+    maximum_lag_on_failover: 1048576
+    postgresql:
+      use_pg_rewind: true
+      parameters:
+        wal_level: replica
+        max_wal_senders: 5
+        max_replication_slots: 5
+  initdb:
+    encoding: UTF8
+postgresql:
+  listen: 0.0.0.0:5432
+  connect_address: ${PATRONI_NAME}:5432
+  data_dir: /var/lib/postgresql/data
+  pg_hba:
+    - host replication replication 0.0.0.0/0 md5
+    - host all all 0.0.0.0/0 md5
+  authentication:
+    replication:
+      username: replication
+      password: ${REPLICATION_PASSWORD}
+    superuser:
+      username: postgres
+      password: ${POSTGRES_PASSWORD}
+  parameters:
+    listen_addresses: 0.0.0.0
+tags:
+  nofailover: false
+  noloadbalance: false
+  clonefrom: false
+  nosync: false

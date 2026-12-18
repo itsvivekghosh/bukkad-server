@@ -1,8 +1,14 @@
 package config
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
+	platformhttp "github.com/bhukkad/platform/http"
+	"io"
+	"net/http"
 	"strings"
 	"sync"
 	"time"
@@ -160,7 +166,79 @@ func (w *Watcher) Reload() error {
 }
 
 func (w *Watcher) WatchRemote(ctx context.Context, endpoints []string) error {
-	// Placeholder for remote config watching (e.g., Consul, etcd)
-	// This would integrate with Consul/etcd for distributed config
-	return fmt.Errorf("remote config watching not implemented")
+	if len(endpoints) == 0 {
+		return fmt.Errorf("at least one remote config endpoint is required")
+	}
+	w.wg.Add(1)
+	go w.pollRemote(ctx, endpoints)
+	return nil
+}
+
+func (w *Watcher) pollRemote(ctx context.Context, endpoints []string) {
+	defer w.wg.Done()
+	interval := w.interval
+	if interval <= 0 {
+		interval = 30 * time.Second
+	}
+	client := &http.Client{Timeout: 10 * time.Second, Transport: platformhttp.GetSharedTransport()}
+	lastHash := ""
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+
+	poll := func() {
+		for _, endpoint := range endpoints {
+			req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+			if err != nil {
+				continue
+			}
+			resp, err := client.Do(req)
+			if err != nil {
+				continue
+			}
+			body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+			resp.Body.Close()
+			if err != nil || resp.StatusCode < 200 || resp.StatusCode >= 300 {
+				continue
+			}
+			sum := sha256.Sum256(body)
+			hash := hex.EncodeToString(sum[:])
+			if hash == lastHash {
+				return
+			}
+			v := viper.New()
+			v.SetConfigType("yaml")
+			v.AutomaticEnv()
+			v.SetEnvKeyReplacer(strings.NewReplacer(".", "_"))
+			setDefaults(v)
+			if err := v.ReadConfig(bytes.NewReader(body)); err != nil {
+				return
+			}
+			var newCfg Config
+			if err := v.Unmarshal(&newCfg); err != nil {
+				return
+			}
+			overrideFromEnv(&newCfg)
+			lastHash = hash
+			w.mu.Lock()
+			w.cfg = &newCfg
+			callbacks := append([]func(*Config){}, w.callbacks...)
+			w.mu.Unlock()
+			for _, cb := range callbacks {
+				cb(&newCfg)
+			}
+			return
+		}
+	}
+
+	poll()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-w.stopCh:
+			return
+		case <-ticker.C:
+			poll()
+		}
+	}
 }

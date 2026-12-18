@@ -14,7 +14,7 @@ type MFADevice struct {
 	TenantID   uuid.UUID `gorm:"type:uuid;not null;index" json:"tenant_id"`
 	Name       string    `gorm:"type:varchar(100);not null" json:"name"`
 	Secret     string    `gorm:"type:varchar(255);not null" json:"-"`
-	BackupCodes []string `gorm:"type:text[]" json:"backup_codes,omitempty"`
+	BackupCodes StringList `gorm:"type:text[]" json:"backup_codes,omitempty"`
 	LastUsedAt *time.Time `gorm:"column:last_used_at" json:"last_used_at,omitempty"`
 	User       *User     `gorm:"foreignKey:UserID" json:"-"`
 }

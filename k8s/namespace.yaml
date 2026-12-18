@@ -1,7 +1,0 @@
-apiVersion: v1
-kind: Namespace
-metadata:
-  name: bhukkad
-  labels:
-    app.kubernetes.io/name: bhukkad
-    app.kubernetes.io/part-of: bhukkad
