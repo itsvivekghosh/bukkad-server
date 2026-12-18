@@ -46,20 +46,6 @@ services:
     networks:
       - bhukkad-local
 
-  pgbouncer:
-    image: edoburu/pgbouncer:v1.21.1-p0
-    volumes:
-      - ./deploy/pgbouncer/pgbouncer.local.ini:/etc/pgbouncer/pgbouncer.ini:ro
-    ports:
-      - "6432:6432"
-    mem_limit: 16m
-    cpus: '0.1'
-    depends_on:
-      postgres:
-        condition: service_healthy
-    networks:
-      - bhukkad-local
-
   redis:
     image: redis:7-alpine
     command: >
@@ -134,11 +120,10 @@ services:
     build:
       context: ./services/identity
       dockerfile: Dockerfile.local
-    image: bhukkad/identity:local
     ports:
       - "8081:8080"
     environment:
-      - DATABASE_URL=postgres://bhukkad:bhukkad_pass@pgbouncer:6432/bhukkad?sslmode=disable
+      - DATABASE_URL=postgres://bhukkad:bhukkad_pass@postgres:5432/bhukkad?sslmode=disable
       - REDIS_ADDR=redis:6379
       - KAFKA_BROKERS=kafka:9092
       - JWKS_URL=http://identity:8080/.well-known/jwks.json
@@ -163,7 +148,6 @@ services:
     build:
       context: ./services/gateway
       dockerfile: Dockerfile.local
-    image: bhukkad/gateway:local
     ports:
       - "8090:8000"
     environment:
@@ -190,11 +174,10 @@ services:
     build:
       context: ./services/auth
       dockerfile: Dockerfile.local
-    image: bhukkad/auth:local
     ports:
       - "8080:8080"
     environment:
-      - DATABASE_URL=postgres://bhukkad:bhukkad_pass@pgbouncer:6432/auth?sslmode=disable
+      - DATABASE_URL=postgres://bhukkad:bhukkad_pass@postgres:5432/auth?sslmode=disable
       - DATABASE_DATABASE=auth
       - REDIS_URL=redis://redis:6379
       - KAFKA_BROKERS=kafka:9092
@@ -222,11 +205,10 @@ services:
     build:
       context: ./services/tenant
       dockerfile: Dockerfile.local
-    image: bhukkad/tenant:local
     ports:
       - "8086:8080"
     environment:
-      - DATABASE_URL=postgres://bhukkad:bhukkad_pass@pgbouncer:6432/bhukkad?sslmode=disable
+      - DATABASE_URL=postgres://bhukkad:bhukkad_pass@postgres:5432/bhukkad?sslmode=disable
       - REDIS_URL=redis://redis:6379
       - KAFKA_BROKERS=kafka:9092
       - JWT_ISSUER=bhukkad-auth
@@ -257,9 +239,8 @@ volumes:
   postgres_data:
   redis_data:
 
-# Memory Budget (~480MB)
+# Memory Budget (~464MB)
 # postgres:      128MB
-# pgbouncer:      16MB
 # redis:          64MB
 # zookeeper:      48MB
 # kafka:         128MB
@@ -267,4 +248,4 @@ volumes:
 # auth:           80MB
 # tenant:         64MB
 # gateway:        64MB
-# TOTAL:         ~480MB (leaves ~520MB buffer)
+# TOTAL:         ~464MB (leaves ~536MB buffer)
