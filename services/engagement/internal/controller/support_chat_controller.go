@@ -1,6 +1,7 @@
 package controller
 
 import (
+	pmiddleware "github.com/bhukkad/platform/middleware"
 	"strconv"
 
 	"github.com/bhukkad/engagement/internal/service"
@@ -53,12 +54,12 @@ func (c *SupportChatController) CreateRoom(ctx *fiber.Ctx) error {
 		UserID string `json:"user_id" validate:"required"`
 	}
 	if err := ctx.BodyParser(&req); err != nil {
-		return ctx.Status(400).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(ctx, 400, err)
 	}
 
 	room, err := c.service.CreateSupportRoom(ctx.Context(), req.UserID)
 	if err != nil {
-		return ctx.Status(500).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(ctx, 500, err)
 	}
 	return ctx.Status(201).JSON(room)
 }
@@ -68,7 +69,7 @@ func (c *SupportChatController) ListRooms(ctx *fiber.Ctx) error {
 	userID := ctx.Query("user_id")
 	rooms, err := c.service.ListSupportRooms(ctx.Context(), userID)
 	if err != nil {
-		return ctx.Status(500).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(ctx, 500, err)
 	}
 	return ctx.JSON(fiber.Map{"rooms": rooms})
 }
@@ -91,11 +92,11 @@ func (c *SupportChatController) SendMessage(ctx *fiber.Ctx) error {
 		Content  string `json:"content" validate:"required"`
 	}
 	if err := ctx.BodyParser(&req); err != nil {
-		return ctx.Status(400).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(ctx, 400, err)
 	}
 
 	if err := c.service.SendSupportMessage(ctx.Context(), roomID, req.SenderID, req.Content); err != nil {
-		return ctx.Status(500).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(ctx, 500, err)
 	}
 	return ctx.JSON(fiber.Map{"message": "sent"})
 }
@@ -106,7 +107,7 @@ func (c *SupportChatController) GetMessages(ctx *fiber.Ctx) error {
 
 	messages, err := c.service.GetSupportMessages(ctx.Context(), roomID)
 	if err != nil {
-		return ctx.Status(500).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(ctx, 500, err)
 	}
 	return ctx.JSON(fiber.Map{"messages": messages})
 }
@@ -118,12 +119,12 @@ func (c *SupportChatController) CreateTicket(ctx *fiber.Ctx) error {
 		Subject string `json:"subject" validate:"required"`
 	}
 	if err := ctx.BodyParser(&req); err != nil {
-		return ctx.Status(400).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(ctx, 400, err)
 	}
 
 	ticket, err := c.service.CreateSupportTicket(ctx.Context(), int64(req.UserID), req.Subject)
 	if err != nil {
-		return ctx.Status(500).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(ctx, 500, err)
 	}
 	return ctx.Status(201).JSON(ticket)
 }
@@ -132,7 +133,7 @@ func (c *SupportChatController) CreateTicket(ctx *fiber.Ctx) error {
 func (c *SupportChatController) ListTickets(ctx *fiber.Ctx) error {
 	tickets, err := c.service.ListSupportTickets(ctx.Context())
 	if err != nil {
-		return ctx.Status(500).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(ctx, 500, err)
 	}
 	return ctx.JSON(fiber.Map{"tickets": tickets})
 }
@@ -145,7 +146,7 @@ func (c *SupportChatController) GetTicket(ctx *fiber.Ctx) error {
 	}
 	ticket, err := c.service.GetSupportTicket(ctx.Context(), id)
 	if err != nil {
-		return ctx.Status(404).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(ctx, 404, err)
 	}
 	return ctx.JSON(ticket)
 }
@@ -162,11 +163,11 @@ func (c *SupportChatController) UpdateTicket(ctx *fiber.Ctx) error {
 		Status   string `json:"status"`
 	}
 	if err := ctx.BodyParser(&req); err != nil {
-		return ctx.Status(400).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(ctx, 400, err)
 	}
 	ticket, err := c.service.UpdateSupportTicket(ctx.Context(), id, req.Subject, req.Priority, req.Status)
 	if err != nil {
-		return ctx.Status(500).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(ctx, 500, err)
 	}
 	return ctx.JSON(ticket)
 }
@@ -181,14 +182,14 @@ func (c *SupportChatController) AssignTicket(ctx *fiber.Ctx) error {
 		AssignedTo string `json:"assignedTo"`
 	}
 	if err := ctx.BodyParser(&req); err != nil {
-		return ctx.Status(400).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(ctx, 400, err)
 	}
 	if req.AssignedTo == "" {
 		req.AssignedTo = ctx.Query("assignedTo")
 	}
 	ticket, err := c.service.AssignSupportTicket(ctx.Context(), id, req.AssignedTo)
 	if err != nil {
-		return ctx.Status(500).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(ctx, 500, err)
 	}
 	return ctx.JSON(ticket)
 }
@@ -201,7 +202,7 @@ func (c *SupportChatController) ResolveTicket(ctx *fiber.Ctx) error {
 	}
 	ticket, err := c.service.ResolveSupportTicket(ctx.Context(), id)
 	if err != nil {
-		return ctx.Status(500).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(ctx, 500, err)
 	}
 	return ctx.JSON(ticket)
 }
@@ -228,7 +229,7 @@ func (c *SupportChatController) AddAttachments(ctx *fiber.Ctx) error {
 		return ctx.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "attachments are required"})
 	}
 	if err := c.service.AddMessageAttachments(ctx.Context(), messageID, urls); err != nil {
-		return ctx.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(ctx, fiber.StatusInternalServerError, err)
 	}
 	return ctx.Status(fiber.StatusCreated).JSON(fiber.Map{"message_id": messageID, "attachments": urls})
 }

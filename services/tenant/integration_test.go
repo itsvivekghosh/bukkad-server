@@ -1,6 +1,5 @@
 //go:build integration
 package tenant
-package tenant
 
 import (
 	"bytes"

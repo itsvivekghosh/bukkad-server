@@ -2,6 +2,7 @@ package fraud
 
 import (
 	"context"
+	pmiddleware "github.com/bhukkad/platform/middleware"
 	"net/http"
 
 	"github.com/bhukkad/admin/internal/model"
@@ -11,13 +12,13 @@ import (
 )
 
 type FraudHandler struct {
-	service *service.AdminService
+	service service.AdminServiceInterface
 	tracer  interface {
 		StartSpan(context.Context, string) (interface{}, interface{ End() })
 	}
 }
 
-func NewFraudHandler(svc *service.AdminService, tracer interface {
+func NewFraudHandler(svc service.AdminServiceInterface, tracer interface {
 	StartSpan(context.Context, string) (interface{}, interface{ End() })
 }) *FraudHandler {
 	return &FraudHandler{
@@ -48,7 +49,7 @@ func (h *FraudHandler) GetFraudData(c *fiber.Ctx) error {
 
 	fraud, err := h.service.GetFraudSummary(ctx)
 	if err != nil {
-		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
 	}
 	return c.Status(http.StatusOK).JSON(fraud)
 }
@@ -56,14 +57,14 @@ func (h *FraudHandler) GetFraudData(c *fiber.Ctx) error {
 func (h *FraudHandler) CreateFraudAlert(c *fiber.Ctx) error {
 	var req model.FraudAlertRequest
 	if err := c.BodyParser(&req); err != nil {
-		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusBadRequest, err)
 	}
 
 	ctx := c.Context()
 
 	alert, err := h.service.CreateFraudAlert(ctx, &req)
 	if err != nil {
-		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
 	}
 	return c.Status(http.StatusCreated).JSON(alert)
 }
@@ -73,7 +74,7 @@ func (h *FraudHandler) GetGrowthFraudSummary(c *fiber.Ctx) error {
 
 	summary, err := h.service.GetGrowthFraudSummary(ctx)
 	if err != nil {
-		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
 	}
 	return c.Status(http.StatusOK).JSON(summary)
 }
@@ -81,14 +82,14 @@ func (h *FraudHandler) GetGrowthFraudSummary(c *fiber.Ctx) error {
 func (h *FraudHandler) GetFraudEvents(c *fiber.Ctx) error {
 	var filter model.AdminFraudEventFilter
 	if err := c.QueryParser(&filter); err != nil {
-		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusBadRequest, err)
 	}
 
 	ctx := c.Context()
 
 	events, total, err := h.service.ListFraudEvents(ctx, filter)
 	if err != nil {
-		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
 	}
 
 	return c.Status(http.StatusOK).JSON(fiber.Map{
@@ -104,7 +105,7 @@ func (h *FraudHandler) GetFraudDashboard(c *fiber.Ctx) error {
 
 	dashboard, err := h.service.GetFraudDashboard(ctx)
 	if err != nil {
-		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
 	}
 	return c.Status(http.StatusOK).JSON(dashboard)
 }
@@ -113,7 +114,7 @@ func (h *FraudHandler) GetFraudStats(c *fiber.Ctx) error {
 	ctx := c.UserContext()
 	stats, err := h.service.GetFraudStats(ctx)
 	if err != nil {
-		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
 	}
 	return c.Status(http.StatusOK).JSON(stats)
 }
@@ -126,7 +127,7 @@ func (h *FraudHandler) GetReviewQueue(c *fiber.Ctx) error {
 		PageSize: c.QueryInt("page_size", 20),
 	})
 	if err != nil {
-		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
 	}
 	return c.Status(http.StatusOK).JSON(queue)
 }
@@ -142,7 +143,7 @@ func (h *FraudHandler) ReviewFraudEvent(c *fiber.Ctx) error {
 		Reason string `json:"reason"`
 	}
 	if err := c.BodyParser(&req); err != nil {
-		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusBadRequest, err)
 	}
 
 	ctx := c.UserContext()
@@ -154,7 +155,7 @@ func (h *FraudHandler) ReviewFraudEvent(c *fiber.Ctx) error {
 
 	err = h.service.ReviewFraudEvent(ctx, adminID, eventID, req.Action, req.Reason)
 	if err != nil {
-		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
 	}
 	return c.Status(http.StatusOK).JSON(fiber.Map{"message": "Fraud event reviewed"})
 }

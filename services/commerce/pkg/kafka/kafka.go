@@ -117,7 +117,7 @@ func NewProducer(cfg KafkaConfig) (*Producer, error) {
 		BatchSize:    1000,                           // 10x larger batches for throughput
 		BatchBytes:   1024 * 1024,                    // 1MB max batch size
 		BatchTimeout: 5 * time.Millisecond,           // Lower latency
-		RequiredAcks: kafka.RequireOne,               // Leader only (fast)
+		RequiredAcks: kafka.RequireAll,               // All in-sync replicas (durable)
 		Async:        true,                           // ASYNC - fire and forget for throughput
 		Compression:  kafka.Snappy,                   // Compression for network efficiency
 		MaxAttempts:  3,
@@ -169,6 +169,7 @@ func (p *Producer) WriteBatch(ctx context.Context, messages ...Message) error {
 }
 
 func (p *Producer) Close() error {
+	// Close() will block until all buffered messages are flushed or the context is cancelled
 	return p.writer.Close()
 }
 

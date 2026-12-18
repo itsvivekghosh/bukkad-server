@@ -2,6 +2,7 @@ package controller
 
 import (
 	"github.com/bhukkad/engagement/internal/service"
+	pmiddleware "github.com/bhukkad/platform/middleware"
 	"github.com/gofiber/fiber/v2"
 )
 
@@ -23,12 +24,12 @@ func (c *OrderFromPostController) RegisterRoutes(api fiber.Router) {
 }
 
 type CreateOrderFromPostRequest struct {
-	PostID         string  `json:"post_id" validate:"required"`
-	UserID         string  `json:"user_id" validate:"required"`
-	IdempotencyKey string  `json:"idempotency_key"`
-	RestaurantID   string  `json:"restaurant_id" validate:"required"`
-	Items          []OrderItem `json:"items" validate:"required"`
-	DeliveryAddress string `json:"delivery_address" validate:"required"`
+	PostID          string      `json:"post_id" validate:"required"`
+	UserID          string      `json:"user_id" validate:"required"`
+	IdempotencyKey  string      `json:"idempotency_key"`
+	RestaurantID    string      `json:"restaurant_id" validate:"required"`
+	Items           []OrderItem `json:"items" validate:"required"`
+	DeliveryAddress string      `json:"delivery_address" validate:"required"`
 }
 
 type OrderItem struct {
@@ -40,7 +41,7 @@ type OrderItem struct {
 func (c *OrderFromPostController) CreateOrderFromPost(ctx *fiber.Ctx) error {
 	var req CreateOrderFromPostRequest
 	if err := ctx.BodyParser(&req); err != nil {
-		return ctx.Status(400).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(ctx, 400, err)
 	}
 
 	input := service.ConversionInput{
@@ -62,7 +63,7 @@ func (c *OrderFromPostController) CreateOrderFromPost(ctx *fiber.Ctx) error {
 
 	result, err := c.service.ConvertPostToOrder(ctx.Context(), input)
 	if err != nil {
-		return ctx.Status(500).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(ctx, 500, err)
 	}
 
 	return ctx.Status(201).JSON(result)
@@ -81,7 +82,7 @@ func (c *OrderFromPostController) GetOrdersByPost(ctx *fiber.Ctx) error {
 	postID := ctx.Params("postId")
 	conversions, err := c.service.GetConversionsForPost(ctx.Context(), postID)
 	if err != nil {
-		return ctx.Status(500).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(ctx, 500, err)
 	}
 	return ctx.JSON(fiber.Map{"conversions": conversions})
 }
@@ -92,7 +93,7 @@ func (c *OrderFromPostController) CancelOrderFromPost(ctx *fiber.Ctx) error {
 		return ctx.Status(404).JSON(fiber.Map{"error": "conversion not found"})
 	}
 	if err := c.service.UpdateConversionStatus(ctx.Context(), conversionID, "cancelled"); err != nil {
-		return ctx.Status(500).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(ctx, 500, err)
 	}
 	updated, err := c.service.GetConversionByID(ctx.Context(), conversionID)
 	if err != nil {

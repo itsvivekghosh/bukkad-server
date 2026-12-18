@@ -14,19 +14,19 @@ import (
 
 type CustomerSelfHandler struct {
 	auditLogger         *audit.Logger
-	userService         *service.UserService
-	identityService     *service.IdentityService
-	referralService     *service.ReferralService
-	complianceService   *service.ComplianceService
-	refreshTokenService *service.RefreshTokenService
+	userService         service.UserServiceInterface
+	identityService     service.IdentityServiceInterface
+	referralService     service.ReferralServiceInterface
+	complianceService   service.ComplianceServiceInterface
+	refreshTokenService service.RefreshTokenServiceInterface
 }
 
 func NewCustomerSelfHandler(
-	userService *service.UserService,
-	identityService *service.IdentityService,
-	referralService *service.ReferralService,
-	complianceService *service.ComplianceService,
-	refreshTokenService *service.RefreshTokenService,
+	userService service.UserServiceInterface,
+	identityService service.IdentityServiceInterface,
+	referralService service.ReferralServiceInterface,
+	complianceService service.ComplianceServiceInterface,
+	refreshTokenService service.RefreshTokenServiceInterface,
 ) *CustomerSelfHandler {
 	return &CustomerSelfHandler{
 		auditLogger:         audit.NewLogger(),

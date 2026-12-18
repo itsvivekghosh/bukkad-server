@@ -4,9 +4,9 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"github.com/bhukkad/platform/logger"
 	platformmetrics "github.com/bhukkad/platform/metrics"
 	"github.com/gofiber/fiber/v2/middleware/limiter"
-	"log/slog"
 	"os"
 	"os/signal"
 	"strings"
@@ -38,16 +38,32 @@ var (
 	sqlDB        *sql.DB
 )
 
-func main() {
+// exitFunc is os.Exit in production and a test seam so main can be exercised
+// in-process without terminating the test binary.
+var exitFunc = os.Exit
+
+// setupObservability is the OTel initializer; tests can force its error path.
+var setupObservability = observability.SetupObservability
+
+func run() int {
 	// Initialize GC tuning for 100K TPS
 	runtime.InitGC()
 
 	ctx := context.Background()
 
+	// Initialize logger
+	log := logger.New(logger.Config{
+		Level:       logger.LevelInfo,
+		Format:      "json",
+		Output:      "stdout",
+		ServiceName: "platform-lib-service",
+	})
+	defer log.Shutdown()
+
 	dsn := os.Getenv("DATABASE_URL")
 	if dsn == "" {
-		slog.Error("DATABASE_URL is required")
-		os.Exit(1)
+		log.ErrorContext(ctx, "DATABASE_URL is required")
+		exitFunc(1)
 	}
 	var err error
 	maxConns, minConns := platformdb.PoolBudgetFromEnv("PLATFORM_LIB_DB_MAX_CONNS", 500, false)
@@ -62,8 +78,8 @@ func main() {
 		ReadReplicaWeight: []int{1, 1, 1},
 	})
 	if err != nil {
-		slog.Error("failed to connect to database", "error", err)
-		os.Exit(1)
+		log.ErrorContext(ctx, "failed to connect to database", "error", err)
+		exitFunc(1)
 	}
 	defer db.Close()
 
@@ -89,9 +105,9 @@ func main() {
 
 	// Test Redis connection
 	if err := redisClient.Ping(ctx).Err(); err != nil {
-		slog.Warn("Redis connection failed, cache will be unavailable", "error", err)
+		log.WarnContext(ctx, "Redis connection failed, cache will be unavailable", "error", err)
 	} else {
-		slog.Info("Redis connected successfully")
+		log.InfoContext(ctx, "Redis connected successfully")
 	}
 
 	// Initialize multi-level cache (L1 local → L2 Redis)
@@ -105,8 +121,8 @@ func main() {
 		signingKey = os.Getenv("JWT_PRIVATE_KEY")
 	}
 	if signingKey == "" {
-		slog.Error("JWT_SIGNING_KEY environment variable is required")
-		os.Exit(1)
+		log.ErrorContext(ctx, "JWT_SIGNING_KEY environment variable is required")
+		exitFunc(1)
 	}
 	issuer := os.Getenv("JWT_ISSUER")
 	if issuer == "" {
@@ -174,8 +190,8 @@ func main() {
 	// Observability: tracing and metrics
 	_, obsShutdown, err := observability.SetupObservability("platform-lib-service", os.Getenv("OTLP_ENDPOINT"))
 	if err != nil {
-		slog.Error("failed to setup observability", "error", err)
-		os.Exit(1)
+		log.ErrorContext(ctx, "failed to setup observability", "error", err)
+		exitFunc(1)
 	}
 	defer obsShutdown()
 
@@ -208,10 +224,10 @@ func main() {
 	admin.Delete("/clear/*", ClearCachePattern)
 
 	go func() {
-		slog.Info("starting platform-lib service", "port", "8106")
+		log.InfoContext(ctx, "starting platform-lib service", "port", "8106")
 		if err := app.Listen(":8106"); err != nil {
-			slog.Error("server failed to start", "error", err)
-			os.Exit(1)
+			log.ErrorContext(ctx, "server failed to start", "error", err)
+			exitFunc(1)
 		}
 	}()
 
@@ -219,8 +235,9 @@ func main() {
 	signal.Notify(quit, syscall.SIGINT, syscall.SIGTERM)
 	<-quit
 
-	slog.Info("shutting down platform-lib service...")
+	log.InfoContext(ctx, "shutting down platform-lib service...")
 	app.ShutdownWithTimeout(60 * time.Second)
+	return 0
 }
 
 // AdminAuthMiddleware validates JWT tokens and checks for admin role
@@ -373,4 +390,8 @@ func envIntOr(key string, def int) int {
 		}
 	}
 	return def
+}
+
+func main() {
+	exitFunc(run())
 }

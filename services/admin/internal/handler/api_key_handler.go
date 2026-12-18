@@ -2,6 +2,7 @@ package handler
 
 import (
 	"context"
+	pmiddleware "github.com/bhukkad/platform/middleware"
 	"net/http"
 
 	"github.com/bhukkad/admin/internal/model"
@@ -12,11 +13,11 @@ import (
 )
 
 type ApiKeyHandler struct {
-	service *service.AdminService
+	service service.AdminServiceInterface
 	tracer  trace.Tracer
 }
 
-func NewApiKeyHandler(svc *service.AdminService, tracer trace.Tracer) *ApiKeyHandler {
+func NewApiKeyHandler(svc service.AdminServiceInterface, tracer trace.Tracer) *ApiKeyHandler {
 	return &ApiKeyHandler{
 		service: svc,
 		tracer:  tracer,
@@ -45,7 +46,7 @@ func (h *ApiKeyHandler) ListAPIKeys(c *fiber.Ctx) error {
 
 	keys, total, err := h.service.ListAPIKeys(c.Context(), filter)
 	if err != nil {
-		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
 	}
 
 	return c.Status(http.StatusOK).JSON(fiber.Map{
@@ -59,7 +60,7 @@ func (h *ApiKeyHandler) ListAPIKeys(c *fiber.Ctx) error {
 func (h *ApiKeyHandler) CreateAPIKey(c *fiber.Ctx) error {
 	var req model.APIKeyRequest
 	if err := c.BodyParser(&req); err != nil {
-		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusBadRequest, err)
 	}
 
 	_, span := h.startSpan(c.Context(), "CreateAPIKey")
@@ -67,7 +68,7 @@ func (h *ApiKeyHandler) CreateAPIKey(c *fiber.Ctx) error {
 
 	key, err := h.service.CreateAPIKey(c.Context(), &req)
 	if err != nil {
-		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
 	}
 
 	return c.Status(http.StatusCreated).JSON(key)
@@ -84,7 +85,7 @@ func (h *ApiKeyHandler) ValidateAPIKey(c *fiber.Ctx) error {
 
 	valid, err := h.service.ValidateAPIKey(c.Context(), key)
 	if err != nil {
-		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
 	}
 
 	return c.Status(http.StatusOK).JSON(fiber.Map{"valid": valid})

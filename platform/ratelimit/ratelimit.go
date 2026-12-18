@@ -50,6 +50,9 @@ func (l *RedisSlidingWindowLimiter) Allow(ctx context.Context, key string, limit
 	if limit <= 0 {
 		return true, 0, nil
 	}
+	// Bounded budget: fail open fast on a sick Redis (callers decide policy).
+	ctx, cancel := context.WithTimeout(ctx, 250*time.Millisecond)
+	defer cancel()
 	res, err := l.script.Run(ctx, l.redis, []string{l.prefix + ":" + key},
 		limit, window.Milliseconds(), time.Now().UnixMilli()).Slice()
 	if err != nil {

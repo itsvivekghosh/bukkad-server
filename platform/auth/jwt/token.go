@@ -2,10 +2,8 @@ package jwt
 
 import (
 	"context"
-	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
-	"encoding/hex"
 	"encoding/pem"
 	"errors"
 	"log"
@@ -47,8 +45,9 @@ var defaultTokenService TokenService
 
 // resolveSigningKey returns the configured signing key. In production
 // (APP_ENV unset or prod-like) a missing key is fatal; in dev/test an
-// ephemeral random key is generated (tokens won't survive restarts or
-// validate across instances — dev/test only).
+// resolveSigningKey resolves the JWT signing key from environment variables.
+// It is mandatory in ALL environments (dev, test, prod) for security.
+// Tokens will NOT survive restarts or validate across instances without a configured key.
 func resolveSigningKey() string {
 	if k := os.Getenv("JWT_PRIVATE_KEY"); k != "" {
 		return k
@@ -56,16 +55,7 @@ func resolveSigningKey() string {
 	if k := os.Getenv("JWT_SIGNING_KEY"); k != "" {
 		return k
 	}
-	env := strings.ToLower(os.Getenv("APP_ENV"))
-	isTest := strings.HasSuffix(os.Args[0], ".test")
-	if env == "dev" || env == "development" || env == "test" || isTest {
-		b := make([]byte, 32)
-		if _, err := rand.Read(b); err == nil {
-			log.Printf("WARN: JWT signing key not set; using ephemeral dev/test key (APP_ENV=%q)", env)
-			return hex.EncodeToString(b)
-		}
-	}
-	log.Fatal("JWT_PRIVATE_KEY or JWT_SIGNING_KEY environment variable is required in production")
+	log.Fatal("JWT_PRIVATE_KEY or JWT_SIGNING_KEY environment variable is REQUIRED in all environments (dev, test, prod). Tokens will not survive restarts or validate across instances without a configured key.")
 	return ""
 }
 
@@ -122,12 +112,12 @@ func NewTokenService(signingKeyPEM, issuer, audience string, accessExpiry, refre
 		if audience == "" {
 			audience = "bhukkad-api"
 		}
-		if accessExpiry <= 0 {
-			accessExpiry = 15 * time.Minute
-		}
-		if refreshExpiry <= 0 {
-			refreshExpiry = 24 * time.Hour
-		}
+	if accessExpiry < 0 {
+		accessExpiry = 15 * time.Minute
+	}
+	if refreshExpiry <= 0 {
+		refreshExpiry = 24 * time.Hour
+	}
 		return &tokenService{
 			signingKey:    []byte(signingKeyPEM),
 			signingMethod: jwt.SigningMethodHS256,
@@ -143,7 +133,7 @@ func NewTokenService(signingKeyPEM, issuer, audience string, accessExpiry, refre
 	if audience == "" {
 		audience = "bhukkad-api"
 	}
-	if accessExpiry <= 0 {
+	if accessExpiry < 0 {
 		accessExpiry = 15 * time.Minute
 	}
 	if refreshExpiry <= 0 {
@@ -271,7 +261,7 @@ func (s *tokenService) validateToken(ctx context.Context, tokenString string, ex
 			return s.verifyingKey, nil
 		}
 		return []byte(os.Getenv("JWT_SIGNING_KEY")), nil
-	})
+	}, jwt.WithIssuer(s.issuer), jwt.WithAudience(s.audience))
 	if err != nil {
 		return nil, err
 	}

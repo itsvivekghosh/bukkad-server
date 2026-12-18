@@ -2,6 +2,7 @@ package handler
 
 import (
 	"context"
+	pmiddleware "github.com/bhukkad/platform/middleware"
 	"net/http"
 	"time"
 
@@ -14,11 +15,11 @@ import (
 )
 
 type ComplianceHandler struct {
-	service *service.AdminService
+	service service.AdminServiceInterface
 	tracer  trace.Tracer
 }
 
-func NewComplianceHandler(svc *service.AdminService, tracer trace.Tracer) *ComplianceHandler {
+func NewComplianceHandler(svc service.AdminServiceInterface, tracer trace.Tracer) *ComplianceHandler {
 	return &ComplianceHandler{service: svc, tracer: tracer}
 }
 
@@ -68,7 +69,7 @@ func (h *ComplianceHandler) SearchAuditLogs(c *fiber.Ctx) error {
 
 	logs, total, err := h.service.GetComplianceAuditLogs(ctx, h.auditFilter(c))
 	if err != nil {
-		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
 	}
 	return c.Status(http.StatusOK).JSON(fiber.Map{"data": logs, "total": total})
 }
@@ -79,7 +80,7 @@ func (h *ComplianceHandler) ExportAuditLogs(c *fiber.Ctx) error {
 
 	data, err := h.service.ExportAuditLogs(ctx, h.auditFilter(c))
 	if err != nil {
-		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
 	}
 	c.Set("Content-Type", "text/csv")
 	c.Set("Content-Disposition", "attachment; filename=audit-logs.csv")

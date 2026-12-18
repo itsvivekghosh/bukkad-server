@@ -2,6 +2,7 @@ package secrets
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
@@ -48,10 +49,10 @@ type SecretsBackend interface {
 
 // SecretsManager manages secrets from multiple backends
 type SecretsManager struct {
-	backends map[string]SecretsBackend
+	backends       map[string]SecretsBackend
 	defaultBackend string
-	logger   *zap.Logger
-	mu       sync.RWMutex
+	logger         *zap.Logger
+	mu             sync.RWMutex
 }
 
 // NewSecretsManager creates a new secrets manager
@@ -142,6 +143,62 @@ func (m *SecretsManager) SetSecret(ctx context.Context, key, value string) error
 	return backend.SetSecret(ctx, key, value)
 }
 
+// RotateSecret replaces a secret's value in the default backend using the
+// supplied generator and returns the new value. The old value is overwritten
+// in place (backends with versioning, e.g. Vault KV v2 / AWS SM, retain
+// history server-side). Callers must reload dependent clients after rotation.
+func (m *SecretsManager) RotateSecret(ctx context.Context, key string, generate func() (string, error)) (string, error) {
+	if generate == nil {
+		generate = GenerateRandomSecret
+	}
+	newValue, err := generate()
+	if err != nil {
+		return "", fmt.Errorf("generate new secret: %w", err)
+	}
+	if err := m.SetSecret(ctx, key, newValue); err != nil {
+		return "", fmt.Errorf("store rotated secret: %w", err)
+	}
+	m.logger.Info("Secret rotated", zap.String("key", key))
+	return newValue, nil
+}
+
+// GenerateRandomSecret returns a cryptographically random secret (48 bytes, base64url).
+func GenerateRandomSecret() (string, error) {
+	b := make([]byte, 48)
+	if _, err := rand.Read(b); err != nil {
+		return "", err
+	}
+	return base64.RawURLEncoding.EncodeToString(b), nil
+}
+
+// StartRotationLoop rotates each key on a ticker until ctx is cancelled.
+// Failures are logged and rotation continues with the next key/interval;
+// a failed rotation leaves the old value in place (SetSecret is atomic per
+// backend). Intended for long-lived services: call with a background ctx
+// tied to process lifetime, keys are secret names (never values).
+func (m *SecretsManager) StartRotationLoop(ctx context.Context, keys []string, interval time.Duration) {
+	if interval <= 0 {
+		interval = 24 * time.Hour
+	}
+	go func() {
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				m.logger.Info("Secret rotation loop stopped", zap.Strings("keys", keys))
+				return
+			case <-ticker.C:
+				for _, key := range keys {
+					if _, err := m.RotateSecret(ctx, key, nil); err != nil {
+						m.logger.Error("Secret rotation failed", zap.String("key", key), zap.Error(err))
+					}
+				}
+			}
+		}
+	}()
+}
+
 // DeleteSecret deletes a secret from the default backend
 func (m *SecretsManager) DeleteSecret(ctx context.Context, key string) error {
 	m.mu.RLock()
@@ -186,11 +243,11 @@ type AWSSecretsManagerConfig struct {
 
 // AWSSecretsManagerBackend implements SecretsBackend using AWS Secrets Manager
 type AWSSecretsManagerBackend struct {
-	client     *secretsmanager.Client
-	cache      map[string]*cachedSecret
-	cacheTTL   time.Duration
-	cacheMu    sync.RWMutex
-	logger     *zap.Logger
+	client   *secretsmanager.Client
+	cache    map[string]*cachedSecret
+	cacheTTL time.Duration
+	cacheMu  sync.RWMutex
+	logger   *zap.Logger
 }
 
 type cachedSecret struct {
@@ -410,31 +467,31 @@ func isNotFoundError(err error) bool {
 
 // VaultConfig holds Vault configuration
 type VaultConfig struct {
-	Address       string
-	Token         string
-	RoleID        string
-	SecretID      string
-	AuthMethod    string // "token", "approle", "kubernetes", "aws"
-	AuthPath      string
-	MountPath     string
-	Namespace     string
-	CacheTTL      time.Duration
-	Logger        *zap.Logger
+	Address    string
+	Token      string
+	RoleID     string
+	SecretID   string
+	AuthMethod string // "token", "approle", "kubernetes", "aws"
+	AuthPath   string
+	MountPath  string
+	Namespace  string
+	CacheTTL   time.Duration
+	Logger     *zap.Logger
 }
 
 // VaultBackend implements SecretsBackend using HashiCorp Vault
 type VaultBackend struct {
-	client     *api.Client
-	mountPath  string
-	cache      map[string]*cachedSecret
-	cacheTTL   time.Duration
-	cacheMu    sync.RWMutex
-	authMethod string
-	roleID     string
-	secretID   string
-	logger     *zap.Logger
-	authMu     sync.Mutex
-	token      string
+	client      *api.Client
+	mountPath   string
+	cache       map[string]*cachedSecret
+	cacheTTL    time.Duration
+	cacheMu     sync.RWMutex
+	authMethod  string
+	roleID      string
+	secretID    string
+	logger      *zap.Logger
+	authMu      sync.Mutex
+	token       string
 	tokenExpiry time.Time
 }
 
@@ -462,15 +519,15 @@ func NewVaultBackend(ctx context.Context, cfg VaultConfig) (*VaultBackend, error
 	}
 
 	b := &VaultBackend{
-		client:      client,
-		mountPath:   cfg.MountPath,
-		cache:       make(map[string]*cachedSecret),
-		cacheTTL:    cfg.CacheTTL,
-		authMethod:  cfg.AuthMethod,
-		roleID:      cfg.RoleID,
-		secretID:    cfg.SecretID,
-		logger:      cfg.Logger,
-		token:       cfg.Token,
+		client:     client,
+		mountPath:  cfg.MountPath,
+		cache:      make(map[string]*cachedSecret),
+		cacheTTL:   cfg.CacheTTL,
+		authMethod: cfg.AuthMethod,
+		roleID:     cfg.RoleID,
+		secretID:   cfg.SecretID,
+		logger:     cfg.Logger,
+		token:      cfg.Token,
 	}
 
 	// Authenticate if needed
@@ -498,6 +555,15 @@ func (b *VaultBackend) authenticate(ctx context.Context) error {
 	var err error
 
 	switch b.authMethod {
+	case "token":
+		// Static token auth: (re)apply the configured token. Expiry is
+		// refreshed locally; server-side token TTL is enforced by Vault.
+		if b.token == "" {
+			return fmt.Errorf("vault token auth requires a configured token")
+		}
+		b.client.SetToken(b.token)
+		b.tokenExpiry = time.Now().Add(55 * time.Minute)
+		return nil
 	case "approle":
 		secret, err = b.client.Logical().Write("auth/approle/login", map[string]interface{}{
 			"role_id":   b.roleID,

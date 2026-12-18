@@ -2,31 +2,44 @@ package auth
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
+	pmiddleware "github.com/bhukkad/platform/middleware"
 	"log/slog"
 	"net/http"
 	"os"
 	"time"
 
 	"github.com/bhukkad/admin/internal/model"
-	"github.com/bhukkad/admin/internal/service"
 	"github.com/bhukkad/platform/auth"
-	"github.com/bhukkad/platform/cache"
 	"github.com/gofiber/fiber/v2"
 	"github.com/golang-jwt/jwt/v5"
 	"golang.org/x/crypto/bcrypt"
 )
 
-type AuthHandler struct {
-	service  *service.AdminService
-	cache    *cache.MultiLevelCache
-	tracer   interface{ StartSpan(context.Context, string) (interface{}, interface{ End() }) }
+// hashIdentifier returns a stable, non-reversible identifier for logging.
+func hashIdentifier(value string) string {
+	sum := sha256.Sum256([]byte(value))
+	return hex.EncodeToString(sum[:8])
 }
 
-func NewAuthHandler(svc *service.AdminService, cache *cache.MultiLevelCache, tracer interface{ StartSpan(context.Context, string) (interface{}, interface{ End() }) }) *AuthHandler {
+type AuthServiceInterface interface {
+	GetAdminUserByEmail(ctx context.Context, email string) (*model.AdminUser, error)
+}
+
+type AuthHandler struct {
+	service AuthServiceInterface
+	tracer  interface {
+		StartSpan(context.Context, string) (interface{}, interface{ End() })
+	}
+}
+
+func NewAuthHandler(svc AuthServiceInterface, tracer interface {
+	StartSpan(context.Context, string) (interface{}, interface{ End() })
+}) *AuthHandler {
 	return &AuthHandler{
 		service: svc,
-		cache:   cache,
 		tracer:  tracer,
 	}
 }
@@ -48,7 +61,7 @@ func (h *AuthHandler) Login(c *fiber.Ctx) error {
 		Password string `json:"password" binding:"required"`
 	}
 	if err := c.BodyParser(&req); err != nil {
-		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusBadRequest, err)
 	}
 
 	ctx, _ := h.startSpan(c.Context(), "AdminLogin")
@@ -59,7 +72,7 @@ func (h *AuthHandler) Login(c *fiber.Ctx) error {
 	}
 
 	if !checkPasswordHash(req.Password, user.PasswordHash) {
-		slog.Warn("login failed: invalid credentials", "email", req.Email)
+		slog.Warn("login failed: invalid credentials", "email_hash", hashIdentifier(req.Email))
 		return c.Status(http.StatusUnauthorized).JSON(fiber.Map{"error": "invalid credentials"})
 	}
 
@@ -73,13 +86,13 @@ func (h *AuthHandler) Login(c *fiber.Ctx) error {
 		"access_token":  accessToken,
 		"refresh_token": refreshToken,
 		"user": fiber.Map{
-			"id":           user.ID,
-			"email":        user.Email,
-			"username":     user.Username,
-			"first_name":   user.FirstName,
-			"last_name":    user.LastName,
-			"role":         user.Role,
-			"permissions":  user.Permissions,
+			"id":          user.ID,
+			"email":       user.Email,
+			"username":    user.Username,
+			"first_name":  user.FirstName,
+			"last_name":   user.LastName,
+			"role":        user.Role,
+			"permissions": user.Permissions,
 		},
 	})
 }
@@ -89,7 +102,7 @@ func (h *AuthHandler) RefreshToken(c *fiber.Ctx) error {
 		RefreshToken string `json:"refresh_token" binding:"required"`
 	}
 	if err := c.BodyParser(&req); err != nil {
-		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusBadRequest, err)
 	}
 
 	if req.RefreshToken == "" {

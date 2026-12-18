@@ -1,6 +1,7 @@
 package controller
 
 import (
+	pmiddleware "github.com/bhukkad/platform/middleware"
 	"strconv"
 
 	"github.com/bhukkad/engagement/internal/service"
@@ -38,7 +39,7 @@ func (c *NotificationController) TestNotification(ctx *fiber.Ctx) error {
 		Template string `json:"template" validate:"required"`
 	}
 	if err := ctx.BodyParser(&req); err != nil {
-		return ctx.Status(400).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(ctx, 400, err)
 	}
 	if req.Channel == "" {
 		req.Channel = "email"
@@ -51,7 +52,7 @@ func (c *NotificationController) TestNotification(ctx *fiber.Ctx) error {
 	}
 
 	if err := c.service.TestNotification(ctx.Context(), req.UserID, req.Channel, req.Template); err != nil {
-		return ctx.Status(500).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(ctx, 500, err)
 	}
 	return ctx.JSON(fiber.Map{"message": "test notification sent"})
 }
@@ -60,7 +61,7 @@ func (c *NotificationController) TestNotification(ctx *fiber.Ctx) error {
 func (c *NotificationController) GetUserNotifications(ctx *fiber.Ctx) error {
 	notifications, err := c.service.ListUserNotifications(ctx.Context(), ctx.Params("userId"), ctx.Query("channel"))
 	if err != nil {
-		return ctx.Status(500).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(ctx, 500, err)
 	}
 	return ctx.JSON(fiber.Map{"notifications": notifications})
 }
@@ -69,7 +70,7 @@ func (c *NotificationController) GetUserNotifications(ctx *fiber.Ctx) error {
 func (c *NotificationController) GetUnreadCount(ctx *fiber.Ctx) error {
 	count, err := c.service.GetUnreadNotificationCount(ctx.Context(), ctx.Params("userId"))
 	if err != nil {
-		return ctx.Status(500).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(ctx, 500, err)
 	}
 	return ctx.JSON(fiber.Map{"unread_count": count})
 }
@@ -84,12 +85,12 @@ func (c *NotificationController) SendToUser(ctx *fiber.Ctx) error {
 		Data    map[string]interface{} `json:"data"`
 	}
 	if err := ctx.BodyParser(&req); err != nil {
-		return ctx.Status(400).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(ctx, 400, err)
 	}
 
 	notification, err := c.service.SendNotification(ctx.Context(), req.UserID, req.Channel, req.Subject, req.Body, "", req.Data)
 	if err != nil {
-		return ctx.Status(500).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(ctx, 500, err)
 	}
 	return ctx.JSON(fiber.Map{"message": "notification queued", "notification": notification})
 }
@@ -104,12 +105,12 @@ func (c *NotificationController) Broadcast(ctx *fiber.Ctx) error {
 		Data    map[string]interface{} `json:"data"`
 	}
 	if err := ctx.BodyParser(&req); err != nil {
-		return ctx.Status(400).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(ctx, 400, err)
 	}
 
 	sent, err := c.service.BroadcastNotifications(ctx.Context(), req.UserIDs, req.Channel, req.Subject, req.Body, req.Data)
 	if err != nil && sent == 0 {
-		return ctx.Status(500).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(ctx, 500, err)
 	}
 	return ctx.JSON(fiber.Map{"message": "broadcast queued", "sent": sent})
 }

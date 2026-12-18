@@ -11,10 +11,10 @@ import (
 )
 
 type ComplianceHandler struct {
-	complianceService *service.ComplianceService
+	complianceService service.ComplianceServiceInterface
 }
 
-func NewComplianceHandler(complianceService *service.ComplianceService) *ComplianceHandler {
+func NewComplianceHandler(complianceService service.ComplianceServiceInterface) *ComplianceHandler {
 	return &ComplianceHandler{complianceService: complianceService}
 }
 

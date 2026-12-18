@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	pmiddleware "github.com/bhukkad/platform/middleware"
 	"net/http"
 	"os"
 	"strconv"
@@ -12,7 +13,6 @@ import (
 	"time"
 
 	"github.com/bhukkad/catalog/internal/model"
-	"github.com/bhukkad/catalog/internal/service"
 	"github.com/bhukkad/platform/authz"
 	platformhttp "github.com/bhukkad/platform/http"
 	"github.com/bhukkad/platform/observability/tracing"
@@ -22,9 +22,25 @@ import (
 	"go.opentelemetry.io/otel/trace"
 )
 
+// InternalServiceInterface defines the subset of CatalogServiceInterface used by InternalHandler.
+type InternalServiceInterface interface {
+	GetMenuSnapshot(ctx context.Context, restaurantID string) (interface{}, error)
+	GetRestaurantOwner(ctx context.Context, restaurantID string) (interface{}, error)
+	CreateRestaurant(ctx context.Context, restaurant *model.Restaurant) error
+	ListRestaurantsByOwner(ctx context.Context, ownerID string) ([]*model.Restaurant, error)
+	UpdateRestaurant(ctx context.Context, restaurant *model.Restaurant) error
+	GetRestaurant(ctx context.Context, id uuid.UUID) (*model.Restaurant, error)
+	GetOwnerOrderStats(ctx context.Context, id uuid.UUID, days int) (int64, float64, float64, error)
+	ListOwnerSettlements(ctx context.Context, id uuid.UUID, page, size int) ([]*model.OwnerSettlement, int64, error)
+	ListOwnerSettlementsCursor(ctx context.Context, id uuid.UUID, cursorID int64, size int) ([]*model.OwnerSettlement, error)
+	RespondToReview(ctx context.Context, reviewID uuid.UUID, response string) (*model.Review, error)
+	ToggleRestaurantOpenStatus(ctx context.Context, id uuid.UUID, isOpen bool) (*model.Restaurant, error)
+	SetRestaurantBusyMode(ctx context.Context, id uuid.UUID, busy bool, until *time.Time) error
+}
+
 // InternalHandler handles internal HTTP endpoints.
 type InternalHandler struct {
-	service     *service.CatalogService
+	service     InternalServiceInterface
 	authSvc     AuthServiceInterface
 	metrics     interface{}
 	tracer      trace.Tracer
@@ -32,7 +48,7 @@ type InternalHandler struct {
 }
 
 // NewInternalHandler creates a new InternalHandler.
-func NewInternalHandler(svc *service.CatalogService, authSvc AuthServiceInterface, metrics interface{}, tracer trace.Tracer) *InternalHandler {
+func NewInternalHandler(svc InternalServiceInterface, authSvc AuthServiceInterface, metrics interface{}, tracer trace.Tracer) *InternalHandler {
 	return &InternalHandler{
 		service: svc,
 		authSvc: authSvc,
@@ -60,7 +76,7 @@ func (h *InternalHandler) GetInternalMenuSnapshot(c *fiber.Ctx) error {
 	defer span.End()
 	snapshot, err := h.service.GetMenuSnapshot(ctx, restaurantID)
 	if err != nil {
-		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
 	}
 	return c.Status(http.StatusOK).JSON(snapshot)
 }
@@ -72,7 +88,7 @@ func (h *InternalHandler) GetInternalRestaurantOwner(c *fiber.Ctx) error {
 	defer span.End()
 	owner, err := h.service.GetRestaurantOwner(ctx, restaurantID)
 	if err != nil {
-		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
 	}
 	return c.Status(http.StatusOK).JSON(owner)
 }
@@ -92,7 +108,7 @@ func (h *InternalHandler) SettlePayouts(c *fiber.Ctx) error {
 	createBody, _ := json.Marshal(fiber.Map{"run_date": runDate})
 	createReq, err := http.NewRequestWithContext(c.Context(), http.MethodPost, base+"/api/v1/settlements/runs", bytes.NewReader(createBody))
 	if err != nil {
-		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
 	}
 	createReq.Header.Set("Content-Type", "application/json")
 	if h := platformhttp.ServiceAuthHeader("COMMERCE_SERVICE_TOKEN", c.Get("Authorization")); h != "" {
@@ -117,7 +133,7 @@ func (h *InternalHandler) SettlePayouts(c *fiber.Ctx) error {
 	}
 	processReq, err := http.NewRequestWithContext(c.Context(), http.MethodPost, base+"/api/v1/settlements/runs/"+strconv.FormatInt(run.ID, 10)+"/process", nil)
 	if err != nil {
-		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
 	}
 	if h := platformhttp.ServiceAuthHeader("COMMERCE_SERVICE_TOKEN", c.Get("Authorization")); h != "" {
 		processReq.Header.Set("Authorization", h)
@@ -149,7 +165,7 @@ func (h *InternalHandler) CreateOwnerRestaurant(c *fiber.Ctx) error {
 		AverageDeliveryTime *int                   `json:"averageDeliveryTime"`
 	}
 	if err := c.BodyParser(&req); err != nil {
-		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusBadRequest, err)
 	}
 	if req.Name == "" {
 		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "name is required"})
@@ -181,7 +197,7 @@ func (h *InternalHandler) CreateOwnerRestaurant(c *fiber.Ctx) error {
 	ctx, span := h.startSpan(c.Context(), "CreateOwnerRestaurant")
 	defer span.End()
 	if err := h.service.CreateRestaurant(ctx, restaurant); err != nil {
-		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
 	}
 	return c.Status(http.StatusCreated).JSON(restaurant)
 }
@@ -196,7 +212,7 @@ func (h *InternalHandler) GetMyRestaurants(c *fiber.Ctx) error {
 	defer span.End()
 	restaurants, err := h.service.ListRestaurantsByOwner(ctx, ownerID)
 	if err != nil {
-		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
 	}
 	return c.JSON(restaurants)
 }
@@ -209,13 +225,13 @@ func (h *InternalHandler) UpdateOwnerRestaurant(c *fiber.Ctx) error {
 	}
 	var req model.Restaurant
 	if err := c.BodyParser(&req); err != nil {
-		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusBadRequest, err)
 	}
 	req.ID = id
 	ctx, span := h.startSpan(c.Context(), "UpdateOwnerRestaurant")
 	defer span.End()
 	if err := h.service.UpdateRestaurant(ctx, &req); err != nil {
-		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
 	}
 	return c.JSON(req)
 }
@@ -235,7 +251,7 @@ func (h *InternalHandler) DeleteOwnerRestaurant(c *fiber.Ctx) error {
 	restaurant.IsActive = false
 	restaurant.IsOpen = false
 	if err := h.service.UpdateRestaurant(ctx, restaurant); err != nil {
-		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
 	}
 	return c.JSON(restaurant)
 }
@@ -266,7 +282,7 @@ func (h *InternalHandler) GetOwnerAnalytics(c *fiber.Ctx) error {
 	}
 	totalOrders, totalRevenue, avgOrderValue, err := h.service.GetOwnerOrderStats(ctx, id, days)
 	if err != nil {
-		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
 	}
 	return c.JSON(fiber.Map{"restaurantId": id, "days": days, "totalOrders": totalOrders, "totalRevenue": totalRevenue, "averageOrderValue": avgOrderValue, "avgRating": avgRating, "totalReviews": totalReviews})
 }
@@ -289,7 +305,7 @@ func (h *InternalHandler) GetOwnerSettlements(c *fiber.Ctx) error {
 	defer span.End()
 	items, total, err := h.service.ListOwnerSettlements(ctx, id, page, size)
 	if err != nil {
-		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
 	}
 	hasNext := int64((page+1)*size) < total
 	return c.JSON(fiber.Map{"items": items, "page": page, "size": size, "total": total, "hasNext": hasNext})
@@ -318,7 +334,7 @@ func (h *InternalHandler) GetOwnerSettlementsCursor(c *fiber.Ctx) error {
 	defer span.End()
 	items, err := h.service.ListOwnerSettlementsCursor(ctx, id, cursorID, size)
 	if err != nil {
-		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
 	}
 	nextCursor := ""
 	if len(items) == size && len(items) > 0 {
@@ -364,7 +380,7 @@ func (h *InternalHandler) ToggleOwnerStatus(c *fiber.Ctx) error {
 	defer span.End()
 	restaurant, err := h.service.ToggleRestaurantOpenStatus(ctx, id, isOpen)
 	if err != nil {
-		return c.Status(http.StatusNotFound).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusNotFound, err)
 	}
 	return c.JSON(restaurant)
 }
@@ -399,7 +415,7 @@ func (h *InternalHandler) SetOwnerBusyMode(c *fiber.Ctx) error {
 	ctx, span := h.startSpan(c.Context(), "SetOwnerBusyMode")
 	defer span.End()
 	if err := h.service.SetRestaurantBusyMode(ctx, id, busy, until); err != nil {
-		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
 	}
 	return c.JSON(fiber.Map{"id": id, "busyMode": busy, "busyUntil": until})
 }
@@ -413,7 +429,7 @@ func (h *InternalHandler) ClearOwnerBusyMode(c *fiber.Ctx) error {
 	ctx, span := h.startSpan(c.Context(), "ClearOwnerBusyMode")
 	defer span.End()
 	if err := h.service.SetRestaurantBusyMode(ctx, id, false, nil); err != nil {
-		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
 	}
 	return c.JSON(fiber.Map{"id": id, "busyMode": false})
 }

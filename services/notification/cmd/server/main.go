@@ -190,7 +190,7 @@ func main() {
 				code = e.Code
 			}
 			slog.Error("request error", "error", err, "path", c.Path())
-			return c.Status(code).JSON(fiber.Map{"error": err.Error()})
+			return pmiddleware.RespondError(c, code, err)
 		},
 	})
 
@@ -230,6 +230,11 @@ func main() {
 		return c.JSON(fiber.Map{"status": "ok"})
 	})
 	app.Get("/health/ready", func(c *fiber.Ctx) error {
+		pingCtx, cancel := context.WithTimeout(c.Context(), 2*time.Second)
+		defer cancel()
+		if err := db.Ping(pingCtx); err != nil {
+			return c.Status(fiber.StatusServiceUnavailable).JSON(fiber.Map{"status": "not ready", "reason": "database unavailable"})
+		}
 		return c.JSON(fiber.Map{"status": "ready"})
 	})
 

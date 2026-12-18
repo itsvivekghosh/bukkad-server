@@ -2,6 +2,7 @@ package handler
 
 import (
 	"context"
+	pmiddleware "github.com/bhukkad/platform/middleware"
 	"net/http"
 
 	"github.com/bhukkad/admin/internal/service"
@@ -11,11 +12,11 @@ import (
 )
 
 type FraudAnalyticsHandler struct {
-	service *service.AdminService
+	service service.AdminServiceInterface
 	tracer  trace.Tracer
 }
 
-func NewFraudAnalyticsHandler(svc *service.AdminService, tracer trace.Tracer) *FraudAnalyticsHandler {
+func NewFraudAnalyticsHandler(svc service.AdminServiceInterface, tracer trace.Tracer) *FraudAnalyticsHandler {
 	return &FraudAnalyticsHandler{
 		service: svc,
 		tracer:  tracer,
@@ -39,7 +40,7 @@ func (h *FraudAnalyticsHandler) GetFraudAnalyticsSummary(c *fiber.Ctx) error {
 
 	summary, err := h.service.GetFraudSummary(c.Context())
 	if err != nil {
-		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
 	}
 
 	return c.Status(http.StatusOK).JSON(summary)
@@ -51,7 +52,7 @@ func (h *FraudAnalyticsHandler) GetFraudDashboard(c *fiber.Ctx) error {
 
 	dashboard, err := h.service.GetFraudDashboard(c.Context())
 	if err != nil {
-		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
 	}
 
 	return c.Status(http.StatusOK).JSON(dashboard)
@@ -63,7 +64,7 @@ func (h *FraudAnalyticsHandler) GetPendingFraud(c *fiber.Ctx) error {
 
 	events, err := h.service.GetPendingFraud(c.Context())
 	if err != nil {
-		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
 	}
 
 	return c.Status(http.StatusOK).JSON(fiber.Map{"data": events})

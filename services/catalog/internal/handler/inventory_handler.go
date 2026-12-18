@@ -2,12 +2,12 @@ package handler
 
 import (
 	"context"
+	pmiddleware "github.com/bhukkad/platform/middleware"
 	"net/http"
 	"strconv"
 	"time"
 
 	"github.com/bhukkad/catalog/internal/model"
-	"github.com/bhukkad/catalog/internal/service"
 	"github.com/bhukkad/platform/authz"
 	"github.com/bhukkad/platform/observability/tracing"
 	"github.com/gofiber/fiber/v2"
@@ -15,22 +15,37 @@ import (
 	"go.opentelemetry.io/otel/trace"
 )
 
+// InventoryServiceInterface defines the subset of CatalogServiceInterface used by InventoryHandler.
+type InventoryServiceInterface interface {
+	GetInventory(ctx context.Context, menuItemID uuid.UUID) (*model.Inventory, error)
+	UpdateInventory(ctx context.Context, inventory *model.Inventory) error
+	ReserveStock(ctx context.Context, menuItemID uuid.UUID, quantity int) error
+	ReleaseStock(ctx context.Context, menuItemID uuid.UUID, quantity int) error
+	ReserveStockItems(ctx context.Context, items []model.StockReservationItem, ttl time.Duration) error
+	ReleaseStockItems(ctx context.Context, items []model.StockReservationItem) error
+	ExpireReservations(ctx context.Context) (int, error)
+	GetActiveReservations(ctx context.Context, menuItemID uuid.UUID) ([]*model.InventoryReservation, error)
+	RaiseInventoryAlert(ctx context.Context, alert *model.InventoryAlert) error
+	ListInventoryAlerts(ctx context.Context, menuItemID uuid.UUID) ([]*model.InventoryAlert, error)
+	SyncStockReservation(ctx context.Context, menuItemID uuid.UUID) error
+}
+
 // InventoryHandler handles inventory-related HTTP endpoints.
 type InventoryHandler struct {
-	service  *service.CatalogService
-	authSvc  AuthServiceInterface
-	metrics  interface{}
-	tracer   trace.Tracer
+	service     InventoryServiceInterface
+	authSvc     AuthServiceInterface
+	metrics     interface{}
+	tracer      trace.Tracer
 	authzEngine *authz.PolicyEngine
 }
 
 // NewInventoryHandler creates a new InventoryHandler.
-func NewInventoryHandler(svc *service.CatalogService, authSvc AuthServiceInterface, metrics interface{}, tracer trace.Tracer) *InventoryHandler {
+func NewInventoryHandler(svc InventoryServiceInterface, authSvc AuthServiceInterface, metrics interface{}, tracer trace.Tracer) *InventoryHandler {
 	return &InventoryHandler{
-		service:  svc,
-		authSvc:  authSvc,
-		metrics:  metrics,
-		tracer:   tracer,
+		service: svc,
+		authSvc: authSvc,
+		metrics: metrics,
+		tracer:  tracer,
 	}
 }
 
@@ -56,7 +71,7 @@ func (h *InventoryHandler) GetInventory(c *fiber.Ctx) error {
 
 	inventory, err := h.service.GetInventory(ctx, id)
 	if err != nil {
-		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
 	}
 	if inventory == nil {
 		return c.Status(http.StatusNotFound).JSON(fiber.Map{"error": "Inventory not found"})
@@ -75,7 +90,7 @@ func (h *InventoryHandler) UpdateInventory(c *fiber.Ctx) error {
 
 	var req model.Inventory
 	if err := c.BodyParser(&req); err != nil {
-		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusBadRequest, err)
 	}
 
 	req.MenuItemID = id
@@ -84,7 +99,7 @@ func (h *InventoryHandler) UpdateInventory(c *fiber.Ctx) error {
 	defer span.End()
 
 	if err := h.service.UpdateInventory(ctx, &req); err != nil {
-		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
 	}
 
 	return c.Status(http.StatusOK).JSON(req)
@@ -102,12 +117,12 @@ func (h *InventoryHandler) ReserveStock(c *fiber.Ctx) error {
 		Quantity int `json:"quantity" validate:"required,gt=0"`
 	}
 	if err := c.BodyParser(&req); err != nil {
-		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusBadRequest, err)
 	}
 
 	ctx := c.Context()
 	if err := h.service.ReserveStock(ctx, menuItemID, req.Quantity); err != nil {
-		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
 	}
 
 	return c.JSON(fiber.Map{"message": "stock reserved"})
@@ -125,12 +140,12 @@ func (h *InventoryHandler) ReleaseStock(c *fiber.Ctx) error {
 		Quantity int `json:"quantity" validate:"required,gt=0"`
 	}
 	if err := c.BodyParser(&req); err != nil {
-		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusBadRequest, err)
 	}
 
 	ctx := c.Context()
 	if err := h.service.ReleaseStock(ctx, menuItemID, req.Quantity); err != nil {
-		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
 	}
 
 	return c.JSON(fiber.Map{"message": "stock released"})
@@ -140,7 +155,7 @@ func (h *InventoryHandler) ReleaseStock(c *fiber.Ctx) error {
 func (h *InventoryHandler) ReserveStockItems(c *fiber.Ctx) error {
 	var req model.StockReservationRequest
 	if err := c.BodyParser(&req); err != nil {
-		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusBadRequest, err)
 	}
 
 	ttl := 15 * time.Minute
@@ -154,7 +169,7 @@ func (h *InventoryHandler) ReserveStockItems(c *fiber.Ctx) error {
 	defer span.End()
 
 	if err := h.service.ReserveStockItems(ctx, req.Items, ttl); err != nil {
-		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusBadRequest, err)
 	}
 	return c.Status(http.StatusOK).JSON(fiber.Map{"message": "Stock reserved successfully"})
 }
@@ -163,14 +178,14 @@ func (h *InventoryHandler) ReserveStockItems(c *fiber.Ctx) error {
 func (h *InventoryHandler) ReleaseStockItems(c *fiber.Ctx) error {
 	var req model.StockReservationRequest
 	if err := c.BodyParser(&req); err != nil {
-		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusBadRequest, err)
 	}
 
 	ctx, span := h.startSpan(c.Context(), "ReleaseStockItems")
 	defer span.End()
 
 	if err := h.service.ReleaseStockItems(ctx, req.Items); err != nil {
-		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusBadRequest, err)
 	}
 	return c.Status(http.StatusOK).JSON(fiber.Map{"message": "Stock released successfully"})
 }
@@ -182,7 +197,7 @@ func (h *InventoryHandler) ExpireReservations(c *fiber.Ctx) error {
 
 	count, err := h.service.ExpireReservations(ctx)
 	if err != nil {
-		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
 	}
 	return c.Status(http.StatusOK).JSON(fiber.Map{"expired": count})
 }
@@ -199,7 +214,7 @@ func (h *InventoryHandler) GetActiveReservations(c *fiber.Ctx) error {
 
 	reservations, err := h.service.GetActiveReservations(ctx, menuItemID)
 	if err != nil {
-		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
 	}
 	return c.Status(http.StatusOK).JSON(fiber.Map{"data": reservations})
 }
@@ -222,7 +237,7 @@ func (h *InventoryHandler) RaiseInventoryAlertHandler(c *fiber.Ctx) error {
 	defer span.End()
 	alert := &model.InventoryAlert{ID: uuid.New(), MenuItemID: menuItemID, CurrentStock: currentStock, Threshold: threshold, CreatedAt: time.Now()}
 	if err := h.service.RaiseInventoryAlert(ctx, alert); err != nil {
-		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
 	}
 	return c.Status(http.StatusCreated).JSON(alert)
 }
@@ -237,7 +252,7 @@ func (h *InventoryHandler) ListInventoryAlertsHandler(c *fiber.Ctx) error {
 	defer span.End()
 	alerts, err := h.service.ListInventoryAlerts(ctx, menuItemID)
 	if err != nil {
-		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
 	}
 	return c.Status(http.StatusOK).JSON(alerts)
 }
@@ -251,7 +266,7 @@ func (h *InventoryHandler) SyncStockReservationHandler(c *fiber.Ctx) error {
 	ctx, span := h.startSpan(c.Context(), "SyncStockReservation")
 	defer span.End()
 	if err := h.service.SyncStockReservation(ctx, menuItemID); err != nil {
-		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
 	}
 	return c.SendStatus(http.StatusOK)
 }

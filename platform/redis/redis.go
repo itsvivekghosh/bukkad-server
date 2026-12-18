@@ -21,21 +21,37 @@ func NewRedisClient(cfg config.RedisConfig) (*redis.Client, error) {
 		minIdle = 1
 	}
 
-	client := redis.NewClient(&redis.Options{
-		Addr:         fmt.Sprintf("%s:%d", cfg.Host, cfg.Port),
-		Password:     cfg.Password,
-		DB:           cfg.DB,
-		PoolSize:     poolSize,
-		MinIdleConns: minIdle,
-		// Explicit timeouts so a slow Redis cannot stall request goroutines.
-		DialTimeout:     5 * time.Second,
-		ReadTimeout:     3 * time.Second,
-		WriteTimeout:    3 * time.Second,
-		PoolTimeout:     4 * time.Second,
-		MaxRetries:      3,
-		MinRetryBackoff: 8 * time.Millisecond,
-		MaxRetryBackoff: 512 * time.Millisecond,
-	})
+	var client *redis.Client
+	if len(cfg.SentinelAddrs) > 0 {
+		master := cfg.SentinelMaster
+		if master == "" {
+			master = "mymaster"
+		}
+		client = redis.NewFailoverClient(&redis.FailoverOptions{
+			MasterName:    master,
+			SentinelAddrs: cfg.SentinelAddrs,
+			Password:      cfg.Password,
+			DB:            cfg.DB,
+			PoolSize:      poolSize,
+			MinIdleConns:  minIdle,
+		})
+	} else {
+		client = redis.NewClient(&redis.Options{
+			Addr:         fmt.Sprintf("%s:%d", cfg.Host, cfg.Port),
+			Password:     cfg.Password,
+			DB:           cfg.DB,
+			PoolSize:     poolSize,
+			MinIdleConns: minIdle,
+			// Explicit timeouts so a slow Redis cannot stall request goroutines.
+			DialTimeout:     5 * time.Second,
+			ReadTimeout:     3 * time.Second,
+			WriteTimeout:    3 * time.Second,
+			PoolTimeout:     4 * time.Second,
+			MaxRetries:      3,
+			MinRetryBackoff: 8 * time.Millisecond,
+			MaxRetryBackoff: 512 * time.Millisecond,
+		})
+	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()

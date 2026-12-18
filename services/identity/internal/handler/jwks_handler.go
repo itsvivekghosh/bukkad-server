@@ -7,10 +7,10 @@ import (
 )
 
 type JwksHandler struct {
-	jwtService *service.JWTService
+	jwtService service.JWTServiceInterface
 }
 
-func NewJwksHandler(jwtService *service.JWTService) *JwksHandler {
+func NewJwksHandler(jwtService service.JWTServiceInterface) *JwksHandler {
 	return &JwksHandler{jwtService: jwtService}
 }
 

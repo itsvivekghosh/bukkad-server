@@ -2,11 +2,11 @@ package handler
 
 import (
 	"context"
+	pmiddleware "github.com/bhukkad/platform/middleware"
 	"net/http"
 	"strconv"
 
 	"github.com/bhukkad/catalog/internal/model"
-	"github.com/bhukkad/catalog/internal/service"
 	"github.com/bhukkad/platform/authz"
 	"github.com/bhukkad/platform/observability/tracing"
 	"github.com/gofiber/fiber/v2"
@@ -14,22 +14,33 @@ import (
 	"go.opentelemetry.io/otel/trace"
 )
 
+// SearchServiceInterface defines the subset of CatalogServiceInterface used by SearchHandler.
+type SearchServiceInterface interface {
+	UnifiedSearch(ctx context.Context, keyword string, limit int) (interface{}, error)
+	SearchSuggest(ctx context.Context, prefix string, limit int) ([]string, error)
+	Suggest(ctx context.Context, prefix string, limit int) ([]model.AutocompleteSuggestion, error)
+	GetAllCuisines(ctx context.Context) ([]*model.Cuisine, error)
+	CreateCuisine(ctx context.Context, name string) (*model.Cuisine, error)
+	GetFeed(ctx context.Context) ([]*model.FeedItem, error)
+	ListPromotions(ctx context.Context, restaurantID uuid.UUID) ([]*model.RestaurantPromotion, error)
+}
+
 // SearchHandler handles search-related HTTP endpoints.
 type SearchHandler struct {
-	service  *service.CatalogService
-	authSvc  AuthServiceInterface
-	metrics  interface{}
-	tracer   trace.Tracer
+	service     SearchServiceInterface
+	authSvc     AuthServiceInterface
+	metrics     interface{}
+	tracer      trace.Tracer
 	authzEngine *authz.PolicyEngine
 }
 
 // NewSearchHandler creates a new SearchHandler.
-func NewSearchHandler(svc *service.CatalogService, authSvc AuthServiceInterface, metrics interface{}, tracer trace.Tracer) *SearchHandler {
+func NewSearchHandler(svc SearchServiceInterface, authSvc AuthServiceInterface, metrics interface{}, tracer trace.Tracer) *SearchHandler {
 	return &SearchHandler{
-		service:  svc,
-		authSvc:  authSvc,
-		metrics:  metrics,
-		tracer:   tracer,
+		service: svc,
+		authSvc: authSvc,
+		metrics: metrics,
+		tracer:  tracer,
 	}
 }
 
@@ -57,7 +68,7 @@ func (h *SearchHandler) UnifiedSearch(c *fiber.Ctx) error {
 
 	result, err := h.service.UnifiedSearch(ctx, keyword, limit)
 	if err != nil {
-		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
 	}
 
 	return c.Status(http.StatusOK).JSON(result)
@@ -78,7 +89,7 @@ func (h *SearchHandler) SearchSuggest(c *fiber.Ctx) error {
 
 	suggestions, err := h.service.SearchSuggest(ctx, prefix, limit)
 	if err != nil {
-		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
 	}
 
 	return c.Status(http.StatusOK).JSON(fiber.Map{"data": suggestions})
@@ -103,7 +114,7 @@ func (h *SearchHandler) Autocomplete(c *fiber.Ctx) error {
 
 	suggestions, err := h.service.Suggest(ctx, prefix, limit)
 	if err != nil {
-		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
 	}
 	return c.Status(http.StatusOK).JSON(fiber.Map{"data": suggestions})
 }
@@ -119,7 +130,7 @@ func (h *SearchHandler) ListCuisines(c *fiber.Ctx) error {
 
 	cuisines, err := h.service.GetAllCuisines(ctx)
 	if err != nil {
-		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
 	}
 	if cuisines == nil {
 		cuisines = []*model.Cuisine{}
@@ -138,7 +149,7 @@ func (h *SearchHandler) CreateCuisine(c *fiber.Ctx) error {
 		Name string `json:"name" binding:"required"`
 	}
 	if err := c.BodyParser(&req); err != nil {
-		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusBadRequest, err)
 	}
 
 	ctx, span := h.startSpan(c.Context(), "CreateCuisine")
@@ -146,7 +157,7 @@ func (h *SearchHandler) CreateCuisine(c *fiber.Ctx) error {
 
 	cuisine, err := h.service.CreateCuisine(ctx, req.Name)
 	if err != nil {
-		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusBadRequest, err)
 	}
 
 	return c.Status(http.StatusCreated).JSON(cuisine)
@@ -163,7 +174,7 @@ func (h *SearchHandler) GetFeed(c *fiber.Ctx) error {
 
 	items, err := h.service.GetFeed(ctx)
 	if err != nil {
-		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
 	}
 	return c.Status(http.StatusOK).JSON(fiber.Map{"data": items})
 }
@@ -174,7 +185,7 @@ func (h *SearchHandler) ListPromotions(c *fiber.Ctx) error {
 	defer span.End()
 	promotions, err := h.service.ListPromotions(ctx, uuid.Nil)
 	if err != nil {
-		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
 	}
 	return c.Status(http.StatusOK).JSON(fiber.Map{"data": promotions})
 }

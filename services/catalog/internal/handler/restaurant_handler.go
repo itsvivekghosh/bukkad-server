@@ -3,12 +3,12 @@ package handler
 import (
 	"context"
 	"errors"
+	pmiddleware "github.com/bhukkad/platform/middleware"
 	"net/http"
 	"strconv"
 	"strings"
 
 	"github.com/bhukkad/catalog/internal/model"
-	"github.com/bhukkad/catalog/internal/service"
 	"github.com/bhukkad/platform/authz"
 	"github.com/bhukkad/platform/observability/tracing"
 	"github.com/gofiber/fiber/v2"
@@ -17,22 +17,40 @@ import (
 	"go.opentelemetry.io/otel/trace"
 )
 
+// RestaurantServiceInterface defines the subset of CatalogServiceInterface used by RestaurantHandler.
+type RestaurantServiceInterface interface {
+	SearchRestaurants(ctx context.Context, filter model.RestaurantSearchFilter) ([]*model.Restaurant, int64, error)
+	GetRestaurant(ctx context.Context, id uuid.UUID) (*model.Restaurant, error)
+	GetNearbyRestaurants(ctx context.Context, lat, lng, radius float64, filter model.RestaurantSearchFilter) ([]*model.Restaurant, int64, error)
+	GetCategoriesByRestaurant(ctx context.Context, restaurantID uuid.UUID) ([]*model.Category, error)
+	CreateCategory(ctx context.Context, req *model.Category) error
+	SetRestaurantCommission(ctx context.Context, id uuid.UUID, rate float64) error
+	SetOnboardingStatus(ctx context.Context, id uuid.UUID, status string) error
+	GetOnboardingStatus(ctx context.Context, userID string) (map[string]interface{}, error)
+	CreateRestaurant(ctx context.Context, restaurant *model.Restaurant) error
+	UpdateRestaurant(ctx context.Context, restaurant *model.Restaurant) error
+	DeleteRestaurant(ctx context.Context, id uuid.UUID) error
+	GetMenuItems(ctx context.Context, restaurantID uuid.UUID, filter model.MenuItemSearchFilter) ([]*model.MenuItem, int64, error)
+	GetBestsellers(ctx context.Context, restaurantID uuid.UUID, limit int) ([]*model.MenuItem, error)
+	GetRecommended(ctx context.Context, restaurantID uuid.UUID, limit int) ([]*model.MenuItem, error)
+}
+
 // RestaurantHandler handles restaurant-related HTTP endpoints.
 type RestaurantHandler struct {
-	service  *service.CatalogService
-	authSvc  AuthServiceInterface
-	metrics  interface{}
-	tracer   trace.Tracer
+	service     RestaurantServiceInterface
+	authSvc     AuthServiceInterface
+	metrics     interface{}
+	tracer      trace.Tracer
 	authzEngine *authz.PolicyEngine
 }
 
 // NewRestaurantHandler creates a new RestaurantHandler.
-func NewRestaurantHandler(svc *service.CatalogService, authSvc AuthServiceInterface, metrics interface{}, tracer trace.Tracer) *RestaurantHandler {
+func NewRestaurantHandler(svc RestaurantServiceInterface, authSvc AuthServiceInterface, metrics interface{}, tracer trace.Tracer) *RestaurantHandler {
 	return &RestaurantHandler{
-		service:  svc,
-		authSvc:  authSvc,
-		metrics:  metrics,
-		tracer:   tracer,
+		service: svc,
+		authSvc: authSvc,
+		metrics: metrics,
+		tracer:  tracer,
 	}
 }
 
@@ -53,7 +71,7 @@ func (h *RestaurantHandler) SearchRestaurants(c *fiber.Ctx) error {
 
 	var filter model.RestaurantSearchFilter
 	if err := c.QueryParser(&filter); err != nil {
-		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusBadRequest, err)
 	}
 	if filter.Page <= 0 {
 		filter.Page = 1
@@ -70,7 +88,7 @@ func (h *RestaurantHandler) SearchRestaurants(c *fiber.Ctx) error {
 
 	restaurants, total, err := h.service.SearchRestaurants(ctx, filter)
 	if err != nil {
-		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
 	}
 	if restaurants == nil {
 		restaurants = []*model.Restaurant{}
@@ -104,7 +122,7 @@ func (h *RestaurantHandler) GetRestaurant(c *fiber.Ctx) error {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return c.Status(http.StatusNotFound).JSON(fiber.Map{"error": "Restaurant not found"})
 		}
-		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
 	}
 	if restaurant == nil {
 		return c.Status(http.StatusNotFound).JSON(fiber.Map{"error": "Restaurant not found"})
@@ -143,7 +161,7 @@ func (h *RestaurantHandler) GetNearbyRestaurants(c *fiber.Ctx) error {
 
 	restaurants, _, err := h.service.GetNearbyRestaurants(ctx, lat, lng, radius, model.RestaurantSearchFilter{Page: 1, PageSize: 50})
 	if err != nil {
-		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
 	}
 	return c.Status(http.StatusOK).JSON(fiber.Map{"data": restaurants})
 }
@@ -156,14 +174,14 @@ func (h *RestaurantHandler) CreateRestaurant(c *fiber.Ctx) error {
 
 	var req model.Restaurant
 	if err := c.BodyParser(&req); err != nil {
-		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusBadRequest, err)
 	}
 
 	ctx, span := h.startSpan(c.Context(), "CreateRestaurant")
 	defer span.End()
 
 	if err := h.service.CreateRestaurant(ctx, &req); err != nil {
-		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
 	}
 
 	return c.Status(http.StatusCreated).JSON(req)
@@ -183,7 +201,7 @@ func (h *RestaurantHandler) UpdateRestaurant(c *fiber.Ctx) error {
 
 	var req model.Restaurant
 	if err := c.BodyParser(&req); err != nil {
-		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusBadRequest, err)
 	}
 
 	req.ID = id
@@ -192,7 +210,7 @@ func (h *RestaurantHandler) UpdateRestaurant(c *fiber.Ctx) error {
 	defer span.End()
 
 	if err := h.service.UpdateRestaurant(ctx, &req); err != nil {
-		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
 	}
 
 	return c.Status(http.StatusOK).JSON(req)
@@ -214,7 +232,7 @@ func (h *RestaurantHandler) DeleteRestaurant(c *fiber.Ctx) error {
 	defer span.End()
 
 	if err := h.service.DeleteRestaurant(ctx, id); err != nil {
-		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
 	}
 
 	return c.Status(http.StatusOK).JSON(fiber.Map{"message": "Restaurant deleted successfully"})
@@ -235,7 +253,7 @@ func (h *RestaurantHandler) GetRestaurantMenu(c *fiber.Ctx) error {
 	available := true
 	items, _, err := h.service.GetMenuItems(ctx, restaurantID, model.MenuItemSearchFilter{Page: 1, PageSize: 100, IsAvailable: &available})
 	if err != nil {
-		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
 	}
 
 	return c.JSON(fiber.Map{"data": items})
@@ -249,14 +267,14 @@ func (h *RestaurantHandler) CreateCategory(c *fiber.Ctx) error {
 
 	var req model.Category
 	if err := c.BodyParser(&req); err != nil {
-		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusBadRequest, err)
 	}
 
 	ctx, span := h.startSpan(c.Context(), "CreateCategory")
 	defer span.End()
 
 	if err := h.service.CreateCategory(ctx, &req); err != nil {
-		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
 	}
 
 	return c.Status(http.StatusCreated).JSON(req)
@@ -279,7 +297,7 @@ func (h *RestaurantHandler) GetCategories(c *fiber.Ctx) error {
 
 	categories, err := h.service.GetCategoriesByRestaurant(ctx, id)
 	if err != nil {
-		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
 	}
 
 	return c.Status(http.StatusOK).JSON(categories)
@@ -330,7 +348,7 @@ func (h *RestaurantHandler) ApproveRestaurant(c *fiber.Ctx) error {
 	defer span.End()
 	restaurant, err := h.service.GetRestaurant(ctx, id)
 	if err != nil {
-		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
 	}
 	if restaurant == nil {
 		return c.Status(http.StatusNotFound).JSON(fiber.Map{"error": "Restaurant not found"})
@@ -338,7 +356,7 @@ func (h *RestaurantHandler) ApproveRestaurant(c *fiber.Ctx) error {
 	restaurant.IsActive = true
 	restaurant.IsOpen = true
 	if err := h.service.UpdateRestaurant(ctx, restaurant); err != nil {
-		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
 	}
 	return c.JSON(restaurant)
 }
@@ -353,7 +371,7 @@ func (h *RestaurantHandler) SuspendRestaurant(c *fiber.Ctx) error {
 	defer span.End()
 	restaurant, err := h.service.GetRestaurant(ctx, id)
 	if err != nil {
-		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
 	}
 	if restaurant == nil {
 		return c.Status(http.StatusNotFound).JSON(fiber.Map{"error": "Restaurant not found"})
@@ -361,7 +379,7 @@ func (h *RestaurantHandler) SuspendRestaurant(c *fiber.Ctx) error {
 	restaurant.IsActive = false
 	restaurant.IsOpen = false
 	if err := h.service.UpdateRestaurant(ctx, restaurant); err != nil {
-		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
 	}
 	return c.JSON(restaurant)
 }
@@ -408,7 +426,7 @@ func (h *RestaurantHandler) SetOnboardingStatus(c *fiber.Ctx) error {
 	ctx, span := h.startSpan(c.Context(), "SetOnboardingStatus")
 	defer span.End()
 	if err := h.service.SetOnboardingStatus(ctx, id, req.Status); err != nil {
-		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
 	}
 	return c.JSON(fiber.Map{"id": id, "onboarding_status": req.Status})
 }
@@ -434,7 +452,7 @@ func (h *RestaurantHandler) GetOnboardingStatus(c *fiber.Ctx) error {
 	defer span.End()
 	status, err := h.service.GetOnboardingStatus(ctx, userID)
 	if err != nil {
-		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
 	}
 	return c.JSON(status)
 }
@@ -475,7 +493,7 @@ func (h *RestaurantHandler) OnboardingSignup(c *fiber.Ctx) error {
 	ctx, span := h.startSpan(c.Context(), "OnboardingSignup")
 	defer span.End()
 	if err := h.service.CreateRestaurant(ctx, restaurant); err != nil {
-		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
 	}
 	_ = h.service.SetOnboardingStatus(ctx, restaurant.ID, "PENDING_VERIFICATION")
 	return c.Status(http.StatusCreated).JSON(fiber.Map{
@@ -498,7 +516,7 @@ func (h *RestaurantHandler) GetBestsellers(c *fiber.Ctx) error {
 	defer span.End()
 	items, err := h.service.GetBestsellers(ctx, restaurantID, 20)
 	if err != nil {
-		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
 	}
 	return c.Status(http.StatusOK).JSON(fiber.Map{"data": items})
 }
@@ -513,7 +531,7 @@ func (h *RestaurantHandler) GetRecommended(c *fiber.Ctx) error {
 	defer span.End()
 	items, err := h.service.GetRecommended(ctx, restaurantID, 20)
 	if err != nil {
-		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
 	}
 	return c.Status(http.StatusOK).JSON(fiber.Map{"data": items})
 }

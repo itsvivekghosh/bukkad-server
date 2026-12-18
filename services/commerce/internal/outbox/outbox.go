@@ -7,6 +7,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/bhukkad/commerce/internal/observability"
 	"github.com/bhukkad/commerce/pkg/database"
 	"github.com/bhukkad/commerce/pkg/kafka"
 	"github.com/rs/zerolog"
@@ -15,10 +16,12 @@ import (
 type OutboxProcessor struct {
 	db            *database.Pool
 	kafkaProducer *kafka.Producer
+	metrics       *observability.Metrics
 	logger        zerolog.Logger
 	pollInterval  time.Duration
 	batchSize     int
 	maxRetries    int
+	dlqTopic      string
 	running       bool
 	stopCh        chan struct{}
 	mu            sync.RWMutex
@@ -42,9 +45,10 @@ type OutboxConfig struct {
 	PollInterval time.Duration
 	BatchSize    int
 	MaxRetries   int
+	DLQTopic     string
 }
 
-func NewOutboxProcessor(db *database.Pool, kafkaProducer *kafka.Producer, cfg OutboxConfig) *OutboxProcessor {
+func NewOutboxProcessor(db *database.Pool, kafkaProducer *kafka.Producer, metrics *observability.Metrics, cfg OutboxConfig) *OutboxProcessor {
 	if cfg.PollInterval == 0 {
 		cfg.PollInterval = 5 * time.Second
 	}
@@ -54,18 +58,30 @@ func NewOutboxProcessor(db *database.Pool, kafkaProducer *kafka.Producer, cfg Ou
 	if cfg.MaxRetries == 0 {
 		cfg.MaxRetries = 5
 	}
+	if cfg.DLQTopic == "" {
+		cfg.DLQTopic = "outbox-dlq"
+	}
 
-	logger := zerolog.New(zerolog.ConsoleWriter{Out: zerolog.ConsoleWriter{Out: nil}.Out}).With().Str("component", "outbox_processor").Logger()
+	logger := zerolog.New(zerolog.ConsoleWriter{Out: &noopWriter{}}).With().Str("component", "outbox_processor").Logger()
 
 	return &OutboxProcessor{
 		db:            db,
 		kafkaProducer: kafkaProducer,
+		metrics:       metrics,
 		logger:        logger,
 		pollInterval:  cfg.PollInterval,
 		batchSize:     cfg.BatchSize,
 		maxRetries:    cfg.MaxRetries,
+		dlqTopic:      cfg.DLQTopic,
 		stopCh:        make(chan struct{}),
 	}
+}
+
+// noopWriter discards all writes (for tests and production where we don't want console output)
+type noopWriter struct{}
+
+func (noopWriter) Write(p []byte) (n int, err error) {
+	return len(p), nil
 }
 
 func (p *OutboxProcessor) Start(ctx context.Context) error {
@@ -217,6 +233,9 @@ func (p *OutboxProcessor) processEvent(ctx context.Context, event *OutboxEvent) 
 	}
 
 	p.logger.Debug().Int64("event_id", event.ID).Str("event_type", event.EventType).Msg("Event published successfully")
+	if p.metrics != nil {
+		p.metrics.RecordTraceSpan("outbox", "success")
+	}
 	return nil
 }
 
@@ -227,8 +246,87 @@ func (p *OutboxProcessor) markFailed(ctx context.Context, eventID int64, errorMs
 	if maxRetries <= 0 {
 		maxRetries = 5
 	}
-	if _, err := p.db.Exec(ctx, `UPDATE outbox_events SET status = CASE WHEN retry_count >= $3 THEN 'FAILED' ELSE 'PENDING' END, last_error = $2 WHERE id = $1`, eventID, errorMsg, maxRetries); err != nil {
-		p.logger.Error().Err(err).Int64("event_id", eventID).Msg("Failed to mark event as failed")
+
+	// Check current retry count
+	var retryCount int
+	err := p.db.QueryRow(ctx, `SELECT retry_count FROM outbox_events WHERE id = $1`, eventID).Scan(&retryCount)
+	if err != nil {
+		p.logger.Error().Err(err).Int64("event_id", eventID).Msg("Failed to get retry count")
+		return
+	}
+
+	if retryCount >= maxRetries {
+		// Move to DLQ
+		p.publishToDLQ(ctx, eventID, errorMsg)
+		_, execErr := p.db.Exec(ctx, `UPDATE outbox_events SET status = 'FAILED', last_error = $2 WHERE id = $1`, eventID, errorMsg)
+		if execErr != nil {
+			p.logger.Error().Err(execErr).Int64("event_id", eventID).Msg("Failed to mark event as failed")
+		}
+		if p.metrics != nil {
+			p.metrics.RecordDLQEvent(p.dlqTopic, errorMsg)
+			p.metrics.RecordDLQEventAge(p.dlqTopic, time.Since(time.Now()).Seconds())
+		}
+	} else {
+		// Reset to PENDING for retry
+		_, execErr := p.db.Exec(ctx, `UPDATE outbox_events SET status = 'PENDING', last_error = $2 WHERE id = $1`, eventID, errorMsg)
+		if execErr != nil {
+			p.logger.Error().Err(execErr).Int64("event_id", eventID).Msg("Failed to reset event to pending")
+		}
+	}
+}
+
+// publishToDLQ publishes a failed event to the dead letter queue Kafka topic.
+func (p *OutboxProcessor) publishToDLQ(ctx context.Context, eventID int64, errorMsg string) {
+	// Fetch event details for DLQ
+	var event OutboxEvent
+	err := p.db.QueryRow(ctx, `
+		SELECT id, event_type, aggregate_type, aggregate_id, payload, retry_count, last_error, created_at
+		FROM outbox_events WHERE id = $1
+	`, eventID).Scan(
+		&event.ID, &event.EventType, &event.AggregateType, &event.AggregateID,
+		&event.Payload, &event.RetryCount, &event.LastError, &event.CreatedAt,
+	)
+	if err != nil {
+		p.logger.Error().Err(err).Int64("event_id", eventID).Msg("Failed to fetch event for DLQ")
+		return
+	}
+
+	// Create DLQ payload with failure metadata
+	dlqPayload := map[string]interface{}{
+		"original_event": map[string]interface{}{
+			"id":              event.ID,
+			"event_type":      event.EventType,
+			"aggregate_type":  event.AggregateType,
+			"aggregate_id":    event.AggregateID,
+			"payload":         event.Payload,
+			"retry_count":     event.RetryCount,
+			"last_error":      event.LastError,
+			"created_at":      event.CreatedAt,
+		},
+		"failure": map[string]interface{}{
+			"error":       errorMsg,
+			"failed_at":   time.Now(),
+			"dlq_topic":   p.dlqTopic,
+		},
+	}
+
+	dlqPayloadBytes, err := json.Marshal(dlqPayload)
+	if err != nil {
+		p.logger.Error().Err(err).Int64("event_id", eventID).Msg("Failed to marshal DLQ payload")
+		return
+	}
+
+	// Use aggregate_id as key for ordering in DLQ
+	key := []byte(fmt.Sprintf("%d", event.AggregateID))
+
+	if err := p.kafkaProducer.Write(ctx, key, dlqPayloadBytes); err != nil {
+		p.logger.Error().Err(err).Int64("event_id", eventID).Msg("Failed to publish to DLQ")
+		return
+	}
+
+	p.logger.Info().Int64("event_id", eventID).Str("dlq_topic", p.dlqTopic).Msg("Event published to DLQ")
+	if p.metrics != nil {
+		p.metrics.RecordTraceSpan("outbox-dlq", "published")
 	}
 }
 

@@ -13,9 +13,13 @@ import (
 	"github.com/gofiber/fiber/v2"
 )
 
+type OrderLiveReplayStoreInterface interface {
+	GetSince(ctx context.Context, key string, since int64) ([]live.OrderEvent, error)
+}
+
 type ChatbotSSEHandler struct {
 	relay       live.OrderLiveRelay
-	replayStore *live.OrderLiveReplayStore
+	replayStore OrderLiveReplayStoreInterface
 	
 	mu            sync.RWMutex
 	connections   map[string]map[string]*SSEConnection // sessionID -> connID -> connection
@@ -30,7 +34,7 @@ type SSEConnection struct {
 	Done     chan struct{}
 }
 
-func NewChatbotSSEHandler(relay live.OrderLiveRelay, replayStore *live.OrderLiveReplayStore) *ChatbotSSEHandler {
+func NewChatbotSSEHandler(relay live.OrderLiveRelay, replayStore OrderLiveReplayStoreInterface) *ChatbotSSEHandler {
 	return &ChatbotSSEHandler{
 		relay:         relay,
 		replayStore:   replayStore,

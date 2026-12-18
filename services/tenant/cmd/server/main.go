@@ -196,6 +196,15 @@ func main() {
 		return c.SendString("OK")
 	})
 	httpApp.Get("/health/ready", func(c *fiber.Ctx) error {
+		sqlDB, err := db.DB()
+		if err != nil {
+			return c.Status(fiber.StatusServiceUnavailable).SendString("not ready")
+		}
+		pingCtx, cancel := context.WithTimeout(c.Context(), 2*time.Second)
+		defer cancel()
+		if err := sqlDB.PingContext(pingCtx); err != nil {
+			return c.Status(fiber.StatusServiceUnavailable).SendString("not ready")
+		}
 		return c.SendString("OK")
 	})
 

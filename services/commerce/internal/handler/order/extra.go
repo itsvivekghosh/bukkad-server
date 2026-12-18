@@ -501,11 +501,12 @@ func (h *ExtraHandler) LegacyClearCart(c *fiber.Ctx) error {
 
 func (h *ExtraHandler) LegacyApplyCoupon(c *fiber.Ctx) error {
 	var req struct {
-		CustomerID int64  `json:"customer_id"`
-		CouponCode string `json:"coupon_code"`
+		CustomerID int64  `json:"customer_id" form:"customer_id"`
+		CouponCode string `json:"coupon_code" form:"coupon_code" query:"couponCode"`
 	}
 	if err := c.BodyParser(&req); err != nil {
-		return pmiddleware.RespondError(c, 400, err)
+		// Try query params if body parsing fails
+		req.CouponCode = c.Query("couponCode")
 	}
 	if err := h.svc.ApplyCoupon(c.Context(), req.CouponCode, resolveCustomerID(c, h.svc, req.CustomerID), nil); err != nil {
 		return pmiddleware.RespondError(c, 400, err)

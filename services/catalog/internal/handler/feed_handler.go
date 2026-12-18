@@ -2,11 +2,11 @@ package handler
 
 import (
 	"context"
+	pmiddleware "github.com/bhukkad/platform/middleware"
 	"net/http"
 	"strconv"
 
 	"github.com/bhukkad/catalog/internal/model"
-	"github.com/bhukkad/catalog/internal/service"
 	"github.com/bhukkad/platform/authz"
 	"github.com/bhukkad/platform/observability/tracing"
 	"github.com/gofiber/fiber/v2"
@@ -14,22 +14,30 @@ import (
 	"go.opentelemetry.io/otel/trace"
 )
 
+// FeedServiceInterface defines the subset of CatalogServiceInterface used by FeedHandler.
+type FeedServiceInterface interface {
+	GetReorderSuggestions(ctx context.Context, customerID uuid.UUID) ([]*model.MenuItem, error)
+	GetForYou(ctx context.Context, customerID uuid.UUID) ([]*model.MenuItem, error)
+	SurpriseMe(ctx context.Context, userID uuid.UUID) (*model.MenuItem, error)
+	GetMenuItemsByIDs(ctx context.Context, ids []uuid.UUID) (map[uuid.UUID]*model.MenuItem, error)
+}
+
 // FeedHandler handles feed and recommendation-related HTTP endpoints.
 type FeedHandler struct {
-	service  *service.CatalogService
-	authSvc  AuthServiceInterface
-	metrics  interface{}
-	tracer   trace.Tracer
+	service     FeedServiceInterface
+	authSvc     AuthServiceInterface
+	metrics     interface{}
+	tracer      trace.Tracer
 	authzEngine *authz.PolicyEngine
 }
 
 // NewFeedHandler creates a new FeedHandler.
-func NewFeedHandler(svc *service.CatalogService, authSvc AuthServiceInterface, metrics interface{}, tracer trace.Tracer) *FeedHandler {
+func NewFeedHandler(svc FeedServiceInterface, authSvc AuthServiceInterface, metrics interface{}, tracer trace.Tracer) *FeedHandler {
 	return &FeedHandler{
-		service:  svc,
-		authSvc:  authSvc,
-		metrics:  metrics,
-		tracer:   tracer,
+		service: svc,
+		authSvc: authSvc,
+		metrics: metrics,
+		tracer:  tracer,
 	}
 }
 
@@ -61,6 +69,9 @@ func customerIDFromContext(c *fiber.Ctx) (uuid.UUID, bool) {
 
 // ReorderSuggestionsHandler returns reorder recommendations for the authenticated customer.
 func (h *FeedHandler) ReorderSuggestionsHandler(c *fiber.Ctx) error {
+	if h.service == nil {
+		return c.Status(http.StatusServiceUnavailable).JSON(fiber.Map{"error": "service unavailable"})
+	}
 	userID, ok := customerIDFromContext(c)
 	if !ok {
 		return c.Status(http.StatusUnauthorized).JSON(fiber.Map{"error": "unauthenticated"})
@@ -69,13 +80,16 @@ func (h *FeedHandler) ReorderSuggestionsHandler(c *fiber.Ctx) error {
 	defer span.End()
 	items, err := h.service.GetReorderSuggestions(ctx, userID)
 	if err != nil {
-		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
 	}
 	return c.Status(http.StatusOK).JSON(items)
 }
 
 // ForYouHandler returns personalized recommendations for the authenticated customer.
 func (h *FeedHandler) ForYouHandler(c *fiber.Ctx) error {
+	if h.service == nil {
+		return c.Status(http.StatusServiceUnavailable).JSON(fiber.Map{"error": "service unavailable"})
+	}
 	userID, ok := customerIDFromContext(c)
 	if !ok {
 		return c.Status(http.StatusUnauthorized).JSON(fiber.Map{"error": "unauthenticated"})
@@ -84,13 +98,16 @@ func (h *FeedHandler) ForYouHandler(c *fiber.Ctx) error {
 	defer span.End()
 	items, err := h.service.GetForYou(ctx, userID)
 	if err != nil {
-		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
 	}
 	return c.Status(http.StatusOK).JSON(items)
 }
 
 // FeedRankHandler ranks requested restaurants for the authenticated customer.
 func (h *FeedHandler) FeedRankHandler(c *fiber.Ctx) error {
+	if h.service == nil {
+		return c.Status(http.StatusServiceUnavailable).JSON(fiber.Map{"error": "service unavailable"})
+	}
 	userID, ok := customerIDFromContext(c)
 	if !ok {
 		return c.Status(http.StatusUnauthorized).JSON(fiber.Map{"error": "unauthenticated"})
@@ -103,7 +120,7 @@ func (h *FeedHandler) FeedRankHandler(c *fiber.Ctx) error {
 	defer span.End()
 	recommended, err := h.service.GetForYou(ctx, userID)
 	if err != nil {
-		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
 	}
 	ranked := make([]*model.MenuItem, 0, len(rawIDs))
 	byID := make(map[string]*model.MenuItem, len(recommended))
@@ -135,6 +152,9 @@ func (h *FeedHandler) FeedRankHandler(c *fiber.Ctx) error {
 
 // SurpriseMeHandler picks a random available dish near the caller.
 func (h *FeedHandler) SurpriseMeHandler(c *fiber.Ctx) error {
+	if h.service == nil {
+		return c.Status(http.StatusServiceUnavailable).JSON(fiber.Map{"error": "service unavailable"})
+	}
 	userID, ok := customerIDFromContext(c)
 	if !ok {
 		return c.Status(http.StatusUnauthorized).JSON(fiber.Map{"error": "unauthenticated"})
@@ -157,7 +177,7 @@ func (h *FeedHandler) SurpriseMeHandler(c *fiber.Ctx) error {
 	pick, err := h.service.SurpriseMe(ctx, userID)
 	if err != nil || pick == nil {
 		if err != nil {
-			return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+			return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
 		}
 		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": "No open restaurants to pick from"})
 	}

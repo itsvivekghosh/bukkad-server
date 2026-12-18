@@ -9,6 +9,26 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
+// GatewayRepositoryInterface defines the interface for GatewayRepository
+type GatewayRepositoryInterface interface {
+	CreateService(ctx context.Context, service *models.Service) error
+	GetServiceByName(ctx context.Context, name string) (*models.Service, error)
+	ListServices(ctx context.Context) ([]*models.Service, error)
+	UpdateService(ctx context.Context, service *models.Service) error
+	DeleteService(ctx context.Context, name string) error
+	CreateRoute(ctx context.Context, route *models.Route) error
+	ListRoutes(ctx context.Context) ([]*models.Route, error)
+	GetRoute(ctx context.Context, id string) (*models.Route, error)
+	UpdateRoute(ctx context.Context, route *models.Route) error
+	DeleteRoute(ctx context.Context, id string) error
+	GetOutboxDLQ(ctx context.Context, filter models.DLQFilter) ([]*models.DLQEntry, int64, error)
+	GetPendingDLQCount(ctx context.Context) (int64, error)
+	ReprocessDLQ(ctx context.Context, req *models.DLQReprocessRequest) error
+	BatchReprocessDLQ(ctx context.Context, req *models.BatchReprocessRequest) error
+	SkipDLQ(ctx context.Context, req *models.DLQSkipRequest) error
+	GetDLQCount(ctx context.Context) (int64, error)
+}
+
 type GatewayRepository struct {
 	db *pgxpool.Pool
 }
@@ -16,6 +36,9 @@ type GatewayRepository struct {
 func NewGatewayRepository(db *pgxpool.Pool) *GatewayRepository {
 	return &GatewayRepository{db: db}
 }
+
+// Ensure GatewayRepository implements GatewayRepositoryInterface
+var _ GatewayRepositoryInterface = (*GatewayRepository)(nil)
 
 func (r *GatewayRepository) CreateService(ctx context.Context, service *models.Service) error {
 	query := `INSERT INTO services (id, name, url, health_path, metadata, status, registered_at, updated_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`
@@ -69,7 +92,7 @@ func (r *GatewayRepository) DeleteService(ctx context.Context, name string) erro
 }
 
 func (r *GatewayRepository) CreateRoute(ctx context.Context, route *models.Route) error {
-	query := `INSERT INTO routes (id, service_id, path, method, target_url, timeout, retries, created_at, updated_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`
+	query := `INSERT INTO routes (id, service_id, path, method, target_url, timeout, retries, created_at, updated_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`
 	_, err := r.db.Exec(ctx, query, route.ID, route.ServiceID, route.Path, route.Method, route.TargetURL, route.Timeout, route.Retries, route.CreatedAt, route.UpdatedAt)
 	return err
 }

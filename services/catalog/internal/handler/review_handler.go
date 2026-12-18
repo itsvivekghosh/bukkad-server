@@ -3,13 +3,13 @@ package handler
 import (
 	"context"
 	"errors"
+	pmiddleware "github.com/bhukkad/platform/middleware"
 	"net/http"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/bhukkad/catalog/internal/model"
-	"github.com/bhukkad/catalog/internal/service"
 	"github.com/bhukkad/platform/authz"
 	"github.com/bhukkad/platform/observability/tracing"
 	"github.com/gofiber/fiber/v2"
@@ -18,22 +18,37 @@ import (
 	"go.opentelemetry.io/otel/trace"
 )
 
+// ReviewServiceInterface defines the subset of CatalogServiceInterface used by ReviewHandler.
+type ReviewServiceInterface interface {
+	SubmitReview(ctx context.Context, review *model.Review) error
+	ListReviewsByRestaurant(ctx context.Context, restaurantID uuid.UUID, page, pageSize int) ([]*model.Review, int64, error)
+	ListReviewsByMenuItem(ctx context.Context, menuItemID uuid.UUID, page, pageSize int) ([]*model.Review, int64, error)
+	ListReviewsByOrder(ctx context.Context, orderID uuid.UUID, page, pageSize int) ([]*model.Review, int64, error)
+	ListReviewsByCustomer(ctx context.Context, customerID uuid.UUID, page, pageSize int) ([]*model.Review, int64, error)
+	DeleteReview(ctx context.Context, id uuid.UUID) error
+	ModerateReview(ctx context.Context, id uuid.UUID, status model.ReviewStatus) (*model.Review, error)
+	RespondToReview(ctx context.Context, reviewID uuid.UUID, response string) (*model.Review, error)
+	GetMenuItems(ctx context.Context, restaurantID uuid.UUID, filter model.MenuItemSearchFilter) ([]*model.MenuItem, int64, error)
+	ListInventoryAlerts(ctx context.Context, menuItemID uuid.UUID) ([]*model.InventoryAlert, error)
+	AcknowledgeInventoryAlert(ctx context.Context, id uuid.UUID) error
+}
+
 // ReviewHandler handles review-related HTTP endpoints.
 type ReviewHandler struct {
-	service  *service.CatalogService
-	authSvc  AuthServiceInterface
-	metrics  interface{}
-	tracer   trace.Tracer
+	service     ReviewServiceInterface
+	authSvc     AuthServiceInterface
+	metrics     interface{}
+	tracer      trace.Tracer
 	authzEngine *authz.PolicyEngine
 }
 
 // NewReviewHandler creates a new ReviewHandler.
-func NewReviewHandler(svc *service.CatalogService, authSvc AuthServiceInterface, metrics interface{}, tracer trace.Tracer) *ReviewHandler {
+func NewReviewHandler(svc ReviewServiceInterface, authSvc AuthServiceInterface, metrics interface{}, tracer trace.Tracer) *ReviewHandler {
 	return &ReviewHandler{
-		service:  svc,
-		authSvc:  authSvc,
-		metrics:  metrics,
-		tracer:   tracer,
+		service: svc,
+		authSvc: authSvc,
+		metrics: metrics,
+		tracer:  tracer,
 	}
 }
 
@@ -94,7 +109,7 @@ func toPublicReviewResponse(r *model.Review, includeCustomerID bool) PublicRevie
 func (h *ReviewHandler) SubmitReview(c *fiber.Ctx) error {
 	var req ReviewRequest
 	if err := c.BodyParser(&req); err != nil {
-		return c.Status(http.StatusBadRequest).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusBadRequest, err)
 	}
 
 	customerIDStr := c.Locals("user_id")
@@ -132,9 +147,9 @@ func (h *ReviewHandler) SubmitReview(c *fiber.Ctx) error {
 
 	if err := h.service.SubmitReview(ctx, review); err != nil {
 		if strings.Contains(err.Error(), "already reviewed") {
-			return c.Status(http.StatusConflict).JSON(fiber.Map{"error": err.Error()})
+			return pmiddleware.RespondError(c, http.StatusConflict, err)
 		}
-		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
 	}
 
 	return c.Status(http.StatusCreated).JSON(toPublicReviewResponse(review, false))
@@ -165,7 +180,7 @@ func (h *ReviewHandler) ListReviewsByRestaurant(c *fiber.Ctx) error {
 
 	reviews, total, err := h.service.ListReviewsByRestaurant(ctx, restaurantID, page, pageSize)
 	if err != nil {
-		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
 	}
 
 	responses := make([]PublicReviewResponse, len(reviews))
@@ -193,7 +208,7 @@ func (h *ReviewHandler) GetMenuItemReviews(c *fiber.Ctx) error {
 	defer span.End()
 	reviews, total, err := h.service.ListReviewsByMenuItem(ctx, menuItemID, page, pageSize)
 	if err != nil {
-		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
 	}
 	responses := make([]PublicReviewResponse, len(reviews))
 	for i, r := range reviews {
@@ -214,7 +229,7 @@ func (h *ReviewHandler) GetReviewsByOrder(c *fiber.Ctx) error {
 	defer span.End()
 	reviews, total, err := h.service.ListReviewsByOrder(ctx, orderID, page, pageSize)
 	if err != nil {
-		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
 	}
 	responses := make([]PublicReviewResponse, len(reviews))
 	for i, r := range reviews {
@@ -252,7 +267,7 @@ func (h *ReviewHandler) ListMyReviews(c *fiber.Ctx) error {
 	}
 	reviews, total, err := h.service.ListReviewsByCustomer(ctx, uid, page, pageSize)
 	if err != nil {
-		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
 	}
 
 	responses := make([]PublicReviewResponse, len(reviews))
@@ -278,7 +293,7 @@ func (h *ReviewHandler) DeleteReview(c *fiber.Ctx) error {
 
 	ctx := c.Context()
 	if err := h.service.DeleteReview(ctx, reviewID); err != nil {
-		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
 	}
 
 	return c.JSON(fiber.Map{"message": "review deleted"})
@@ -324,7 +339,7 @@ func (h *ReviewHandler) ModerateReview(c *fiber.Ctx) error {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return c.Status(http.StatusNotFound).JSON(fiber.Map{"error": "Review not found"})
 		}
-		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
 	}
 
 	return c.JSON(review)
@@ -348,7 +363,7 @@ func (h *ReviewHandler) RespondToReviewHandler(c *fiber.Ctx) error {
 	defer span.End()
 	review, err := h.service.RespondToReview(ctx, reviewID, body["response"])
 	if err != nil {
-		return c.Status(http.StatusNotFound).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusNotFound, err)
 	}
 	return c.JSON(review)
 }
@@ -363,7 +378,7 @@ func (h *ReviewHandler) GetRestaurantInventoryAlerts(c *fiber.Ctx) error {
 	defer span.End()
 	items, _, err := h.service.GetMenuItems(ctx, restaurantID, model.MenuItemSearchFilter{Page: 1, PageSize: 100})
 	if err != nil {
-		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
 	}
 	alerts := make([]*model.InventoryAlert, 0)
 	for _, item := range items {
@@ -372,7 +387,7 @@ func (h *ReviewHandler) GetRestaurantInventoryAlerts(c *fiber.Ctx) error {
 		}
 		list, err := h.service.ListInventoryAlerts(ctx, item.ID)
 		if err != nil {
-			return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+			return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
 		}
 		alerts = append(alerts, list...)
 	}
@@ -388,7 +403,7 @@ func (h *ReviewHandler) AcknowledgeInventoryAlert(c *fiber.Ctx) error {
 	ctx, span := h.startSpan(c.Context(), "AcknowledgeInventoryAlert")
 	defer span.End()
 	if err := h.service.AcknowledgeInventoryAlert(ctx, id); err != nil {
-		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{"error": err.Error()})
+		return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
 	}
 	return c.Status(http.StatusOK).JSON(fiber.Map{"message": "Alert acknowledged", "id": id})
 }

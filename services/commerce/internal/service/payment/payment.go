@@ -35,8 +35,11 @@ func NewService(repo *payment_repo.Repository, kafkaProducer *kafka.Producer, re
 	svc.commissionService = NewCommissionTierService(repo, kafkaProducer, redisClient)
 	webhookSecret := os.Getenv("PAYMENT_WEBHOOK_SECRET")
 	if webhookSecret == "" {
-		if env := os.Getenv("APP_ENV"); env == "" || env == "development" || env == "dev" || env == "test" {
-			webhookSecret = "webhook-secret" // development fallback only; set PAYMENT_WEBHOOK_SECRET in production
+		// Only allow test value in explicit test mode; production must set PAYMENT_WEBHOOK_SECRET
+		if env := os.Getenv("APP_ENV"); env == "test" {
+			webhookSecret = "test-webhook-secret"
+		} else {
+			panic("PAYMENT_WEBHOOK_SECRET environment variable is required")
 		}
 	}
 	svc.webhookService = NewWebhookService(repo, kafkaProducer, redisClient, webhookSecret)
