@@ -118,8 +118,8 @@ services:
 
   identity:
     build:
-      context: ./services/identity
-      dockerfile: Dockerfile.local
+      context: .
+      dockerfile: services/identity/Dockerfile.local
     ports:
       - "8081:8080"
     environment:
@@ -131,9 +131,9 @@ services:
       - JWT_AUDIENCE=bhukkad-api
       - GOMEMLIMIT=64MiB
       - GOGC=50
-    mem_limit: 80m
-    memswap_limit: 80m
-    cpus: '0.25'
+    mem_limit: 1024m
+    memswap_limit: 2g
+    cpus: '1'
     depends_on:
       postgres:
         condition: service_healthy
@@ -146,8 +146,8 @@ services:
 
   gateway:
     build:
-      context: ./services/gateway
-      dockerfile: Dockerfile.local
+      context: .
+      dockerfile: services/gateway/Dockerfile.local
     ports:
       - "8090:8000"
     environment:
@@ -160,9 +160,9 @@ services:
       - APP_ENV=development
       - GOMEMLIMIT=48MiB
       - GOGC=50
-    mem_limit: 64m
-    memswap_limit: 64m
-    cpus: '0.25'
+    mem_limit: 1024m
+    memswap_limit: 2g
+    cpus: '1'
     depends_on:
       - identity
       - redis
@@ -172,8 +172,8 @@ services:
 
   auth:
     build:
-      context: ./services/auth
-      dockerfile: Dockerfile.local
+      context: .
+      dockerfile: services/auth/Dockerfile.local
     ports:
       - "8080:8080"
     environment:
@@ -186,9 +186,9 @@ services:
       - JWT_AUDIENCE=bhukkad-api
       - GOMEMLIMIT=64MiB
       - GOGC=50
-    mem_limit: 80m
-    memswap_limit: 80m
-    cpus: '0.25'
+    mem_limit: 1024m
+    memswap_limit: 2g
+    cpus: '1'
     depends_on:
       postgres:
         condition: service_healthy
@@ -203,8 +203,8 @@ services:
 
   tenant:
     build:
-      context: ./services/tenant
-      dockerfile: Dockerfile.local
+      context: .
+      dockerfile: services/tenant/Dockerfile.local
     ports:
       - "8086:8080"
     environment:
@@ -217,9 +217,9 @@ services:
       - JWT_JWKS_URL=http://identity:8080/.well-known/jwks.json
       - GOMEMLIMIT=48MiB
       - GOGC=50
-    mem_limit: 64m
-    memswap_limit: 64m
-    cpus: '0.1'
+    mem_limit: 512m
+    memswap_limit: 1g
+    cpus: '0.5'
     depends_on:
       postgres:
         condition: service_healthy
@@ -239,13 +239,13 @@ volumes:
   postgres_data:
   redis_data:
 
-# Memory Budget (~464MB)
+# Memory Budget (~1.5GB for build, ~464MB runtime)
 # postgres:      128MB
 # redis:          64MB
 # zookeeper:      48MB
 # kafka:         128MB
-# identity:       80MB
-# auth:           80MB
-# tenant:         64MB
-# gateway:        64MB
-# TOTAL:         ~464MB (leaves ~536MB buffer)
+# identity:      512MB (build)
+# auth:          512MB (build)
+# tenant:        512MB (build)
+# gateway:       512MB (build)
+# TOTAL:         ~2GB (build) / ~464MB (runtime)

@@ -33,7 +33,7 @@ services:
     - ./deploy/pgbouncer/pgbouncer.dev.ini:/etc/pgbouncer/pgbouncer.ini:ro
     ports:
     - 6432:6432
-    mem_limit: 24m
+    mem_limit: 64m
     cpus: '0.1'
     depends_on:
       postgres:
@@ -50,7 +50,7 @@ services:
     - 6379:6379
     volumes:
     - redis_data:/data
-    mem_limit: 100m
+    mem_limit: 512m
     cpus: '0.25'
     healthcheck:
       test:
@@ -70,7 +70,7 @@ services:
       ZOOKEEPER_CLIENT_PORT: 2181
       ZOOKEEPER_TICK_TIME: 2000
       JVMFLAGS: -Xms24m -Xmx48m
-    mem_limit: 64m
+    mem_limit: 256m
     cpus: '0.1'
     networks:
     - bhukkad-dev
@@ -89,7 +89,7 @@ services:
       KAFKA_NUM_PARTITIONS: 1
       KAFKA_HEAP_OPTS: -Xms128m -Xmx256m
       KAFKA_JVM_PERFORMANCE_OPTS: -XX:+UseG1GC -XX:MaxGCPauseMillis=20
-    mem_limit: 384m
+    mem_limit: 512m
     cpus: '0.25'
     depends_on:
     - zookeeper
@@ -171,9 +171,9 @@ services:
 
       '
     - IDENTITY_SERVICE_TOKEN=dev-internal-service-token
-    - GOMEMLIMIT=80MiB
+    - GOMEMLIMIT=512MiB
     - GOGC=50
-    mem_limit: 100m
+    mem_limit: 512m
     cpus: '0.25'
     depends_on:
       postgres:
@@ -268,9 +268,9 @@ services:
     - NOTIFICATION_SERVICE_URL=http://notification:8105
     - GATEWAY_COOKIE_SIGN_KEY=e2e-dev-cookie-signing-key-change-me
     - APP_ENV=development
-    - GOMEMLIMIT=64MiB
+    - GOMEMLIMIT=512MiB
     - GOGC=50
-    mem_limit: 80m
+    mem_limit: 512m
     cpus: '0.25'
     depends_on:
     - identity
@@ -361,9 +361,9 @@ services:
       -----END PRIVATE KEY-----
 
       '
-    - GOMEMLIMIT=80MiB
+    - GOMEMLIMIT=512MiB
     - GOGC=50
-    mem_limit: 100m
+    mem_limit: 512m
     cpus: '0.25'
     depends_on:
       postgres:
@@ -465,9 +465,9 @@ services:
       '
     - JWKS_URL=http://identity:8080/.well-known/jwks.json
     - JWT_JWKS_URL=http://identity:8080/.well-known/jwks.json
-    - GOMEMLIMIT=64MiB
+    - GOMEMLIMIT=512MiB
     - GOGC=50
-    mem_limit: 80m
+    mem_limit: 512m
     cpus: '0.1'
     depends_on:
       postgres:
@@ -560,9 +560,9 @@ services:
       '
     - JWKS_URL=http://identity:8080/.well-known/jwks.json
     - JWT_JWKS_URL=http://identity:8080/.well-known/jwks.json
-    - GOMEMLIMIT=100MiB
+    - GOMEMLIMIT=512MiB
     - GOGC=50
-    mem_limit: 128m
+    mem_limit: 512m
     cpus: '0.5'
     depends_on:
       postgres:
@@ -660,9 +660,9 @@ services:
     - COMMERCE_PORT=8103
     - PAYMENT_WEBHOOK_SECRET=test-webhook-secret
     - APP_ENV=test
-    - GOMEMLIMIT=100MiB
+    - GOMEMLIMIT=512MiB
     - GOGC=50
-    mem_limit: 128m
+    mem_limit: 512m
     cpus: '0.5'
     depends_on:
       postgres:
@@ -749,9 +749,9 @@ services:
     - JWKS_URL=http://identity:8080/.well-known/jwks.json
     - COMMERCE_SERVICE_URL=http://commerce:8103
     - CATALOG_SERVICE_URL=http://catalog:8101
-    - GOMEMLIMIT=100MiB
+    - GOMEMLIMIT=512MiB
     - GOGC=50
-    mem_limit: 128m
+    mem_limit: 512m
     cpus: '0.5'
     depends_on:
       postgres:
@@ -848,9 +848,9 @@ services:
     - JWKS_URL=http://identity:8080/.well-known/jwks.json
     - JWT_JWKS_URL=http://identity:8080/.well-known/jwks.json
     - PORT=8102
-    - GOMEMLIMIT=80MiB
+    - GOMEMLIMIT=512MiB
     - GOGC=50
-    mem_limit: 100m
+    mem_limit: 512m
     cpus: '0.5'
     depends_on:
       postgres:
@@ -939,9 +939,9 @@ services:
       '
     - JWKS_URL=http://identity:8080/.well-known/jwks.json
     - JWT_JWKS_URL=http://identity:8080/.well-known/jwks.json
-    - GOMEMLIMIT=60MiB
+    - GOMEMLIMIT=512MiB
     - GOGC=50
-    mem_limit: 80m
+    mem_limit: 512m
     cpus: '0.25'
     depends_on:
       postgres:
