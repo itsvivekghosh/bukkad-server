@@ -89,6 +89,11 @@ dc() {
 case "$CMD" in
     start)
         log_info "Starting $ENV ($COMPOSE_FILE)..."
+        # Build services sequentially to avoid OOM from parallel builds
+        log_info "Building services sequentially..."
+        for svc in identity gateway auth tenant catalog commerce engagement admin notification; do
+            dc build "$svc" 2>&1 || log_warn "Build failed for $svc, will attempt start anyway"
+        done
         if [[ -n "$SERVICE" ]]; then
             dc up -d "$SERVICE"
         else
@@ -167,3 +172,49 @@ case "$CMD" in
         exit 1
         ;;
 esac
+
+: '
+# Show usage
+./run.sh --help
+
+# Check Docker and compose status
+./run.sh local status
+
+# Start only the local infrastructure (lightweight)
+./run.sh local start
+
+# Start everything in dev mode
+./run.sh dev start
+
+# Start a single service in dev mode
+./run.sh dev start identity
+./run.sh dev start catalog
+./run.sh dev start kafka
+
+# View logs for a specific service
+./run.sh dev logs identity
+./run.sh dev logs commerce
+
+# Restart a single service
+./run.sh dev restart catalog
+
+# Build all images fresh (no cache)
+./run.sh dev build
+
+# Build just one service
+./run.sh dev build payments
+
+# Open a shell inside the identity container
+./run.sh dev shell identity
+
+# Pull latest base images
+./run.sh dev pull
+
+# Stop everything
+./run.sh dev stop
+
+# Full cleanup (containers, networks, volumes)
+./run.sh local clean
+
+# Nuclear option: remove everything including images and build cache
+./run.sh local clean-all'
