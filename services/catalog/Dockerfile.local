@@ -1,19 +1,9 @@
-# Local Development - Catalog Service
-FROM golang:1.27-alpine AS builder
-RUN apk add --no-cache git ca-certificates
-WORKDIR /app
-COPY services/catalog/go.mod services/catalog/go.sum ./
-COPY platform/ /platform/
-COPY gen/ /gen/
-RUN --mount=type=cache,target=/go/pkg/mod go mod download
-COPY services/catalog/ .
-RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build CGO_ENABLED=0 GOOS=linux GOMAXPROCS=1 GOMEMLIMIT=512MiB go build -mod=mod -installsuffix cgo -ldflags="-w -s -extldflags '-static'" -o /app/server ./cmd/api
-
+# Local Development - catalog Service
 FROM gcr.io/distroless/static-debian12:nonroot
-COPY --from=builder /app/server /app/server
-ENV GOMEMLIMIT=100MiB
+COPY .build-binaries/catalog /app/server
+ENV GOMEMLIMIT=512MiB
 ENV GOGC=50
-EXPOSE 8080
+EXPOSE 8101
 USER nonroot:nonroot
 HEALTHCHECK --interval=5s --timeout=2s --start-period=10s --retries=3 CMD ["/app/server", "-health-check"]
 ENTRYPOINT ["/app/server"]

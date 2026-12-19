@@ -1,25 +1,7 @@
 # Local Development - auth Service
-FROM golang:1.27-alpine AS builder
-RUN apk add --no-cache git ca-certificates
-WORKDIR /app
-COPY services/auth/go.mod services/auth/go.sum ./
-COPY platform/ /platform/
-COPY gen/ /gen/
-RUN --mount=type=cache,target=/go/pkg/mod go mod download
-COPY services/auth/ .
-# Local workspace resolves github.com/bhukkad/api/gen/go via go.work, which
-# is not present in this build context; pin it to the copied tree so
-# `go mod tidy` does not try to fetch it from the network.
-RUN printf '\nrequire github.com/bhukkad/api/gen/go v0.0.0-00010101000000-000000000000\nreplace github.com/bhukkad/api/gen/go => /gen/go\n' >> go.mod
-RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build CGO_ENABLED=0 GOOS=linux GOMAXPROCS=1 GOMEMLIMIT=512MiB go build -mod=mod -installsuffix cgo -ldflags="-w -s -extldflags '-static'" -o /app/server ./cmd/server
-
 FROM gcr.io/distroless/static-debian12:nonroot
-COPY --from=builder /app/server /app/server
-# Auth reads ./config/config.yaml via viper at startup; without it every
-# database.* field resolves to zero values and the service cannot connect.
-COPY --from=builder /app/config /app/config
-WORKDIR /app
-ENV GOMEMLIMIT=80MiB
+COPY .build-binaries/auth /app/server
+ENV GOMEMLIMIT=512MiB
 ENV GOGC=50
 EXPOSE 8080
 USER nonroot:nonroot
