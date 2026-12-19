@@ -1,17 +1,7 @@
 # Local Development - gateway Service
-FROM golang:1.27-alpine AS builder
-RUN apk add --no-cache git ca-certificates
-WORKDIR /app
-COPY services/gateway/go.mod services/gateway/go.sum ./
-COPY platform/ /platform/
-COPY gen/ /gen/
-RUN --mount=type=cache,target=/go/pkg/mod go mod download
-COPY services/gateway/ .
-RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build CGO_ENABLED=0 GOOS=linux GOMAXPROCS=1 GOMEMLIMIT=512MiB go build -mod=mod -installsuffix cgo -ldflags="-w -s -extldflags '-static'" -o /app/server ./cmd/api
-
 FROM gcr.io/distroless/static-debian12:nonroot
-COPY --from=builder /app/server /app/server
-ENV GOMEMLIMIT=64MiB
+COPY .build-binaries/gateway /app/server
+ENV GOMEMLIMIT=512MiB
 ENV GOGC=50
 EXPOSE 8000
 USER nonroot:nonroot
