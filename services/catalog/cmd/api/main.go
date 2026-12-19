@@ -357,6 +357,16 @@ func main() {
 
 	// Register all catalog routes via handler
 	api := app.Group("/api/v1")
+	// Public health endpoints (no auth required)
+	api.Get("/health", func(c *fiber.Ctx) error { return c.JSON(fiber.Map{"status": "ok"}) })
+	api.Get("/health/ping", func(c *fiber.Ctx) error { return c.JSON(fiber.Map{"status": "ok"}) })
+	api.Get("/health/live", func(c *fiber.Ctx) error { return c.JSON(fiber.Map{"status": "ok"}) })
+	api.Get("/health/ready", func(c *fiber.Ctx) error {
+		if err := db.HealthCheck(ctx); err != nil {
+			return c.Status(503).JSON(fiber.Map{"status": "not ready"})
+		}
+		return c.JSON(fiber.Map{"status": "ready"})
+	})
 	catalogHandler.RegisterRoutes(api)
 	// Java-path alias without /api/v1 prefix (internal service-to-service).
 	app.Get("/internal/menu/snapshot", catalogHandler.InternalHandler.GetInternalMenuSnapshot)
