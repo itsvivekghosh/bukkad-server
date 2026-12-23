@@ -1,7 +1,10 @@
 package gateway
 
 import (
+	"errors"
+
 	"github.com/bhukkad/gateway/internal/models"
+	"github.com/bhukkad/gateway/internal/repository"
 	"github.com/bhukkad/gateway/internal/service"
 	pmiddleware "github.com/bhukkad/platform/middleware"
 	"github.com/gofiber/fiber/v2"
@@ -172,6 +175,9 @@ func (h *GatewayHandler) ServiceHealth(c *fiber.Ctx) error {
 	name := c.Params("service")
 	health, err := h.service.GetServiceHealth(c.Context(), name)
 	if err != nil {
+		if errors.Is(err, repository.ErrNotFound) {
+			return c.Status(fiber.StatusNotFound).JSON(fiber.Map{"error": "service not found", "service": name})
+		}
 		return pmiddleware.RespondError(c, 500, err)
 	}
 	return c.JSON(health)

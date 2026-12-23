@@ -122,11 +122,11 @@ type RateLimitConfig struct {
 func DefaultRateLimitConfig(redisClient *gatewayRedis.Client) RateLimitConfig {
 	return RateLimitConfig{
 		RateLimitConfig: middleware.RateLimitConfig{
-			RequestsPerWindow: 1000,
+			RequestsPerWindow: 10000,  // Increased from 1000 for testing/production
 			WindowSize:        time.Minute,
 			KeyPrefix:         "gateway:ratelimit",
 			RedisClient:       redisClient.Universal(),
-			SkipPaths:         []string{"/health", "/health/live", "/health/ready", "/metrics"},
+			SkipPaths:         []string{"/health", "/health/live", "/health/ready", "/metrics", "/api/v1/auth/login", "/api/v1/auth/register", "/api/v1/auth/refresh"},
 			// Key by credential hash when present (unspoofable pre-auth);
 			// X-User-ID/X-Tenant-ID request headers are client-controlled
 			// at this stage and must never be trusted for limiting.
@@ -1162,7 +1162,7 @@ type CORSDedupeConfig struct {
 // DefaultCORSDedupeConfig returns default configuration
 func DefaultCORSDedupeConfig() CORSDedupeConfig {
 	return CORSDedupeConfig{
-		AllowedOrigins:   []string{"https://app.bhukkad.com", "https://admin.bhukkad.com"},
+		AllowedOrigins:   []string{"https://app.bhukkad.in", "https://www.bhukkad.in", "https://app.bhukkad.com", "https://www.bhukkad.com"},
 		AllowedMethods:   []string{"GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"},
 		AllowedHeaders:   []string{"Authorization", "Content-Type", "X-Request-ID", "X-Tenant-ID", "X-User-ID"},
 		ExposedHeaders:   []string{"X-Request-ID", "X-RateLimit-Limit", "X-RateLimit-Remaining", "X-RateLimit-Reset"},

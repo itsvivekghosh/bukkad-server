@@ -98,12 +98,19 @@ services:
   identity:
     build:
       context: .
-      dockerfile: services/identity/Dockerfile.local
+      dockerfile: services/identity/Dockerfile
     image: bhukkad/identity:dev
     ports:
     - 8081:8080
     environment:
     - DATABASE_URL=postgres://bhukkad:bhukkad_pass@postgres:5432/bhukkad?sslmode=disable
+    - DATABASE_HOST=postgres
+    - DB_HOST=postgres
+    - DB_PORT=5432
+    - DB_USER=bhukkad
+    - DB_PASSWORD=bhukkad_pass
+    - DB_NAME=bhukkad
+    - DATABASE_PORT=5432
     - REDIS_ADDR=redis:6379
     - KAFKA_BROKERS=kafka:9092
     - JWKS_URL=http://identity:8080/.well-known/jwks.json
@@ -187,7 +194,7 @@ services:
   gateway:
     build:
       context: .
-      dockerfile: services/gateway/Dockerfile.local
+      dockerfile: services/gateway/Dockerfile
     image: bhukkad/gateway:dev
     ports:
     - 8090:8000
@@ -201,6 +208,8 @@ services:
     - REDIS_HOST=redis
     - REDIS_PORT=6379
     - DATABASE_URL=postgres://bhukkad:bhukkad_pass@postgres:5432/bhukkad?sslmode=disable
+    - DATABASE_HOST=postgres
+    - DATABASE_PORT=5432
     - 'JWT_PRIVATE_KEY=-----BEGIN PRIVATE KEY-----
 
       MIIEvgIBADANBgkqhkiG9w0BAQEFAASCBKgwggSkAgEAAoIBAQDwZpXV2v+xAT2m
@@ -281,24 +290,25 @@ services:
   auth:
     build:
       context: .
-      dockerfile: services/auth/Dockerfile.local
+      dockerfile: services/auth/Dockerfile
     image: bhukkad/auth:dev
     ports:
     - 8080:8080
     environment:
     - DATABASE_URL=postgres://bhukkad:bhukkad_pass@postgres:5432/bhukkad?sslmode=disable
+    - DATABASE_HOST=postgres
+    - DATABASE_PORT=5432
     - REDIS_URL=redis://redis:6379
     - KAFKA_BROKERS=kafka:9092
     - JWKS_URL=http://identity:8080/.well-known/jwks.json
     - JWT_ISSUER=bhukkad-auth
     - JWT_AUDIENCE=bhukkad-api
     - DATABASE_MAX_OPEN_CONNS=10
-    - DATABASE_MAX_IDLE_CONNS=2
-    - DATABASE_HOST=postgres
-    - DATABASE_PORT=5432
+    - DATABASE_MAX_IDLE_CONNS=5
     - DATABASE_USER=bhukkad
     - DATABASE_PASSWORD=bhukkad_pass
     - DATABASE_NAME=bhukkad
+    - DATABASE_DATABASE=auth
     - DATABASE_SSLMODE=disable
     - DATABASE_SSL_MODE=disable
     - VAULT_ADDRESS=
@@ -379,22 +389,23 @@ services:
   tenant:
     build:
       context: .
-      dockerfile: services/tenant/Dockerfile.local
+      dockerfile: services/tenant/Dockerfile
     image: bhukkad/tenant:dev
     ports:
     - 8086:8080
     environment:
     - DATABASE_URL=postgres://bhukkad:bhukkad_pass@postgres:5432/bhukkad?sslmode=disable
+    - DATABASE_HOST=postgres
+    - DATABASE_PORT=5432
     - REDIS_URL=redis://redis:6379
     - KAFKA_BROKERS=kafka:9092
     - JWT_ISSUER=bhukkad-auth
     - JWT_AUDIENCE=bhukkad-api
     - DB_MAX_CONNS=10
-    - DATABASE_HOST=postgres
-    - DATABASE_PORT=5432
     - DATABASE_USER=bhukkad
     - DATABASE_PASSWORD=bhukkad_pass
     - DATABASE_NAME=bhukkad
+    - DATABASE_DATABASE=bhukkad
     - DATABASE_SSLMODE=disable
     - DATABASE_SSL_MODE=disable
     - DB_HOST=postgres
@@ -481,12 +492,14 @@ services:
   catalog:
     build:
       context: .
-      dockerfile: services/catalog/Dockerfile.local
+      dockerfile: services/catalog/Dockerfile
     image: bhukkad/catalog:dev
     ports:
     - 8082:8101
     environment:
     - DATABASE_URL=postgres://bhukkad:bhukkad_pass@postgres:5432/bhukkad?sslmode=disable
+    - DATABASE_HOST=postgres
+    - DATABASE_PORT=5432
     - REDIS_URL=redis://redis:6379
     - KAFKA_BROKERS=kafka:9092
     - JWT_ISSUER=bhukkad-auth
@@ -576,12 +589,14 @@ services:
   commerce:
     build:
       context: .
-      dockerfile: services/commerce/Dockerfile.local
+      dockerfile: services/commerce/Dockerfile
     image: bhukkad/commerce:dev
     ports:
     - 8083:8103
     environment:
     - DATABASE_URL=postgres://bhukkad:bhukkad_pass@postgres:5432/bhukkad?sslmode=disable
+    - DATABASE_HOST=postgres
+    - DATABASE_PORT=5432
     - REDIS_URL=redis://redis:6379
     - KAFKA_BROKERS=kafka:9092
     - JWT_ISSUER=bhukkad-auth
@@ -589,11 +604,10 @@ services:
     - DATABASE_MAX_CONNS=10
     - DATABASE_MIN_CONNS=1
     - SERVER_PORT=8103
-    - DATABASE_HOST=postgres
-    - DATABASE_PORT=5432
     - DATABASE_USER=bhukkad
     - DATABASE_PASSWORD=bhukkad_pass
     - DATABASE_NAME=bhukkad
+    - DATABASE_DATABASE=bhukkad
     - DATABASE_SSLMODE=disable
     - REDIS_ADDR=redis:6379
     - REDIS_HOST=redis
@@ -676,12 +690,14 @@ services:
   engagement:
     build:
       context: .
-      dockerfile: services/engagement/Dockerfile.local
+      dockerfile: services/engagement/Dockerfile
     image: bhukkad/engagement:dev
     ports:
     - 8104:8104
     environment:
     - DATABASE_URL=postgres://bhukkad:bhukkad_pass@postgres:5432/bhukkad?sslmode=disable
+    - DATABASE_HOST=postgres
+    - DATABASE_PORT=5432
     - REDIS_ADDR=redis:6379
     - KAFKA_BROKERS=kafka:9092
     - JWT_ISSUER=bhukkad-auth
@@ -767,12 +783,14 @@ services:
   admin:
     build:
       context: .
-      dockerfile: services/admin/Dockerfile.local
+      dockerfile: services/admin/Dockerfile
     image: bhukkad/admin:dev
     ports:
     - 8084:8102
     environment:
     - DATABASE_URL=postgres://bhukkad:bhukkad_pass@postgres:5432/bhukkad?sslmode=disable
+    - DATABASE_HOST=postgres
+    - DATABASE_PORT=5432
     - REDIS_URL=redis://redis:6379
     - KAFKA_BROKERS=kafka:9092
     - JWT_ISSUER=bhukkad-auth
@@ -864,12 +882,14 @@ services:
   notification:
     build:
       context: .
-      dockerfile: services/notification/Dockerfile.local
+      dockerfile: services/notification/Dockerfile
     image: bhukkad/notification:dev
     ports:
     - 8085:8105
     environment:
     - DATABASE_URL=postgres://bhukkad:bhukkad_pass@postgres:5432/notification?sslmode=disable
+    - DATABASE_HOST=postgres
+    - DATABASE_PORT=5432
     - REDIS_URL=redis://redis:6379
     - KAFKA_BROKERS=kafka:9092
     - JWT_ISSUER=bhukkad-auth
@@ -877,6 +897,10 @@ services:
     - NOTIFICATION_DB_MAX_CONNS=10
     - SERVER_PORT=8105
     - DB_NAME=notification
+    - DB_HOST=postgres
+    - DB_PORT=5432
+    - DB_USER=bhukkad
+    - DB_PASSWORD=bhukkad_pass
     - REDIS_HOST=redis
     - REDIS_PORT=6379
     - REDIS_ADDR=redis:6379

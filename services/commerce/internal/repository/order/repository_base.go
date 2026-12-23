@@ -3,6 +3,7 @@ package order
 import (
 	"context"
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/bhukkad/commerce/pkg/database"
@@ -71,4 +72,25 @@ func (r *Repository) getReadQuerier() querier {
 // getWriteQuerier returns a querier for write operations (always uses primary)
 func (r *Repository) getWriteQuerier() querier {
 	return r.db
+}
+
+// Transaction executes fn within a database transaction, passing the pgx.Tx.
+func (r *Repository) Transaction(ctx context.Context, fn func(ctx context.Context, tx pgx.Tx) error) error {
+	tx, err := r.db.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("failed to begin transaction: %w", err)
+	}
+	defer func() {
+		if p := recover(); p != nil {
+			_ = tx.Rollback(ctx)
+			panic(p)
+		}
+	}()
+	if err := fn(ctx, tx); err != nil {
+		if rbErr := tx.Rollback(ctx); rbErr != nil {
+			return fmt.Errorf("transaction failed: %v, rollback failed: %w", err, rbErr)
+		}
+		return err
+	}
+	return tx.Commit(ctx)
 }

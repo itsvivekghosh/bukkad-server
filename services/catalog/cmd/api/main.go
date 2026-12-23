@@ -74,7 +74,8 @@ func main() {
 	log := logger.New(logger.Config{
 		Level:       logger.LevelInfo,
 		Format:      "json",
-		Output:      "stdout",
+		Output:      "file",
+		LogDir:      os.Getenv("LOG_DIR"),
 		ServiceName: "catalog-service",
 	})
 	defer log.Shutdown()
@@ -294,7 +295,14 @@ func main() {
 		Max:        1000,
 		Expiration: 1 * time.Minute,
 	}))
-	app.Use(cors.New())
+	app.Use(cors.New(cors.Config{
+		AllowOrigins:     "https://app.bhukkad.com,https://admin.bhukkad.com",
+		AllowMethods:     "GET,POST,PUT,PATCH,DELETE,OPTIONS",
+		AllowHeaders:     "Authorization,Content-Type,X-Request-ID,X-Tenant-ID,X-User-ID",
+		ExposeHeaders:    "X-Request-ID,X-RateLimit-Limit,X-RateLimit-Remaining,X-RateLimit-Reset",
+		AllowCredentials: true,
+		MaxAge:           86400,
+	}))
 
 	// Distributed Redis-backed rate limiting (Phase 1E)
 	if os.Getenv("DISTRIBUTED_RATELIMIT_ENABLED") == "true" {
@@ -368,14 +376,16 @@ func main() {
 		return c.JSON(fiber.Map{"status": "ready"})
 	})
 	catalogHandler.RegisterRoutes(api)
+
 	// Java-path alias without /api/v1 prefix (internal service-to-service).
 	app.Get("/internal/menu/snapshot", catalogHandler.InternalHandler.GetInternalMenuSnapshot)
 
+
 	go func() {
 		log.InfoContext(ctx, "starting catalog",
-			"port", "8101",
+			"port", os.Getenv("PORT"),
 		)
-		if err := app.Listen(":8101"); err != nil {
+		if err := app.Listen(":" + os.Getenv("PORT")); err != nil {
 			log.ErrorContext(ctx, "server failed",
 				"error", err,
 			)

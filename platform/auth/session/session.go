@@ -5,11 +5,12 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"errors"
-	"sync"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/bhukkad/platform/auth"
 	"github.com/bhukkad/platform/database/gormx/plugin"
+	"github.com/redis/go-redis/v9"
 	"gorm.io/gorm"
 )
 
@@ -39,7 +40,7 @@ func (Session) TableName() string {
 
 type SessionManager interface {
 	CreateSession(ctx context.Context, userID, tenantID uuid.UUID, userAgent, ipAddress string) (*Session, error)
-	ValidateSession(ctx context.Context, token string) (*Session, error)
+	ValidateSession(ctx context.Context, token string, ipAddress string, userAgent string) (*Session, error)
 	RefreshSession(ctx context.Context, refreshToken string) (*Session, error)
 	RevokeSession(ctx context.Context, token string) error
 	RevokeAllUserSessions(ctx context.Context, userID uuid.UUID) error
@@ -50,18 +51,17 @@ type SessionManager interface {
 
 type sessionManager struct {
 	db         *gorm.DB
+	denylist   *auth.TokenDenylist
 	tokenTTL   time.Duration
 	refreshTTL time.Duration
-	mu         sync.RWMutex
-	blacklist  map[string]time.Time
 }
 
-func NewSessionManager(db *gorm.DB, tokenTTL, refreshTTL time.Duration) SessionManager {
+func NewSessionManager(db *gorm.DB, redisClient *redis.Client, tokenTTL, refreshTTL time.Duration) SessionManager {
 	sm := &sessionManager{
 		db:         db,
+		denylist:   auth.NewTokenDenylist(redisClient),
 		tokenTTL:   tokenTTL,
 		refreshTTL: refreshTTL,
-		blacklist:  make(map[string]time.Time),
 	}
 	go sm.cleanup()
 	return sm
@@ -96,18 +96,18 @@ func (sm *sessionManager) CreateSession(ctx context.Context, userID, tenantID uu
 	return session, nil
 }
 
-func (sm *sessionManager) ValidateSession(ctx context.Context, token string) (*Session, error) {
-	sm.mu.RLock()
-	_, blacklisted := sm.blacklist[token]
-	sm.mu.RUnlock()
-
-	if blacklisted {
+func (sm *sessionManager) ValidateSession(ctx context.Context, token string, ipAddress string, userAgent string) (*Session, error) {
+	denied, err := sm.denylist.IsDenied(ctx, token)
+	if err != nil {
+		return nil, ErrInvalidToken
+	}
+	if denied {
 		return nil, ErrInvalidToken
 	}
 
-	ctx = plugin.WithTenantID(ctx, uuid.Nil) // We'll get tenant from session
+	ctx = plugin.WithTenantID(ctx, uuid.Nil)
 	var session Session
-	err := sm.db.WithContext(ctx).Where("token = ?", token).First(&session).Error
+	err = sm.db.WithContext(ctx).Where("token = ?", token).First(&session).Error
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, ErrSessionNotFound
@@ -121,6 +121,14 @@ func (sm *sessionManager) ValidateSession(ctx context.Context, token string) (*S
 
 	if time.Now().After(session.ExpiresAt) {
 		return nil, ErrSessionExpired
+	}
+
+	// Session hijacking protection: verify IP address and User-Agent match
+	if session.IPAddress != "" && session.IPAddress != ipAddress {
+		return nil, ErrInvalidToken
+	}
+	if session.UserAgent != "" && session.UserAgent != userAgent {
+		return nil, ErrInvalidToken
 	}
 
 	return &session, nil
@@ -168,9 +176,9 @@ func (sm *sessionManager) RefreshSession(ctx context.Context, refreshToken strin
 }
 
 func (sm *sessionManager) RevokeSession(ctx context.Context, token string) error {
-	sm.mu.Lock()
-	sm.blacklist[token] = time.Now()
-	sm.mu.Unlock()
+	if err := sm.denylist.Add(ctx, token, time.Now().Add(24*time.Hour)); err != nil {
+		return err
+	}
 
 	return sm.db.WithContext(ctx).Model(&Session{}).
 		Where("token = ?", token).
@@ -178,17 +186,17 @@ func (sm *sessionManager) RevokeSession(ctx context.Context, token string) error
 }
 
 func (sm *sessionManager) RevokeAllUserSessions(ctx context.Context, userID uuid.UUID) error {
-	sm.mu.Lock()
-	defer sm.mu.Unlock()
-
 	var sessions []Session
 	err := sm.db.WithContext(ctx).Where("user_id = ? AND revoked_at IS NULL", userID).Find(&sessions).Error
 	if err != nil {
 		return err
 	}
 
+	expiry := time.Now().Add(24 * time.Hour)
 	for _, session := range sessions {
-		sm.blacklist[session.Token] = time.Now()
+		if err := sm.denylist.Add(ctx, session.Token, expiry); err != nil {
+			return err
+		}
 	}
 
 	return sm.db.WithContext(ctx).Model(&Session{}).
@@ -197,17 +205,17 @@ func (sm *sessionManager) RevokeAllUserSessions(ctx context.Context, userID uuid
 }
 
 func (sm *sessionManager) RevokeAllTenantSessions(ctx context.Context, tenantID uuid.UUID) error {
-	sm.mu.Lock()
-	defer sm.mu.Unlock()
-
 	var sessions []Session
 	err := sm.db.WithContext(ctx).Where("tenant_id = ? AND revoked_at IS NULL", tenantID).Find(&sessions).Error
 	if err != nil {
 		return err
 	}
 
+	expiry := time.Now().Add(24 * time.Hour)
 	for _, session := range sessions {
-		sm.blacklist[session.Token] = time.Now()
+		if err := sm.denylist.Add(ctx, session.Token, expiry); err != nil {
+			return err
+		}
 	}
 
 	return sm.db.WithContext(ctx).Model(&Session{}).
@@ -239,15 +247,6 @@ func (sm *sessionManager) cleanup() {
 	defer ticker.Stop()
 
 	for range ticker.C {
-		sm.mu.Lock()
-		now := time.Now()
-		for token, expiresAt := range sm.blacklist {
-			if expiresAt.Before(now.Add(-24 * time.Hour)) {
-				delete(sm.blacklist, token)
-			}
-		}
-		sm.mu.Unlock()
-
 		// Clean up expired sessions from database
 		sm.db.Where("expires_at < ?", time.Now().Add(-sm.refreshTTL)).Delete(&Session{})
 	}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	delivery_domain "github.com/bhukkad/commerce/internal/domain/delivery"
@@ -20,6 +21,27 @@ type Repository struct {
 
 func New(db *database.Pool) *Repository {
 	return &Repository{db: db.GetPool()}
+}
+
+// Transaction executes fn within a database transaction.
+func (r *Repository) Transaction(ctx context.Context, fn func(pgx.Tx) error) error {
+	tx, err := r.db.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("failed to begin transaction: %w", err)
+	}
+	defer func() {
+		if p := recover(); p != nil {
+			_ = tx.Rollback(ctx)
+			panic(p)
+		}
+	}()
+	if err := fn(tx); err != nil {
+		if rbErr := tx.Rollback(ctx); rbErr != nil {
+			return fmt.Errorf("transaction failed: %v, rollback failed: %w", err, rbErr)
+		}
+		return err
+	}
+	return tx.Commit(ctx)
 }
 
 func (r *Repository) CreatePayment(ctx context.Context, p *payment.Payment) (*payment.Payment, error) {
@@ -117,13 +139,14 @@ func (r *Repository) GetPaymentByGatewayOrderID(ctx context.Context, gatewayOrde
 }
 
 func (r *Repository) UpdatePayment(ctx context.Context, p *payment.Payment) error {
-	query := `UPDATE payments SET status = $2, provider = $3, provider_ref = $4, transaction_id = $5, gateway_order_id = $6, gateway_payment_id = $7, payment_gateway_response = $8, completed_at = $8, updated_at = NOW() WHERE id = $1`
+	query := `UPDATE payments SET status = $2, provider = $3, provider_ref = $4, transaction_id = $5, gateway_order_id = $6, gateway_payment_id = $7, payment_gateway_response = $8, completed_at = $9, updated_at = NOW() WHERE id = $1`
 	_, err := r.db.Exec(ctx, query, p.ID, p.Status, p.Provider, p.ProviderRef, p.TransactionID, p.GatewayOrderID, p.GatewayPaymentID, p.PaymentGatewayResponse, p.CompletedAt)
 	return err
 }
 
 func (r *Repository) GetWalletBalance(ctx context.Context, customerID int64) (*decimal.Decimal, error) {
-	query := `SELECT balance FROM wallet_balances WHERE customer_id = $1`
+	// NOTE: wallet_balances table uses 'user_id' column (not 'customer_id').
+	query := `SELECT balance FROM wallet_balances WHERE user_id = $1`
 	var balance decimal.Decimal
 	err := r.db.QueryRow(ctx, query, customerID).Scan(&balance)
 	if err == pgx.ErrNoRows {
@@ -136,20 +159,87 @@ func (r *Repository) GetWalletBalance(ctx context.Context, customerID int64) (*d
 	return &balance, nil
 }
 
+// GetWalletBalanceTx is GetWalletBalance within a transaction.
+// GetWalletBalancesBatch fetches wallet balances for multiple customer IDs in a single query.
+// Returns a map of customerID -> balance. Missing customers get zero balance.
+func (r *Repository) GetWalletBalancesBatch(ctx context.Context, customerIDs []int64) (map[int64]decimal.Decimal, error) {
+	if len(customerIDs) == 0 {
+		return map[int64]decimal.Decimal{}, nil
+	}
+	// Build placeholders for IN clause
+	placeholders := make([]string, len(customerIDs))
+	args := make([]interface{}, len(customerIDs))
+	for i, id := range customerIDs {
+		placeholders[i] = fmt.Sprintf("$%d", i+1)
+		args[i] = id
+	}
+	// NOTE: wallet_balances table uses 'user_id' column (not 'customer_id').
+	// Use IN (not ANY) so each int64 arg encodes as int8, not int8 array.
+	query := `SELECT user_id, balance FROM wallet_balances WHERE user_id IN (` + strings.Join(placeholders, ",") + `)`
+	rows, err := r.db.Query(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	balances := make(map[int64]decimal.Decimal, len(customerIDs))
+	for rows.Next() {
+		var customerID int64
+		var balance decimal.Decimal
+		if err := rows.Scan(&customerID, &balance); err != nil {
+			return nil, err
+		}
+		balances[customerID] = balance
+	}
+	// Fill in zero for missing customers
+	for _, id := range customerIDs {
+		if _, ok := balances[id]; !ok {
+			balances[id] = decimal.NewFromInt(0)
+		}
+	}
+	return balances, rows.Err()
+}
+
+func (r *Repository) GetWalletBalanceTx(tx pgx.Tx, ctx context.Context, customerID int64) (*decimal.Decimal, error) {
+	// NOTE: wallet_balances table uses 'user_id' column (not 'customer_id').
+	query := `SELECT balance FROM wallet_balances WHERE user_id = $1 FOR UPDATE`
+	var balance decimal.Decimal
+	err := tx.QueryRow(ctx, query, customerID).Scan(&balance)
+	if err == pgx.ErrNoRows {
+		zero := decimal.NewFromInt(0)
+		return &zero, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &balance, nil
+}
+
 func (r *Repository) CreateWalletBalance(ctx context.Context, customerID int64) error {
-	query := `INSERT INTO wallet_balances (customer_id, balance, updated_at) VALUES ($1, 0, NOW()) ON CONFLICT (customer_id) DO NOTHING`
+	// NOTE: wallet_balances table uses 'user_id' column (not 'customer_id').
+	query := `INSERT INTO wallet_balances (user_id, balance, updated_at) VALUES ($1, 0, NOW()) ON CONFLICT (user_id) DO NOTHING`
 	_, err := r.db.Exec(ctx, query, customerID)
 	return err
 }
 
 func (r *Repository) UpdateWalletBalance(ctx context.Context, customerID int64, amount decimal.Decimal) error {
-	query := `INSERT INTO wallet_balances (customer_id, balance, updated_at) VALUES ($1, $2, NOW()) ON CONFLICT (customer_id) DO UPDATE SET balance = wallet_balances.balance + EXCLUDED.balance, updated_at = NOW()`
+	// NOTE: wallet_balances table uses 'user_id' column (not 'customer_id').
+	query := `INSERT INTO wallet_balances (user_id, balance, updated_at) VALUES ($1, $2, NOW()) ON CONFLICT (user_id) DO UPDATE SET balance = wallet_balances.balance + EXCLUDED.balance, updated_at = NOW()`
 	_, err := r.db.Exec(ctx, query, customerID, amount)
 	return err
 }
 
+// UpdateWalletBalanceTx is UpdateWalletBalance within a transaction.
+func (r *Repository) UpdateWalletBalanceTx(tx pgx.Tx, ctx context.Context, customerID int64, amount decimal.Decimal) error {
+	// NOTE: wallet_balances table uses 'user_id' column (not 'customer_id').
+	query := `INSERT INTO wallet_balances (user_id, balance, updated_at) VALUES ($1, $2, NOW()) ON CONFLICT (user_id) DO UPDATE SET balance = wallet_balances.balance + EXCLUDED.balance, updated_at = NOW()`
+	_, err := tx.Exec(ctx, query, customerID, amount)
+	return err
+}
+
 func (r *Repository) TopUpWallet(ctx context.Context, customerID int64, amount decimal.Decimal, paymentMethod string) error {
-	query := `INSERT INTO wallet_balances (customer_id, balance, updated_at) VALUES ($1, $2, NOW()) ON CONFLICT (customer_id) DO UPDATE SET balance = wallet_balances.balance + EXCLUDED.balance, updated_at = NOW()`
+	// NOTE: wallet_balances table uses 'user_id' column (not 'customer_id').
+	query := `INSERT INTO wallet_balances (user_id, balance, updated_at) VALUES ($1, $2, NOW()) ON CONFLICT (user_id) DO UPDATE SET balance = wallet_balances.balance + EXCLUDED.balance, updated_at = NOW()`
 	_, err := r.db.Exec(ctx, query, customerID, amount)
 	if err != nil {
 		return err
@@ -167,12 +257,21 @@ func (r *Repository) TopUpWallet(ctx context.Context, customerID int64, amount d
 }
 
 func (r *Repository) CreateWalletTransaction(ctx context.Context, tx *payment.WalletTransaction) error {
-	query := `INSERT INTO wallet_transactions (customer_id, type, amount, balance_after, reference, created_at) VALUES ($1,$2,$3,$4,$5,NOW()) RETURNING id`
-	return r.db.QueryRow(ctx, query, tx.CustomerID, tx.Type, tx.Amount, tx.BalanceAfter, tx.Reference).Scan(&tx.ID)
+	// NOTE: wallet_transactions table uses 'user_id' and has no 'balance_after' column.
+	query := `INSERT INTO wallet_transactions (user_id, type, amount, reference, created_at) VALUES ($1,$2,$3,$4,NOW()) RETURNING id`
+	return r.db.QueryRow(ctx, query, tx.CustomerID, tx.Type, tx.Amount, tx.Reference).Scan(&tx.ID)
+}
+
+// CreateWalletTransactionTx is CreateWalletTransaction within a transaction.
+func (r *Repository) CreateWalletTransactionTx(tx pgx.Tx, ctx context.Context, txn *payment.WalletTransaction) error {
+	// NOTE: wallet_transactions table uses 'user_id' and has no 'balance_after' column.
+	query := `INSERT INTO wallet_transactions (user_id, type, amount, reference, created_at) VALUES ($1,$2,$3,$4,NOW()) RETURNING id`
+	return tx.QueryRow(ctx, query, txn.CustomerID, txn.Type, txn.Amount, txn.Reference).Scan(&txn.ID)
 }
 
 func (r *Repository) GetWalletTransactions(ctx context.Context, customerID int64, limit, offset int) ([]*payment.WalletTransaction, error) {
-	query := `SELECT id, customer_id, type, amount, balance_after, reference, created_at FROM wallet_transactions WHERE customer_id = $1 ORDER BY created_at DESC LIMIT $2 OFFSET $3`
+	// NOTE: wallet_transactions table uses 'user_id' and has no 'balance_after' column.
+	query := `SELECT id, user_id, type, amount, reference, created_at FROM wallet_transactions WHERE user_id = $1 ORDER BY created_at DESC LIMIT $2 OFFSET $3`
 	rows, err := r.db.Query(ctx, query, customerID, limit, offset)
 	if err != nil {
 		return nil, err
@@ -182,7 +281,7 @@ func (r *Repository) GetWalletTransactions(ctx context.Context, customerID int64
 	var txs []*payment.WalletTransaction
 	for rows.Next() {
 		var tx payment.WalletTransaction
-		if err := rows.Scan(&tx.ID, &tx.CustomerID, &tx.Type, &tx.Amount, &tx.BalanceAfter, &tx.Reference, &tx.CreatedAt); err != nil {
+		if err := rows.Scan(&tx.ID, &tx.CustomerID, &tx.Type, &tx.Amount, &tx.Reference, &tx.CreatedAt); err != nil {
 			return nil, err
 		}
 		txs = append(txs, &tx)
@@ -197,7 +296,7 @@ func (r *Repository) CreateIdempotencyRecord(ctx context.Context, rec *payment.I
 }
 
 func (r *Repository) GetIdempotencyRecord(ctx context.Context, scope, key string) (*payment.IdempotencyRecord, error) {
-	query := `SELECT * FROM idempotency_records WHERE scope = $1 AND idempotency_key = $2`
+	query := `SELECT id, idempotency_key, scope, owner_id, status, response_payload, created_at, expires_at FROM idempotency_records WHERE scope = $1 AND idempotency_key = $2`
 	var rec payment.IdempotencyRecord
 	err := r.db.QueryRow(ctx, query, scope, key).Scan(&rec.ID, &rec.IdempotencyKey, &rec.Scope, &rec.OwnerID, &rec.Status, &rec.ResponsePayload, &rec.CreatedAt, &rec.ExpiresAt)
 	if err == pgx.ErrNoRows {
@@ -212,7 +311,7 @@ func (r *Repository) CreateOutboxEvent(ctx context.Context, evt *payment.OutboxE
 }
 
 func (r *Repository) GetPendingOutboxEvents(ctx context.Context, limit int) ([]*payment.OutboxEvent, error) {
-	query := `SELECT * FROM outbox_events WHERE status = 'PENDING' ORDER BY created_at LIMIT $1`
+	query := `SELECT id, event_type, aggregate_type, aggregate_id, payload, status, retry_count, last_error, created_at, published_at, processing_started_at FROM outbox_events WHERE status = 'PENDING' ORDER BY created_at LIMIT $1`
 	rows, err := r.db.Query(ctx, query, limit)
 	if err != nil {
 		return nil, err
@@ -243,7 +342,7 @@ func (r *Repository) CreateDispute(ctx context.Context, d *payment.Dispute) (*pa
 }
 
 func (r *Repository) GetDispute(ctx context.Context, id int64) (*payment.Dispute, error) {
-	query := `SELECT * FROM disputes WHERE id = $1`
+	query := `SELECT id, payment_id, customer_id, order_id, reason, status, amount, resolution, created_at, updated_at FROM disputes WHERE id = $1`
 	var d payment.Dispute
 	err := r.db.QueryRow(ctx, query, id).Scan(&d.ID, &d.PaymentID, &d.CustomerID, &d.OrderID, &d.Reason, &d.Status, &d.Amount, &d.Resolution, &d.CreatedAt, &d.UpdatedAt)
 	if err == pgx.ErrNoRows {
@@ -259,7 +358,7 @@ func (r *Repository) UpdateDispute(ctx context.Context, d *payment.Dispute) erro
 }
 
 func (r *Repository) ListDisputes(ctx context.Context, customerID int64, limit, offset int) ([]*payment.Dispute, error) {
-	query := `SELECT * FROM disputes WHERE customer_id = $1 ORDER BY created_at DESC LIMIT $2 OFFSET $3`
+	query := `SELECT id, payment_id, customer_id, order_id, reason, status, amount, resolution, created_at, updated_at FROM disputes WHERE customer_id = $1 ORDER BY created_at DESC LIMIT $2 OFFSET $3`
 	rows, err := r.db.Query(ctx, query, customerID, limit, offset)
 	if err != nil {
 		return nil, err
@@ -284,7 +383,7 @@ func (r *Repository) CreateDunningRun(ctx context.Context, d *payment.DunningRun
 }
 
 func (r *Repository) GetDunningRuns(ctx context.Context, paymentID int64) ([]*payment.DunningRun, error) {
-	query := `SELECT * FROM dunning_runs WHERE payment_id = $1 ORDER BY attempt`
+	query := `SELECT id, payment_id, attempt, status, scheduled_at, created_at FROM dunning_runs WHERE payment_id = $1 ORDER BY attempt`
 	rows, err := r.db.Query(ctx, query, paymentID)
 	if err != nil {
 		return nil, err
@@ -413,7 +512,7 @@ func (r *Repository) CreateAgentCODWallet(ctx context.Context, w *payment.AgentC
 }
 
 func (r *Repository) GetCODWallet(ctx context.Context, agentID int64) (*payment.AgentCODWallet, error) {
-	query := `SELECT * FROM agent_cod_wallets WHERE agent_id = $1`
+	query := `SELECT id, agent_id, total_cash_collected, total_cash_deposited, last_reconciled_at, created_at FROM agent_cod_wallets WHERE agent_id = $1`
 	var w payment.AgentCODWallet
 	err := r.db.QueryRow(ctx, query, agentID).Scan(&w.ID, &w.AgentID, &w.TotalCashCollected, &w.TotalCashDeposited, &w.LastReconciledAt, &w.CreatedAt)
 	if err == pgx.ErrNoRows {
@@ -434,7 +533,7 @@ func (r *Repository) CreateRiderEarnings(ctx context.Context, e *payment.RiderEa
 }
 
 func (r *Repository) GetRiderEarnings(ctx context.Context, agentID int64, limit, offset int) ([]*payment.RiderEarnings, error) {
-	query := `SELECT * FROM rider_earnings WHERE agent_id = $1 ORDER BY created_at DESC LIMIT $2 OFFSET $3`
+	query := `SELECT id, agent_id, order_id, amount, status, paid_at, created_at, bonus_amount, bonus_reason FROM rider_earnings WHERE agent_id = $1 ORDER BY created_at DESC LIMIT $2 OFFSET $3`
 	rows, err := r.db.Query(ctx, query, agentID, limit, offset)
 	if err != nil {
 		return nil, err
@@ -478,7 +577,8 @@ func (r *Repository) CreateCommissionTier(ctx context.Context, c *payment.Commis
 // ListWalletTransactionsCursor returns wallet transactions with id < cursor
 // (cursor <= 0 means start from newest), newest first.
 func (r *Repository) ListWalletTransactionsCursor(ctx context.Context, customerID, cursorID int64, limit int) ([]*payment.WalletTransaction, error) {
-	query := `SELECT id, customer_id, type, amount, balance_after, reference, created_at FROM wallet_transactions WHERE customer_id = $1 AND ($2 <= 0 OR id < $2) ORDER BY id DESC LIMIT $3`
+	// NOTE: wallet_transactions table uses 'user_id' and has no 'balance_after' column.
+	query := `SELECT id, user_id, type, amount, reference, created_at FROM wallet_transactions WHERE user_id = $1 AND ($2 <= 0 OR id < $2) ORDER BY id DESC LIMIT $3`
 	rows, err := r.db.Query(ctx, query, customerID, cursorID, limit)
 	if err != nil {
 		return nil, err
@@ -487,7 +587,7 @@ func (r *Repository) ListWalletTransactionsCursor(ctx context.Context, customerI
 	txs := make([]*payment.WalletTransaction, 0, limit)
 	for rows.Next() {
 		var tx payment.WalletTransaction
-		if err := rows.Scan(&tx.ID, &tx.CustomerID, &tx.Type, &tx.Amount, &tx.BalanceAfter, &tx.Reference, &tx.CreatedAt); err != nil {
+		if err := rows.Scan(&tx.ID, &tx.CustomerID, &tx.Type, &tx.Amount, &tx.Reference, &tx.CreatedAt); err != nil {
 			return nil, err
 		}
 		txs = append(txs, &tx)
@@ -497,7 +597,7 @@ func (r *Repository) ListWalletTransactionsCursor(ctx context.Context, customerI
 
 // ListPendingDunningRuns returns dunning runs awaiting retry (PENDING and due).
 func (r *Repository) ListPendingDunningRuns(ctx context.Context, limit int) ([]*payment.DunningRun, error) {
-	query := `SELECT * FROM dunning_runs WHERE status = 'PENDING' AND (scheduled_at IS NULL OR scheduled_at <= NOW()) ORDER BY scheduled_at ASC NULLS FIRST LIMIT $1`
+	query := `SELECT id, payment_id, attempt, status, scheduled_at, created_at FROM dunning_runs WHERE status = 'PENDING' AND (scheduled_at IS NULL OR scheduled_at <= NOW()) ORDER BY scheduled_at ASC NULLS FIRST LIMIT $1`
 	rows, err := r.db.Query(ctx, query, limit)
 	if err != nil {
 		return nil, err
@@ -562,7 +662,7 @@ func (r *Repository) CreateSagaInstance(ctx context.Context, s *payment.SagaInst
 }
 
 func (r *Repository) GetSagaInstance(ctx context.Context, sagaID string) (*payment.SagaInstance, error) {
-	query := `SELECT * FROM saga_instances WHERE saga_id = $1`
+	query := `SELECT id, saga_type, saga_id, current_step, status, payload, created_at, updated_at FROM saga_instances WHERE saga_id = $1`
 	var s payment.SagaInstance
 	err := r.db.QueryRow(ctx, query, sagaID).Scan(&s.ID, &s.SagaType, &s.SagaID, &s.CurrentStep, &s.Status, &s.Payload, &s.CreatedAt, &s.UpdatedAt)
 	if err == pgx.ErrNoRows {
@@ -583,7 +683,7 @@ func (r *Repository) CreateSagaStep(ctx context.Context, step *payment.SagaStep)
 }
 
 func (r *Repository) GetSagaSteps(ctx context.Context, sagaInstanceID int64) ([]*payment.SagaStep, error) {
-	query := `SELECT * FROM saga_steps WHERE saga_instance_id = $1 ORDER BY step_order`
+	query := `SELECT id, saga_instance_id, step_order, step_name, status, payload, compensation_payload, error_message, created_at, updated_at FROM saga_steps WHERE saga_instance_id = $1 ORDER BY step_order`
 	rows, err := r.db.Query(ctx, query, sagaInstanceID)
 	if err != nil {
 		return nil, err
@@ -613,7 +713,7 @@ func (r *Repository) CreateDeadLetterEvent(ctx context.Context, e *payment.DeadL
 }
 
 func (r *Repository) GetDeadLetterEvents(ctx context.Context, status string, limit int) ([]*payment.DeadLetterEvent, error) {
-	query := `SELECT * FROM dead_letter_events WHERE status = $1 ORDER BY created_at LIMIT $2`
+	query := `SELECT id, event_type, aggregate_type, aggregate_id, payload, last_error, retry_count, source, status, created_at, requeued_at FROM dead_letter_events WHERE status = $1 ORDER BY created_at LIMIT $2`
 	rows, err := r.db.Query(ctx, query, status, limit)
 	if err != nil {
 		return nil, err
@@ -638,7 +738,7 @@ func (r *Repository) UpdateDeadLetterEvent(ctx context.Context, e *payment.DeadL
 }
 
 func (r *Repository) GetDunningRun(ctx context.Context, id int64) (*payment.DunningRun, error) {
-	query := `SELECT * FROM dunning_runs WHERE id = $1`
+	query := `SELECT id, payment_id, attempt, status, scheduled_at, created_at FROM dunning_runs WHERE id = $1`
 	var d payment.DunningRun
 	err := r.db.QueryRow(ctx, query, id).Scan(&d.ID, &d.PaymentID, &d.Attempt, &d.Status, &d.ScheduledAt, &d.CreatedAt)
 	if err == pgx.ErrNoRows {
@@ -654,6 +754,7 @@ type PaymentFilter struct {
 	PaymentMethod *string
 	Limit         int
 	Offset        int
+	CursorID      int64 // Cursor-based pagination: payments with id < cursorID
 }
 
 func (r *Repository) ListPayments(ctx context.Context, filter PaymentFilter) ([]*payment.Payment, error) {
@@ -687,13 +788,24 @@ func (r *Repository) ListPayments(ctx context.Context, filter PaymentFilter) ([]
 
 	query += " ORDER BY created_at DESC"
 
+	if filter.CursorID > 0 {
+		argCount++
+		query += fmt.Sprintf(" AND id < $%d", argCount)
+		args = append(args, filter.CursorID)
+	}
+
 	if filter.Limit > 0 {
 		argCount++
 		query += fmt.Sprintf(" LIMIT $%d", argCount)
 		args = append(args, filter.Limit)
+	} else {
+		// Default limit to prevent unbounded queries
+		argCount++
+		query += fmt.Sprintf(" LIMIT $%d", argCount)
+		args = append(args, 100)
 	}
 
-	if filter.Offset > 0 {
+	if filter.Offset > 0 && filter.CursorID == 0 {
 		argCount++
 		query += fmt.Sprintf(" OFFSET $%d", argCount)
 		args = append(args, filter.Offset)

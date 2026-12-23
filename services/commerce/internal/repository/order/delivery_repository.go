@@ -123,11 +123,11 @@ func (r *Repository) GetOrderInvoice(ctx context.Context, orderID int64) (*order
 	ctx, cancel := r.withTimeout(ctx)
 	defer cancel()
 
-	query := `SELECT * FROM order_invoices WHERE order_id = $1 ORDER BY created_at DESC LIMIT 1`
+	query := `SELECT id, order_id, invoice_number, currency, customer_id, restaurant_id, gst_amount, total, subtotal, delivery_fee, tax_amount, cgst_amount, sgst_amount, discount_amount, total_amount, COALESCE(restaurant_gstin,''), issued_at, COALESCE(pdf_storage_key, ''), pdf_generated_at, emailed_at, COALESCE(email_recipient,''), email_attempts, created_at, updated_at FROM order_invoices WHERE order_id = $1 ORDER BY created_at DESC LIMIT 1`
 	var i order.OrderInvoice
 	err := r.db.QueryRow(ctx, query, orderID).Scan(
-		&i.ID, &i.OrderID, &i.InvoiceNumber, &i.GSTAmount, &i.Total,
-		&i.Subtotal, &i.DeliveryFee, &i.TaxAmount, &i.CGSTAmount, &i.SGSTAmount,
+		&i.ID, &i.OrderID, &i.InvoiceNumber, &i.Currency, &i.CustomerID, &i.RestaurantID,
+		&i.GSTAmount, &i.Total, &i.Subtotal, &i.DeliveryFee, &i.TaxAmount, &i.CGSTAmount, &i.SGSTAmount,
 		&i.DiscountAmount, &i.TotalAmount, &i.RestaurantGSTIN, &i.IssuedAt,
 		&i.PDFStorageKey, &i.PDFGeneratedAt, &i.EmailedAt, &i.EmailRecipient,
 		&i.EmailAttempts, &i.CreatedAt, &i.UpdatedAt,
@@ -144,18 +144,18 @@ func (r *Repository) CreateOrderInvoice(ctx context.Context, i *order.OrderInvoi
 
 	query := `
 		INSERT INTO order_invoices (
-			order_id, invoice_number, gst_amount, total, subtotal, delivery_fee,
-			tax_amount, cgst_amount, sgst_amount, discount_amount, total_amount,
-			restaurant_gstin, issued_at, pdf_storage_key, pdf_generated_at,
-			emailed_at, email_recipient, email_attempts, created_at, updated_at
-		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, NOW(), NOW())
+			order_id, order_number, currency, customer_id, restaurant_id, invoice_number,
+			gst_amount, total, subtotal, delivery_fee, tax_amount, cgst_amount, sgst_amount,
+			discount_amount, total_amount, restaurant_gstin, issued_at, pdf_storage_key,
+			pdf_generated_at, emailed_at, email_recipient, email_attempts, created_at, updated_at
+		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, NOW(), NOW())
 		RETURNING id, created_at, updated_at
 	`
 	err := r.db.QueryRow(ctx, query,
-		i.OrderID, i.InvoiceNumber, i.GSTAmount, i.Total, i.Subtotal, i.DeliveryFee,
-		i.TaxAmount, i.CGSTAmount, i.SGSTAmount, i.DiscountAmount, i.TotalAmount,
-		i.RestaurantGSTIN, i.IssuedAt, i.PDFStorageKey, i.PDFGeneratedAt,
-		i.EmailedAt, i.EmailRecipient, i.EmailAttempts,
+		i.OrderID, i.OrderNumber, i.Currency, i.CustomerID, i.RestaurantID, i.InvoiceNumber,
+		i.GSTAmount, i.Total, i.Subtotal, i.DeliveryFee, i.TaxAmount, i.CGSTAmount, i.SGSTAmount,
+		i.DiscountAmount, i.TotalAmount, i.RestaurantGSTIN, i.IssuedAt, i.PDFStorageKey,
+		i.PDFGeneratedAt, i.EmailedAt, i.EmailRecipient, i.EmailAttempts,
 	).Scan(&i.ID, &i.CreatedAt, &i.UpdatedAt)
 	if err != nil {
 		return nil, fmt.Errorf("create order invoice: %w", err)
@@ -167,10 +167,10 @@ func (r *Repository) GetOrderETA(ctx context.Context, orderID int64) (*order.Ord
 	ctx, cancel := r.withTimeout(ctx)
 	defer cancel()
 
-	query := `SELECT * FROM order_etas WHERE order_id = $1 ORDER BY created_at DESC LIMIT 1`
+	query := `SELECT id, order_id, restaurant_id, eta_minutes, confidence_low, confidence_high, calculated_at, factors, created_at, updated_at FROM order_etas WHERE order_id = $1 ORDER BY created_at DESC LIMIT 1`
 	var e order.OrderETA
 	err := r.db.QueryRow(ctx, query, orderID).Scan(
-		&e.ID, &e.OrderID, &e.ETAMinutes, &e.ConfidenceLow, &e.ConfidenceHigh,
+		&e.ID, &e.OrderID, &e.RestaurantID, &e.ETAMinutes, &e.ConfidenceLow, &e.ConfidenceHigh,
 		&e.CalculatedAt, &e.Factors, &e.CreatedAt, &e.UpdatedAt,
 	)
 	if err != nil {
@@ -224,7 +224,7 @@ func (r *Repository) GetOrderETASnapshots(ctx context.Context, orderID int64) ([
 	ctx, cancel := r.withTimeout(ctx)
 	defer cancel()
 
-	query := `SELECT * FROM order_eta_snapshots WHERE order_id = $1 ORDER BY created_at DESC`
+	query := `SELECT id, order_id, menu_item_uuid, eta_minutes, actual_minutes, created_at, eta_at, confidence_low_minutes, confidence_high_minutes, traffic_factor, surge_multiplier, factors_summary FROM order_eta_snapshots WHERE order_id = $1 ORDER BY created_at DESC`
 	rows, err := r.db.Query(ctx, query, orderID)
 	if err != nil {
 		return nil, err

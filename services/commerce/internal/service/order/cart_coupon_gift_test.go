@@ -28,18 +28,18 @@ func TestCartService_Flow(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, cart.ID, got.ID)
 
-	item, err := carts.AddToCart(ctx, 7, &order_domain.CartItem{MenuItemID: 1, Quantity: 2, UnitPrice: 50})
+	item, err := carts.AddToCart(ctx, 7, &order_domain.CartItem{MenuItemID: 1, Quantity: 2, UnitPrice: 50}, "add_test_1")
 	require.NoError(t, err)
 	assert.Equal(t, cart.ID, item.CartID)
 
 	// AddToCart for new customer auto-creates cart
-	item2, err := carts.AddToCart(ctx, 8, &order_domain.CartItem{MenuItemID: 2, Quantity: 1, UnitPrice: 10})
+	item2, err := carts.AddToCart(ctx, 8, &order_domain.CartItem{MenuItemID: 2, Quantity: 1, UnitPrice: 10}, "add_test_2")
 	require.NoError(t, err)
 	assert.NotZero(t, item2.CartID)
 
-	require.NoError(t, carts.UpdateCartItem(ctx, 7, item.ID, 5))
-	assert.Error(t, carts.UpdateCartItem(ctx, 7, 9999, 5))
-	assert.ErrorIs(t, carts.UpdateCartItem(ctx, 9999, item.ID, 5), order_domain.ErrCartNotFound)
+	require.NoError(t, carts.UpdateCartItem(ctx, 7, item.ID, 5, "update_1"))
+	assert.Error(t, carts.UpdateCartItem(ctx, 7, 9999, 5, "update_2"))
+	assert.ErrorIs(t, carts.UpdateCartItem(ctx, 9999, item.ID, 5, "update_3"), order_domain.ErrCartNotFound)
 
 	sub, err := carts.GetCartSubtotal(ctx, 7)
 	require.NoError(t, err)
@@ -54,19 +54,19 @@ func TestCartService_Flow(t *testing.T) {
 	_, _, err = carts.GetCartWithItems(ctx, 9999)
 	assert.ErrorIs(t, err, order_domain.ErrCartNotFound)
 
-	assert.Error(t, carts.RemoveFromCart(ctx, 7, 9999))
-	require.NoError(t, carts.RemoveFromCart(ctx, 7, item.ID))
-	assert.ErrorIs(t, carts.RemoveFromCart(ctx, 9999, item.ID), order_domain.ErrCartNotFound)
+	assert.Error(t, carts.RemoveFromCart(ctx, 7, 9999, "remove_1"))
+	require.NoError(t, carts.RemoveFromCart(ctx, 7, item.ID, "remove_2"))
+	assert.ErrorIs(t, carts.RemoveFromCart(ctx, 9999, item.ID, "remove_3"), order_domain.ErrCartNotFound)
 
-	require.NoError(t, carts.ClearCart(ctx, 7))
-	assert.ErrorIs(t, carts.ClearCart(ctx, 9999), order_domain.ErrCartNotFound)
+	require.NoError(t, carts.ClearCart(ctx, 7, "clear_1"))
+	assert.ErrorIs(t, carts.ClearCart(ctx, 9999, "clear_2"), order_domain.ErrCartNotFound)
 
 	// coupon on cart
-	err = carts.ApplyCoupon(ctx, 7, "NOPE")
+	err = carts.ApplyCoupon(ctx, 7, "NOPE", "coupon_1")
 	assert.Error(t, err) // coupon nil -> not found
-	assert.ErrorIs(t, carts.ApplyCoupon(ctx, 9999, "X"), order_domain.ErrCartNotFound)
-	require.NoError(t, carts.RemoveCoupon(ctx, 7))
-	assert.ErrorIs(t, carts.RemoveCoupon(ctx, 9999), order_domain.ErrCartNotFound)
+	assert.ErrorIs(t, carts.ApplyCoupon(ctx, 9999, "X", "coupon_2"), order_domain.ErrCartNotFound)
+	require.NoError(t, carts.RemoveCoupon(ctx, 7, "remove_coupon_1"))
+	assert.ErrorIs(t, carts.RemoveCoupon(ctx, 9999, "remove_coupon_2"), order_domain.ErrCartNotFound)
 }
 
 func TestCartService_ApplyCouponBranchesAndMerge(t *testing.T) {
@@ -74,26 +74,26 @@ func TestCartService_ApplyCouponBranchesAndMerge(t *testing.T) {
 	ctx := context.Background()
 	_, err := carts.CreateCart(ctx, 7)
 	require.NoError(t, err)
-	_, _ = carts.AddToCart(ctx, 7, &order_domain.CartItem{MenuItemID: 1, Quantity: 1, UnitPrice: 100})
+	_, _ = carts.AddToCart(ctx, 7, &order_domain.CartItem{MenuItemID: 1, Quantity: 1, UnitPrice: 100}, "add_cart_1")
 
 	min := 1000.0
 	_, _ = coupons.CreateCoupon(ctx, &order_domain.Coupon{ID: 1, Code: "MIN", Active: true, DiscountType: "FIXED", DiscountValue: 10, MinimumOrderAmount: &min, ValidFrom: time.Now().Add(-time.Hour), ValidUntil: time.Now().Add(time.Hour)})
-	err = carts.ApplyCoupon(ctx, 7, "MIN")
+	err = carts.ApplyCoupon(ctx, 7, "MIN", "coupon_cart_1")
 	assert.ErrorContains(t, err, "minimum order")
 
 	inactive := &order_domain.Coupon{ID: 2, Code: "OFF", Active: false, DiscountType: "FIXED", DiscountValue: 10}
 	// create directly in repo (CouponService.CreateCoupon would succeed anyway)
 	_, _ = repo.CreateCoupon(ctx, inactive)
-	assert.ErrorContains(t, carts.ApplyCoupon(ctx, 7, "OFF"), "not active")
+	assert.ErrorContains(t, carts.ApplyCoupon(ctx, 7, "OFF", "coupon_cart_2"), "not active")
 
 	_, _ = repo.CreateCoupon(ctx, &order_domain.Coupon{ID: 3, Code: "GOOD", Active: true, DiscountType: "FIXED", DiscountValue: 10})
-	require.NoError(t, carts.ApplyCoupon(ctx, 7, "GOOD"))
+	require.NoError(t, carts.ApplyCoupon(ctx, 7, "GOOD", "coupon_cart_3"))
 
 	// MergeGuestCart: guest cart keyed by customer 0 in InMemory carts map? GetCart(guestCartID) looks up by customerID.
 	// Create guest cart with CustomerID 0 via CreateCart repo directly, then store under key 555 via carts map hack:
 	guest := &order_domain.Cart{ID: 555, CustomerID: 0, Status: "ACTIVE"}
 	repo.carts[555] = guest
-	_, _ = carts.AddToCart(ctx, 555, &order_domain.CartItem{MenuItemID: 9, Quantity: 1, UnitPrice: 5})
+	_, _ = carts.AddToCart(ctx, 555, &order_domain.CartItem{MenuItemID: 9, Quantity: 1, UnitPrice: 5}, "add_cart_2")
 	// AddToCart calls GetCart(555) -> guest, adds item. Now merge 555 into 7.
 	require.NoError(t, carts.MergeGuestCart(ctx, 7, 555))
 	// guest cart deleted by DeleteCart (our fake)

@@ -10,17 +10,20 @@ import (
 	"github.com/bhukkad/identity/internal/model"
 	"github.com/bhukkad/identity/internal/repository"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 type PlatformService struct {
 	platformRepo *repository.PlatformRepository
 	tenantRepo   *repository.TenantRepository
+	db           *pgxpool.Pool
 }
 
-func NewPlatformService(platformRepo *repository.PlatformRepository, tenantRepo *repository.TenantRepository) *PlatformService {
+func NewPlatformService(platformRepo *repository.PlatformRepository, tenantRepo *repository.TenantRepository, db *pgxpool.Pool) *PlatformService {
 	return &PlatformService{
 		platformRepo: platformRepo,
 		tenantRepo:   tenantRepo,
+		db:           db,
 	}
 }
 
@@ -199,9 +202,16 @@ func (s *PlatformService) SubscribeMembership(ctx context.Context, userID uuid.U
 	if !found {
 		return nil, fmt.Errorf("invalid plan")
 	}
+	// Convert UUID to BIGINT if DB is available and platform repo exists
+	var userIDBigInt int64 = 1
+	if s.platformRepo != nil && s.db != nil {
+		if err := s.db.QueryRow(ctx, "SELECT id FROM users WHERE id_uuid = $1", userID).Scan(&userIDBigInt); err != nil {
+			return nil, fmt.Errorf("failed to get user bigint id: %w", err)
+		}
+	}
 	sub := &model.UserSubscription{
 		ID:     uuid.New(),
-		UserID: userID,
+		UserID: userIDBigInt,
 		PlanID: planID,
 		Status: "ACTIVE",
 	}

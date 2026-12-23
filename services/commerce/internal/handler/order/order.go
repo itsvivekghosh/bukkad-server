@@ -1,6 +1,7 @@
 package order
 
 import (
+	"database/sql"
 	"errors"
 	"fmt"
 	pmiddleware "github.com/bhukkad/platform/middleware"
@@ -8,6 +9,7 @@ import (
 	"strings"
 
 	json "github.com/goccy/go-json"
+	"github.com/jackc/pgx/v5"
 	"time"
 
 	order_domain "github.com/bhukkad/commerce/internal/domain/order"
@@ -30,6 +32,7 @@ func (h *Handler) RegisterRoutes(router fiber.Router) {
 	orders.Get("/:id", h.GetOrder)
 	orders.Get("/:id/details", h.GetOrder)
 	orders.Get("/customer/create/jobs/:id", h.GetCreateJob)
+	orders.Get("/status/poll", h.PollOrderStatus)
 	orders.Patch("/:id/status", h.UpdateOrderStatus)
 
 	// Order timeline routes
@@ -46,42 +49,92 @@ func (h *Handler) RegisterRoutes(router fiber.Router) {
 	// Coupon routes
 	coupons := router.Group("/coupons")
 	coupons.Post("/", h.CreateCoupon)
+	coupons.Get("/active", h.GetActiveCoupons)
+	coupons.Get("/validate", h.ValidateCoupon)
 	coupons.Get("/:code", h.GetCoupon)
 }
 
 type CreateOrderRequest struct {
-	CustomerID          int64              `json:"customer_id" validate:"required"`
-	RestaurantID        int64              `json:"restaurant_id"`
-	RestaurantUUID      string             `json:"restaurant_uuid"`
+	CustomerID          int64              `json:"customerId" validate:"required"`
+	RestaurantID        int64              `json:"restaurantId"`
+	RestaurantUUID      string             `json:"restaurantUuid" validate:"max=36"`
 	Items               []OrderItemRequest `json:"items" validate:"required,min=1"`
-	DeliveryAddressID   *int64             `json:"delivery_address_id"`
-	SpecialInstructions string             `json:"special_instructions"`
-	ScheduledAt         *string            `json:"scheduled_at"`
-	FulfillmentType     string             `json:"fulfillment_type"`
-	CouponCode          string             `json:"coupon_code"`
-	WalletAmountUsed    float64            `json:"wallet_amount_used"`
-	TipAmount           float64            `json:"tip_amount"`
-	DeviceID            string             `json:"device_id"`
-	GuestPhone          string             `json:"guest_phone"`
-	GiftMessage         string             `json:"gift_message"`
-	RecipientName       string             `json:"recipient_name"`
-	RecipientPhone      string             `json:"recipient_phone"`
-	IdempotencyKey      string             `json:"idempotency_key" validate:"required"`
+	DeliveryAddressID   *int64             `json:"deliveryAddressId"`
+	SpecialInstructions string             `json:"specialInstructions" validate:"max=1000"`
+	ScheduledAt         *string            `json:"scheduledAt"`
+	FulfillmentType     string             `json:"fulfillmentType" validate:"max=20"`
+	CouponCode          string             `json:"couponCode" validate:"max=50"`
+	WalletAmountUsed    float64            `json:"walletAmountUsed"`
+	TipAmount           float64            `json:"tipAmount"`
+	DeviceID            string             `json:"deviceId" validate:"max=100"`
+	GuestPhone          string             `json:"guestPhone" validate:"max=20"`
+	GiftMessage         string             `json:"giftMessage" validate:"max=500"`
+	RecipientName       string             `json:"recipientName" validate:"max=100"`
+	RecipientPhone      string             `json:"recipientPhone" validate:"max=20"`
+	IdempotencyKey      string             `json:"idempotencyKey" validate:"max=100"`
 }
 
 type OrderItemRequest struct {
-	MenuItemID          int64                  `json:"menu_item_id"`
-	MenuItemUUID        string                 `json:"menu_item_uuid"`
-	ItemName            string                 `json:"item_name" validate:"required"`
-	UnitPrice           float64                `json:"unit_price" validate:"required"`
+	MenuItemID          int64                  `json:"menuItemId"`
+	MenuItemUUID        string                 `json:"menuItemUuid" validate:"max=36"`
+	ItemName            string                 `json:"name" validate:"required,max=255"`
+	UnitPrice           float64                `json:"unitPrice" validate:"required"`
 	Quantity            int                    `json:"quantity" validate:"required,min=1"`
-	SpecialInstructions string                 `json:"special_instructions"`
+	SpecialInstructions string                 `json:"specialInstructions" validate:"max=1000"`
 	Customizations      []CustomizationRequest `json:"customizations"`
 }
 
+// UnmarshalJSON accepts menuItemId as either a JSON number or a string
+// (numeric id or UUID), and the item name under "name" or "item_name".
+func (r *OrderItemRequest) UnmarshalJSON(b []byte) error {
+	var aux struct {
+		MenuItemId            json.RawMessage         `json:"menuItemId"`
+		MenuItemUUID          string                 `json:"menuItemUuid"`
+		Name                  string                 `json:"name"`
+		ItemName              string                 `json:"item_name"`
+		UnitPrice             float64                `json:"unitPrice"`
+		Quantity              int                    `json:"quantity"`
+		SpecialInstructions   string                 `json:"specialInstructions"`
+		Customizations        []CustomizationRequest `json:"customizations"`
+	}
+	if err := json.Unmarshal(b, &aux); err != nil {
+		return err
+	}
+	if aux.MenuItemUUID != "" {
+		r.MenuItemUUID = aux.MenuItemUUID
+	}
+	if aux.MenuItemId != nil {
+		var n json.Number
+		if err := json.Unmarshal(aux.MenuItemId, &n); err == nil {
+			if i, e := n.Int64(); e == nil {
+				r.MenuItemID = i
+			}
+		} else {
+			var s string
+			if json.Unmarshal(aux.MenuItemId, &s) == nil {
+				if i, e := strconv.ParseInt(s, 10, 64); e == nil {
+					r.MenuItemID = i
+				} else if r.MenuItemUUID == "" {
+					r.MenuItemUUID = s
+				}
+			}
+		}
+	}
+	if aux.Name != "" {
+		r.ItemName = aux.Name
+	} else {
+		r.ItemName = aux.ItemName
+	}
+	r.UnitPrice = aux.UnitPrice
+	r.Quantity = aux.Quantity
+	r.SpecialInstructions = aux.SpecialInstructions
+	r.Customizations = aux.Customizations
+	return nil
+}
+
 type CustomizationRequest struct {
-	CustomizationChoiceID int64   `json:"customization_choice_id" validate:"required"`
-	AdditionalPrice       float64 `json:"additional_price"`
+	CustomizationChoiceID int64   `json:"customizationChoiceId" validate:"required"`
+	AdditionalPrice       float64 `json:"additionalPrice"`
 }
 
 // resolveCustomerID returns current when > 0, otherwise derives the legacy
@@ -126,12 +179,11 @@ func (h *Handler) CreateOrder(c *fiber.Ctx) error {
 
 	items := make([]order_domain.OrderItemRequest, len(req.Items))
 	for i, item := range req.Items {
-		unitPrice := item.UnitPrice
 		items[i] = order_domain.OrderItemRequest{
 			MenuItemID:          item.MenuItemID,
 			MenuItemUUID:        item.MenuItemUUID,
 			ItemName:            item.ItemName,
-			UnitPrice:           unitPrice,
+			UnitPrice:           item.UnitPrice,
 			Quantity:            item.Quantity,
 			SpecialInstructions: item.SpecialInstructions,
 		}
@@ -166,6 +218,32 @@ func (h *Handler) CreateOrder(c *fiber.Ctx) error {
 	}
 
 	return c.Status(201).JSON(resp)
+}
+
+func (h *Handler) PollOrderStatus(c *fiber.Ctx) error {
+	key := c.Query("key")
+	if key == "" {
+		return c.Status(400).JSON(fiber.Map{"error": "key query parameter is required"})
+	}
+
+	resp, err := h.svc.PollOrderStatus(c.Context(), key)
+	if err != nil {
+		return pmiddleware.RespondError(c, 500, err)
+	}
+	if resp == nil {
+		return c.Status(202).JSON(fiber.Map{
+			"status":   "processing",
+			"message":  "order is still being created",
+			"idempotency_key": key,
+		})
+	}
+
+	return c.JSON(fiber.Map{
+		"status":   resp.Status,
+		"order_id": resp.ID,
+		"order_number": resp.OrderNumber,
+		"order":    resp,
+	})
 }
 
 func (h *Handler) GetOrder(c *fiber.Ctx) error {
@@ -324,9 +402,9 @@ func (h *Handler) GetCart(c *fiber.Ctx) error {
 
 func (h *Handler) AddToCart(c *fiber.Ctx) error {
 	type AddToCartRequest struct {
-		CustomerID int64 `json:"customer_id" validate:"required"`
-		MenuItemID int64 `json:"menu_item_id" validate:"required"`
-		Quantity   int   `json:"quantity" validate:"required,min=1"`
+		CustomerID int64 `json:"customer_id" validate:"required" form:"customer_id" query:"customer_id"`
+		MenuItemID int64 `json:"menu_item_id" validate:"required" form:"menu_item_id" query:"menu_item_id"`
+		Quantity   int   `json:"quantity" validate:"required,min=1" form:"quantity" query:"quantity"`
 	}
 	var req AddToCartRequest
 	if err := c.BodyParser(&req); err != nil {
@@ -409,6 +487,55 @@ func (h *Handler) GetCoupon(c *fiber.Ctx) error {
 	}
 
 	return c.JSON(coupon)
+}
+
+// GetActiveCoupons handles GET /coupons/active - returns all active coupons.
+func (h *Handler) GetActiveCoupons(c *fiber.Ctx) error {
+	active := true
+	coupons, err := h.svc.ListCoupons(c.Context(), order_domain.CouponFilter{Active: &active, Limit: 100})
+	if err != nil {
+		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+	}
+	if coupons == nil {
+		coupons = []*order_domain.Coupon{}
+	}
+	return c.JSON(coupons)
+}
+
+// ValidateCoupon handles GET /coupons/validate - validates a coupon code.
+// Query params: code (required), subtotal (optional), customer_id (optional)
+func (h *Handler) ValidateCoupon(c *fiber.Ctx) error {
+	code := c.Query("code")
+	if code == "" {
+		return c.Status(400).JSON(fiber.Map{"error": "code is required"})
+	}
+	coupon, err := h.svc.GetCoupon(c.Context(), code)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) || errors.Is(err, sql.ErrNoRows) {
+			return c.Status(404).JSON(fiber.Map{"error": "coupon not found"})
+		}
+		return c.Status(500).JSON(fiber.Map{"error": err.Error()})
+	}
+	if coupon == nil {
+		return c.Status(404).JSON(fiber.Map{"error": "coupon not found"})
+	}
+	if !coupon.Active {
+		return c.Status(400).JSON(fiber.Map{"error": "coupon is not active"})
+	}
+	now := time.Now()
+	if now.Before(coupon.ValidFrom) || now.After(coupon.ValidUntil) {
+		return c.Status(400).JSON(fiber.Map{"error": "coupon has expired or not yet valid"})
+	}
+	if coupon.MinimumOrderAmount != nil {
+		subtotal := c.QueryFloat("subtotal", 0)
+		if subtotal < *coupon.MinimumOrderAmount {
+			return c.Status(400).JSON(fiber.Map{"error": "minimum order amount not met"})
+		}
+	}
+	if coupon.UsageLimit != nil && coupon.UsedCount >= *coupon.UsageLimit {
+		return c.Status(400).JSON(fiber.Map{"error": "coupon usage limit reached"})
+	}
+	return c.JSON(fiber.Map{"valid": true, "coupon": coupon})
 }
 
 // GetOrderTimeline returns the timeline/events for an order

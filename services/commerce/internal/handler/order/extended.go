@@ -27,6 +27,7 @@ func (h *ExtendedHandler) RegisterRoutes(router fiber.Router) {
 	coupons := router.Group("/coupons")
 	coupons.Post("", h.CreateCoupon)
 	coupons.Get("", h.ListCoupons)
+	coupons.Get("/validate", h.ValidateCoupon)
 	coupons.Get("/:code", h.GetCoupon)
 	coupons.Put("/:id", h.UpdateCoupon)
 	coupons.Delete("/:id", h.DeleteCoupon)
@@ -89,9 +90,23 @@ func (h *ExtendedHandler) ListCoupons(c *fiber.Ctx) error {
 func (h *ExtendedHandler) GetCoupon(c *fiber.Ctx) error {
 	cp, err := h.svc.GetCoupon(c.Context(), c.Params("code"))
 	if err != nil {
-		return pmiddleware.RespondError(c, 500, err)
+		return pmiddleware.RespondError(c, 404, err)
 	}
 	return c.JSON(cp)
+}
+
+// ValidateCoupon handles GET /coupons/validate?code=X&subtotal=N&restaurantId=N
+// and returns the standard success envelope (or 404/400 with an error envelope).
+func (h *ExtendedHandler) ValidateCoupon(c *fiber.Ctx) error {
+	code := c.Query("code")
+	if code == "" {
+		return c.Status(400).JSON(fiber.Map{"success": false, "error": "coupon code is required", "timestamp": time.Now().UTC().Format(time.RFC3339)})
+	}
+	cp, err := h.svc.GetCoupon(c.Context(), code)
+	if err != nil {
+		return c.Status(404).JSON(fiber.Map{"success": false, "error": "coupon not found", "timestamp": time.Now().UTC().Format(time.RFC3339)})
+	}
+	return c.JSON(fiber.Map{"success": true, "data": fiber.Map{"coupon": cp}, "timestamp": time.Now().UTC().Format(time.RFC3339)})
 }
 
 func (h *ExtendedHandler) UpdateCoupon(c *fiber.Ctx) error {

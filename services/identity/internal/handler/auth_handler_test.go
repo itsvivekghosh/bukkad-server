@@ -147,6 +147,7 @@ type mockUserService struct {
 	getUserDataForExportFunc   func(ctx context.Context, userID uuid.UUID) (map[string]interface{}, error)
 	eraseUserDataFunc          func(ctx context.Context, userID uuid.UUID) error
 	updateUserProfileFunc      func(ctx context.Context, userID uuid.UUID, firstName, lastName, phone string) error
+	getUserBigIntIDFunc        func(ctx context.Context, userID uuid.UUID) (int64, error)
 }
 
 func (m *mockUserService) ListUsers(ctx context.Context, offset, limit int) ([]*model.User, int, error) {
@@ -324,17 +325,24 @@ func (m *mockUserService) UpdateUserProfile(ctx context.Context, userID uuid.UUI
 	return nil
 }
 
-type mockRefreshTokenService struct {
-	createRefreshTokenFunc      func(ctx context.Context, userID uuid.UUID) (string, error)
-	validateRefreshTokenFunc    func(ctx context.Context, tokenString string) (*model.RefreshToken, error)
-	revokeRefreshTokenFunc      func(ctx context.Context, tokenString string) error
-	revokeAllForUserFunc        func(ctx context.Context, userID uuid.UUID) error
-	getAccessEpochFunc          func(ctx context.Context, userID uuid.UUID) (int64, error)
-	cleanupExpiredTokensFunc    func(ctx context.Context) (int64, error)
-	rotateRefreshTokenFunc      func(ctx context.Context, userID uuid.UUID, newToken string) error
+func (m *mockUserService) GetUserBigIntID(ctx context.Context, userID uuid.UUID) (int64, error) {
+	if m.getUserBigIntIDFunc != nil {
+		return m.getUserBigIntIDFunc(ctx, userID)
+	}
+	return 0, nil
 }
 
-func (m *mockRefreshTokenService) CreateRefreshToken(ctx context.Context, userID uuid.UUID) (string, error) {
+type mockRefreshTokenService struct {
+	createRefreshTokenFunc      func(ctx context.Context, userID int64) (string, error)
+	validateRefreshTokenFunc    func(ctx context.Context, tokenString string) (*model.RefreshToken, error)
+	revokeRefreshTokenFunc      func(ctx context.Context, tokenString string) error
+	revokeAllForUserFunc        func(ctx context.Context, userID int64) error
+	getAccessEpochFunc          func(ctx context.Context, userID int64) (int64, error)
+	cleanupExpiredTokensFunc    func(ctx context.Context) (int64, error)
+	rotateRefreshTokenFunc      func(ctx context.Context, userID int64, newToken string) error
+}
+
+func (m *mockRefreshTokenService) CreateRefreshToken(ctx context.Context, userID int64) (string, error) {
 	if m.createRefreshTokenFunc != nil {
 		return m.createRefreshTokenFunc(ctx, userID)
 	}
@@ -355,14 +363,14 @@ func (m *mockRefreshTokenService) RevokeRefreshToken(ctx context.Context, tokenS
 	return nil
 }
 
-func (m *mockRefreshTokenService) RevokeAllForUser(ctx context.Context, userID uuid.UUID) error {
+func (m *mockRefreshTokenService) RevokeAllForUser(ctx context.Context, userID int64) error {
 	if m.revokeAllForUserFunc != nil {
 		return m.revokeAllForUserFunc(ctx, userID)
 	}
 	return nil
 }
 
-func (m *mockRefreshTokenService) GetAccessEpoch(ctx context.Context, userID uuid.UUID) (int64, error) {
+func (m *mockRefreshTokenService) GetAccessEpoch(ctx context.Context, userID int64) (int64, error) {
 	if m.getAccessEpochFunc != nil {
 		return m.getAccessEpochFunc(ctx, userID)
 	}
@@ -376,7 +384,7 @@ func (m *mockRefreshTokenService) CleanupExpiredTokens(ctx context.Context) (int
 	return 0, nil
 }
 
-func (m *mockRefreshTokenService) RotateRefreshToken(ctx context.Context, userID uuid.UUID, newToken string) error {
+func (m *mockRefreshTokenService) RotateRefreshToken(ctx context.Context, userID int64, newToken string) error {
 	if m.rotateRefreshTokenFunc != nil {
 		return m.rotateRefreshTokenFunc(ctx, userID, newToken)
 	}
@@ -564,7 +572,8 @@ func TestAuthHandler_Login_InvalidCredentials(t *testing.T) {
 func TestAuthHandler_Refresh_Success(t *testing.T) {
 	_, app, mockIdentity, mockUser, mockRefresh := setupAuthHandler(t)
 
-	uid := uuid.New()
+	uid := int64(1)
+	userUUID := uuid.New()
 	storedToken := &model.RefreshToken{
 		UserID:    uid,
 		Token:     "old-refresh",
@@ -577,19 +586,20 @@ func TestAuthHandler_Refresh_Success(t *testing.T) {
 		return storedToken, nil
 	}
 	mockUser.getUserByIDFunc = func(ctx context.Context, id string) (*model.User, error) {
-		assert.Equal(t, uid.String(), id)
+		assert.Equal(t, "1", id)
 		return &model.User{
-			ID:       uid,
+			BigIntID: uid,
+			ID:       userUUID,
 			Email:    "test@example.com",
 			Roles:    []string{"customer"},
 		}, nil
 	}
 	mockIdentity.generateAccessTokenWithBindingFunc = func(ctx context.Context, userID, email string, roles []string, bindingHash string) (string, error) {
-		assert.Equal(t, uid.String(), userID)
+		assert.Equal(t, userUUID.String(), userID)
 		assert.Equal(t, "test@example.com", email)
 		return "new-access", nil
 	}
-	mockRefresh.createRefreshTokenFunc = func(ctx context.Context, userID uuid.UUID) (string, error) {
+	mockRefresh.createRefreshTokenFunc = func(ctx context.Context, userID int64) (string, error) {
 		assert.Equal(t, uid, userID)
 		return "new-refresh", nil
 	}
@@ -727,16 +737,17 @@ func TestAuthHandler_VerifyEmail_MissingToken(t *testing.T) {
 func TestAuthHandler_Logout(t *testing.T) {
 	_, app, _, mockUser, mockRefresh := setupAuthHandler(t)
 
-	uid := uuid.New()
-	mockUser.getUserByIDFunc = func(ctx context.Context, id string) (*model.User, error) {
-		assert.Equal(t, uid.String(), id)
-		return &model.User{ID: uid}, nil
+	uid := int64(1)
+	userUUID := uuid.New()
+	mockUser.getUserBigIntIDFunc = func(ctx context.Context, userID uuid.UUID) (int64, error) {
+		assert.Equal(t, userUUID, userID)
+		return uid, nil
 	}
 	mockRefresh.revokeRefreshTokenFunc = func(ctx context.Context, tokenString string) error {
 		assert.Equal(t, "refresh-token", tokenString)
 		return nil
 	}
-	mockRefresh.revokeAllForUserFunc = func(ctx context.Context, userID uuid.UUID) error {
+	mockRefresh.revokeAllForUserFunc = func(ctx context.Context, userID int64) error {
 		assert.Equal(t, uid, userID)
 		return nil
 	}
@@ -748,7 +759,7 @@ func TestAuthHandler_Logout(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "/auth/logout", bytes.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer access-token")
-	withUserLocals(req, uid, "test@example.com")
+	withUserLocals(req, userUUID, "test@example.com")
 
 	res, err := app.Test(req, -1)
 	require.NoError(t, err)
@@ -783,32 +794,34 @@ func TestAuthHandler_ChangePassword(t *testing.T) {
 func TestAuthHandler_VerifyMFA(t *testing.T) {
 	_, app, mockIdentity, mockUser, mockRefresh := setupAuthHandler(t)
 
-	uid := uuid.New()
+	uid := int64(1)
+	userUUID := uuid.New()
 	mockIdentity.verifyTOTPFunc = func(ctx context.Context, userID, code string) error {
-		assert.Equal(t, uid.String(), userID)
+		assert.Equal(t, userUUID.String(), userID)
 		assert.Equal(t, "123456", code)
 		return nil
 	}
 	mockUser.getUserByIDFunc = func(ctx context.Context, id string) (*model.User, error) {
-		assert.Equal(t, uid.String(), id)
+		assert.Equal(t, userUUID.String(), id)
 		return &model.User{
-			ID:    uid,
-			Email: "test@example.com",
-			Roles: []string{"customer"},
+			BigIntID: uid,
+			ID:       userUUID,
+			Email:    "test@example.com",
+			Roles:    []string{"customer"},
 		}, nil
 	}
 	mockIdentity.generateAccessTokenWithBindingFunc = func(ctx context.Context, userID, email string, roles []string, bindingHash string) (string, error) {
-		assert.Equal(t, uid.String(), userID)
+		assert.Equal(t, userUUID.String(), userID)
 		assert.Equal(t, "test@example.com", email)
 		return "access-token", nil
 	}
-	mockRefresh.createRefreshTokenFunc = func(ctx context.Context, userID uuid.UUID) (string, error) {
+	mockRefresh.createRefreshTokenFunc = func(ctx context.Context, userID int64) (string, error) {
 		assert.Equal(t, uid, userID)
 		return "refresh-token", nil
 	}
 
 	reqBody := map[string]interface{}{
-		"user_id": uid.String(),
+		"user_id": userUUID.String(),
 		"code":    "123456",
 	}
 	body, _ := json.Marshal(reqBody)

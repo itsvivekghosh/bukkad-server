@@ -13,6 +13,11 @@ import (
 	"gorm.io/gorm"
 )
 
+// uuidPtr returns a pointer to the given UUID.
+func uuidPtr(u uuid.UUID) *uuid.UUID {
+	return &u
+}
+
 // MockDB mocks gorm.DB for repository tests
 type MockDB struct {
 	mock.Mock
@@ -110,7 +115,7 @@ func TestUserRepository_RemoveRole(t *testing.T) {
 func TestSessionRepository_Create(t *testing.T) {
 	session := &entity.Session{
 		UserID:       uuid.New(),
-		TenantID:     uuid.New(),
+		TenantID:     uuidPtr(uuid.New()),
 		AccessToken:  "access-token",
 		RefreshToken: "refresh-token",
 		ExpiresAt:    time.Now().Add(24 * time.Hour),
@@ -261,7 +266,7 @@ func TestSessionEntity_Validation(t *testing.T) {
 	tenantID := uuid.New()
 	session := &entity.Session{
 		UserID:       userID,
-		TenantID:     tenantID,
+		TenantID:     &tenantID,
 		AccessToken:  "access-token",
 		RefreshToken: "refresh-token",
 		ExpiresAt:    time.Now().Add(24 * time.Hour),
@@ -271,7 +276,7 @@ func TestSessionEntity_Validation(t *testing.T) {
 	}
 
 	assert.Equal(t, userID, session.UserID)
-	assert.Equal(t, tenantID, session.TenantID)
+	assert.Equal(t, tenantID, *session.TenantID)
 	assert.NotEmpty(t, session.AccessToken)
 	assert.NotEmpty(t, session.RefreshToken)
 	assert.True(t, session.ExpiresAt.After(time.Now()))
@@ -415,7 +420,7 @@ func TestUserEntity_BeforeCreate(t *testing.T) {
 func TestSessionEntity_BeforeCreate(t *testing.T) {
 	session := &entity.Session{
 		UserID:       uuid.New(),
-		TenantID:     uuid.New(),
+		TenantID:     uuidPtr(uuid.New()),
 		AccessToken:  "token",
 		RefreshToken: "refresh",
 		ExpiresAt:    time.Now().Add(time.Hour),

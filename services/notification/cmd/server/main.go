@@ -7,7 +7,6 @@ import (
 	pmiddleware "github.com/bhukkad/platform/middleware"
 	platformRuntime "github.com/bhukkad/platform/runtime"
 	"github.com/bhukkad/platform/security"
-	"log/slog"
 	"os"
 	"os/signal"
 	"strings"
@@ -22,6 +21,7 @@ import (
 	"github.com/bhukkad/platform/auth"
 	"github.com/bhukkad/platform/config"
 	platformdb "github.com/bhukkad/platform/database"
+	"github.com/bhukkad/platform/logger"
 	"github.com/bhukkad/platform/observability"
 	"github.com/bhukkad/platform/observability/tracing"
 	"github.com/gofiber/fiber/v2"
@@ -37,10 +37,20 @@ func main() {
 
 	ctx := context.Background()
 
+	// Initialize logger
+	log := logger.New(logger.Config{
+		Level:       logger.LevelInfo,
+		Format:      "json",
+		Output:      "file",
+		LogDir:      os.Getenv("LOG_DIR"),
+		ServiceName: "notification-service",
+	})
+	defer log.Shutdown()
+
 	// Load platform configuration
 	cfg, err := config.Load()
 	if err != nil {
-		slog.Error("failed to load config", "error", err)
+		log.ErrorContext(ctx, "failed to load config", "error", err)
 		os.Exit(1)
 	}
 
@@ -54,7 +64,7 @@ func main() {
 		EnableStdoutExporter: cfg.Tracing.EnableStdoutExporter,
 	})
 	if err != nil {
-		slog.Error("failed to initialize tracer", "error", err)
+		log.ErrorContext(ctx, "failed to initialize tracer", "error", err)
 		os.Exit(1)
 	}
 	defer tracerProvider.Shutdown(ctx)
@@ -80,14 +90,14 @@ func main() {
 		ReadReplicaWeight: []int{1, 1, 1},
 	})
 	if err != nil {
-		slog.Error("failed to connect to database", "error", err)
+		log.ErrorContext(ctx, "failed to connect to database", "error", err)
 		os.Exit(1)
 	}
 	defer db.Close()
 
 	// Run migrations
 	if err := runMigrations(db); err != nil {
-		slog.Error("failed to run migrations", "error", err)
+		log.ErrorContext(ctx, "failed to run migrations", "error", err)
 		os.Exit(1)
 	}
 
@@ -105,7 +115,7 @@ func main() {
 		audience = "bhukkad-api"
 	}
 	if err := auth.InitJWKSManager(jwksURL, issuer, audience); err != nil {
-		slog.Warn("failed to initialize JWKS manager at startup; will retry lazily on first authenticated request", "error", err)
+		log.Warn("failed to initialize JWKS manager at startup; will retry lazily on first authenticated request", "error", err)
 	}
 
 	// Initialize repositories
@@ -169,7 +179,7 @@ func main() {
 	// channel so sends are persisted/logged instead of failing with
 	// "channel not registered" (500). Configure real providers in prod.
 	if registeredChannels == 0 {
-		slog.Warn("no notification providers configured; registering log fallback channels")
+		log.Warn("no notification providers configured; registering log fallback channels")
 		for _, ct := range []domain.ChannelType{domain.ChannelEmail, domain.ChannelSMS, domain.ChannelPush, domain.ChannelWebhook} {
 			notificationSvc.RegisterChannel(channel.NewLogChannel(ct))
 			registeredChannels++
@@ -189,7 +199,7 @@ func main() {
 			if e, ok := err.(*fiber.Error); ok {
 				code = e.Code
 			}
-			slog.Error("request error", "error", err, "path", c.Path())
+			log.ErrorContext(ctx, "request error", "error", err, "path", c.Path())
 			return pmiddleware.RespondError(c, code, err)
 		},
 	})
@@ -197,7 +207,7 @@ func main() {
 	// Observability
 	_, obsShutdown, err := observability.SetupObservability("notification-service", os.Getenv("OTLP_ENDPOINT"))
 	if err != nil {
-		slog.Error("failed to setup observability", "error", err)
+		log.ErrorContext(ctx, "failed to setup observability", "error", err)
 		os.Exit(1)
 	}
 	defer obsShutdown()
@@ -237,6 +247,9 @@ func main() {
 		}
 		return c.JSON(fiber.Map{"status": "ready"})
 	})
+	app.Get("/health/ping", func(c *fiber.Ctx) error {
+		return c.JSON(fiber.Map{"status": "ok"})
+	})
 
 	// Apply auth middleware to all routes
 	app.Use(auth.AuthMiddleware())
@@ -244,14 +257,15 @@ func main() {
 	// Register notification routes
 	notificationHandler.RegisterRoutes(app)
 
-	port := getEnv("SERVER_PORT", "8105")
+
+	port := getEnv("PORT", "8105")
 
 	go func() {
-		slog.Info("starting notification server", "port", port)
+		log.Info("starting notification server", "port", port)
 		if err := app.Listen(":" + port); err != nil {
 			// Ignore server closed error on graceful shutdown
 			if err.Error() != "http: Server closed" && !strings.Contains(err.Error(), "Server closed") {
-				slog.Error("server failed to start", "error", err)
+				log.ErrorContext(ctx, "server failed to start", "error", err)
 				os.Exit(1)
 			}
 		}
@@ -261,17 +275,17 @@ func main() {
 	signal.Notify(quit, syscall.SIGINT, syscall.SIGTERM)
 	<-quit
 
-	slog.Info("shutting down server gracefully...")
+	log.Info("shutting down server gracefully...")
 
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
 	if err := app.ShutdownWithContext(shutdownCtx); err != nil {
-		slog.Error("server shutdown failed", "error", err)
+		log.ErrorContext(ctx, "server shutdown failed", "error", err)
 		os.Exit(1)
 	}
 
-	slog.Info("server stopped")
+	log.Info("server stopped")
 }
 
 func runMigrations(db *pgxpool.Pool) error {

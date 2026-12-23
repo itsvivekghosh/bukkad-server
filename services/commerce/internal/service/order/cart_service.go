@@ -3,13 +3,16 @@ package order
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"time"
 
 	order_domain "github.com/bhukkad/commerce/internal/domain/order"
 	order_repo "github.com/bhukkad/commerce/internal/repository/order"
 	"github.com/bhukkad/commerce/pkg/kafka"
 	"github.com/bhukkad/commerce/pkg/redis"
+	"github.com/jackc/pgx/v5"
 )
 
 type CartService struct {
@@ -34,7 +37,22 @@ func (s *CartService) GetCart(ctx context.Context, customerID int64) (*order_dom
 	return s.repo.GetCart(ctx, customerID)
 }
 
-func (s *CartService) AddToCart(ctx context.Context, customerID int64, item *order_domain.CartItem) (*order_domain.CartItem, error) {
+func (s *CartService) AddToCart(ctx context.Context, customerID int64, item *order_domain.CartItem, idempotencyKey string) (*order_domain.CartItem, error) {
+	// Check idempotency key if provided
+	if idempotencyKey != "" {
+		idempotencyKey := fmt.Sprintf("cart:add:%s", idempotencyKey)
+		cached, hit, err := s.redis.CheckAndSetIdempotency(ctx, idempotencyKey, nil, 24*time.Hour)
+		if err != nil {
+			return nil, err
+		}
+		if hit && len(cached) > 0 {
+			var item order_domain.CartItem
+			if unmarshalErr := json.Unmarshal(cached, &item); unmarshalErr == nil {
+				return &item, nil
+			}
+		}
+	}
+
 	cart, err := s.repo.GetCart(ctx, customerID)
 	if err != nil {
 		return nil, err
@@ -44,10 +62,34 @@ func (s *CartService) AddToCart(ctx context.Context, customerID int64, item *ord
 	}
 
 	item.CartID = cart.ID
-	return s.repo.CreateCartItem(ctx, item)
+	createdItem, err := s.repo.CreateCartItem(ctx, item)
+	if err != nil {
+		return nil, err
+	}
+
+	// Cache the result for idempotency
+	if idempotencyKey != "" {
+		idempotencyKey := fmt.Sprintf("cart:add:%s", idempotencyKey)
+		itemJSON, _ := json.Marshal(createdItem)
+		s.redis.CheckAndSetIdempotency(ctx, idempotencyKey, itemJSON, 24*time.Hour)
+	}
+
+	return createdItem, nil
 }
 
-func (s *CartService) UpdateCartItem(ctx context.Context, customerID int64, itemID int64, quantity int) error {
+func (s *CartService) UpdateCartItem(ctx context.Context, customerID int64, itemID int64, quantity int, idempotencyKey string) error {
+	// Check idempotency key if provided
+	if idempotencyKey != "" {
+		idempotencyKey := fmt.Sprintf("cart:update:%s", idempotencyKey)
+		cached, hit, err := s.redis.CheckAndSetIdempotency(ctx, idempotencyKey, nil, 24*time.Hour)
+		if err != nil {
+			return err
+		}
+		if hit && len(cached) > 0 {
+			return nil // Already processed
+		}
+	}
+
 	cart, err := s.repo.GetCart(ctx, customerID)
 	if err != nil || cart == nil {
 		return order_domain.ErrCartNotFound
@@ -67,7 +109,19 @@ func (s *CartService) UpdateCartItem(ctx context.Context, customerID int64, item
 	return fmt.Errorf("item not found in cart")
 }
 
-func (s *CartService) RemoveFromCart(ctx context.Context, customerID int64, itemID int64) error {
+func (s *CartService) RemoveFromCart(ctx context.Context, customerID int64, itemID int64, idempotencyKey string) error {
+	// Check idempotency key if provided
+	if idempotencyKey != "" {
+		idempotencyKey := fmt.Sprintf("cart:remove:%s", idempotencyKey)
+		cached, hit, err := s.redis.CheckAndSetIdempotency(ctx, idempotencyKey, nil, 24*time.Hour)
+		if err != nil {
+			return err
+		}
+		if hit && len(cached) > 0 {
+			return nil // Already processed
+		}
+	}
+
 	cart, err := s.repo.GetCart(ctx, customerID)
 	if err != nil || cart == nil {
 		return order_domain.ErrCartNotFound
@@ -92,7 +146,19 @@ func (s *CartService) RemoveFromCart(ctx context.Context, customerID int64, item
 	return s.repo.DeleteCartItem(ctx, itemID)
 }
 
-func (s *CartService) ClearCart(ctx context.Context, customerID int64) error {
+func (s *CartService) ClearCart(ctx context.Context, customerID int64, idempotencyKey string) error {
+	// Check idempotency key if provided
+	if idempotencyKey != "" {
+		idempotencyKey := fmt.Sprintf("cart:clear:%s", idempotencyKey)
+		cached, hit, err := s.redis.CheckAndSetIdempotency(ctx, idempotencyKey, nil, 24*time.Hour)
+		if err != nil {
+			return err
+		}
+		if hit && len(cached) > 0 {
+			return nil // Already processed
+		}
+	}
+
 	cart, err := s.repo.GetCart(ctx, customerID)
 	if err != nil || cart == nil {
 		return order_domain.ErrCartNotFound
@@ -101,7 +167,19 @@ func (s *CartService) ClearCart(ctx context.Context, customerID int64) error {
 	return s.repo.ClearCart(ctx, cart.ID)
 }
 
-func (s *CartService) ApplyCoupon(ctx context.Context, customerID int64, couponCode string) error {
+func (s *CartService) ApplyCoupon(ctx context.Context, customerID int64, couponCode string, idempotencyKey string) error {
+	// Check idempotency key if provided
+	if idempotencyKey != "" {
+		idempotencyKey := fmt.Sprintf("cart:coupon:%s", idempotencyKey)
+		cached, hit, err := s.redis.CheckAndSetIdempotency(ctx, idempotencyKey, nil, 24*time.Hour)
+		if err != nil {
+			return err
+		}
+		if hit && len(cached) > 0 {
+			return nil // Already processed
+		}
+	}
+
 	cart, err := s.repo.GetCart(ctx, customerID)
 	if err != nil || cart == nil {
 		return order_domain.ErrCartNotFound
@@ -140,7 +218,19 @@ func (s *CartService) ApplyCoupon(ctx context.Context, customerID int64, couponC
 	return s.repo.UpdateCart(ctx, &order_domain.Cart{ID: cart.ID, CouponCode: couponCode})
 }
 
-func (s *CartService) RemoveCoupon(ctx context.Context, customerID int64) error {
+func (s *CartService) RemoveCoupon(ctx context.Context, customerID int64, idempotencyKey string) error {
+	// Check idempotency key if provided
+	if idempotencyKey != "" {
+		idempotencyKey := fmt.Sprintf("cart:removecoupon:%s", idempotencyKey)
+		cached, hit, err := s.redis.CheckAndSetIdempotency(ctx, idempotencyKey, nil, 24*time.Hour)
+		if err != nil {
+			return err
+		}
+		if hit && len(cached) > 0 {
+			return nil // Already processed
+		}
+	}
+
 	cart, err := s.repo.GetCart(ctx, customerID)
 	if err != nil || cart == nil {
 		return order_domain.ErrCartNotFound
@@ -184,34 +274,39 @@ func (s *CartService) GetCartSubtotal(ctx context.Context, customerID int64) (fl
 }
 
 func (s *CartService) MergeGuestCart(ctx context.Context, customerID int64, guestCartID int64) error {
-	guestCart, err := s.repo.GetCart(ctx, guestCartID)
-	if err != nil || guestCart == nil {
-		return fmt.Errorf("guest cart not found")
-	}
+	return s.repo.Transaction(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		guestCart, err := s.repo.GetCartTx(tx, ctx, guestCartID)
+		if err != nil || guestCart == nil {
+			return fmt.Errorf("guest cart not found")
+		}
 
-	if guestCart.CustomerID != 0 {
-		return fmt.Errorf("not a guest cart")
-	}
+		if guestCart.CustomerID != 0 {
+			return fmt.Errorf("not a guest cart")
+		}
 
-	userCart, err := s.repo.GetCart(ctx, customerID)
-	if err != nil {
-		return err
-	}
-	if userCart == nil {
-		userCart, _ = s.CreateCart(ctx, customerID)
-	}
-
-	guestItems, err := s.repo.GetCartItems(ctx, guestCart.ID)
-	if err != nil {
-		return err
-	}
-
-	for _, item := range guestItems {
-		item.CartID = userCart.ID
-		if _, err := s.repo.CreateCartItem(ctx, item); err != nil {
+		userCart, err := s.repo.GetCartTx(tx, ctx, customerID)
+		if err != nil {
 			return err
 		}
-	}
+		if userCart == nil {
+			userCart, err = s.repo.CreateCartTx(tx, ctx, &order_domain.Cart{CustomerID: customerID, Status: "ACTIVE"})
+			if err != nil {
+				return fmt.Errorf("failed to create cart: %w", err)
+			}
+		}
 
-	return s.repo.DeleteCart(ctx, guestCart.ID)
+		guestItems, err := s.repo.GetCartItemsTx(tx, ctx, guestCart.ID)
+		if err != nil {
+			return err
+		}
+
+		for _, item := range guestItems {
+			item.CartID = userCart.ID
+			if _, err := s.repo.CreateCartItemTx(tx, ctx, item); err != nil {
+				return err
+			}
+		}
+
+		return s.repo.DeleteCartTx(tx, ctx, guestCart.ID)
+	})
 }

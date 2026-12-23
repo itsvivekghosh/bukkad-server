@@ -4,6 +4,7 @@ import (
 	"context"
 
 	order_domain "github.com/bhukkad/commerce/internal/domain/order"
+	"github.com/jackc/pgx/v5"
 )
 
 // RepositoryInterface is the combined interface for backward compatibility.
@@ -21,6 +22,9 @@ type RepositoryInterface interface {
 	GroupOrderRepositoryInterface
 	CartRepositoryInterface
 	SettlementRepositoryInterface
+
+	// Transaction executes fn within a database transaction.
+	Transaction(ctx context.Context, fn func(ctx context.Context, tx pgx.Tx) error) error
 
 	// Additional methods not covered by the smaller interfaces
 	GetOrderByNumber(ctx context.Context, orderNumber string) (*order_domain.Order, error)

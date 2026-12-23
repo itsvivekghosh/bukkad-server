@@ -168,11 +168,11 @@ func TestCreateCircuitBreakerConfigFromEnv(t *testing.T) {
 	cfg := CreateCircuitBreakerConfigFromEnv("test-service")
 	assert.True(t, cfg.Enabled)
 	assert.Equal(t, "test-service", cfg.Name)
-	assert.Equal(t, uint32(3), cfg.MaxRequests)
-	assert.Equal(t, 10*time.Second, cfg.Interval)
-	assert.Equal(t, 30*time.Second, cfg.Timeout)
+	assert.Equal(t, uint32(5), cfg.MaxRequests)
+	assert.Equal(t, 30*time.Second, cfg.Interval)
+	assert.Equal(t, 60*time.Second, cfg.Timeout)
 	assert.Equal(t, 0.5, cfg.FailureRatio)
-	assert.Equal(t, uint32(10), cfg.MinRequests)
+	assert.Equal(t, uint32(20), cfg.MinRequests)
 }
 
 func TestStateConstants(t *testing.T) {

@@ -3,6 +3,9 @@ package server
 import (
 	"context"
 	"fmt"
+	"strings"
+
+	"github.com/gofiber/fiber/v2/middleware/compress"
 	pmw "github.com/bhukkad/platform/middleware"
 	obstracing "github.com/bhukkad/platform/observability/tracing"
 	platformsecurity "github.com/bhukkad/platform/security"
@@ -30,6 +33,8 @@ import (
 	"github.com/bhukkad/commerce/pkg/kafka"
 	"github.com/bhukkad/commerce/pkg/redis"
 	"github.com/bhukkad/platform/auth"
+	"github.com/bhukkad/platform/logger"
+	"github.com/bhukkad/platform/resilience"
 	"github.com/gofiber/fiber/v2"
 	fiberrecover "github.com/gofiber/fiber/v2/middleware/recover"
 	goredis "github.com/redis/go-redis/v9"
@@ -64,23 +69,6 @@ func New(cfg *config.Config, db *database.Pool, redisClient *redis.Client, kafka
 	healthChecker.RegisterCheck("database", observability.DatabaseHealthCheckPool(db))
 	healthChecker.RegisterCheck("redis", observability.RedisHealthCheckWithInfo(redisClient))
 	healthChecker.RegisterCheck("kafka", observability.KafkaHealthCheckProducer(kafkaProducer, cfg.Kafka.Brokers, cfg.Kafka.Topic))
-
-	// Initialize distributed tracing
-	if cfg.Tracing.SampleRate > 0 {
-		_, err := obstracing.InitTracer(obstracing.TracerConfig{
-			ServiceName:          cfg.Tracing.ServiceName,
-			ServiceVersion:       cfg.Tracing.ServiceVersion,
-			Environment:          cfg.Tracing.Environment,
-			OTLPEndpoint:         cfg.Tracing.OTLPEndpoint,
-			SampleRate:           cfg.Tracing.SampleRate,
-			EnableStdoutExporter: cfg.Tracing.EnableStdoutExporter,
-		})
-		if err != nil {
-			log.Warn().Err(err).Msg("failed to initialize tracer")
-		} else {
-			log.Info().Float64("sample_rate", cfg.Tracing.SampleRate).Msg("distributed tracing initialized")
-		}
-	}
 
 	s := &Server{
 		app:           app,
@@ -159,8 +147,19 @@ func (s *Server) setupMiddleware() {
 		AllowCredentials: true,
 	}))
 
+	// Response compression: gzip for compressible responses
+	s.app.Use(compress.New(compress.Config{
+		Level: compress.LevelBestSpeed,
+	}))
+
 	// Request size limits: 4MB body for mutating methods, 1KB query string for GET
 	s.app.Use(platformsecurity.RequestSizeLimit(4*1024*1024, 1024))
+
+	// Response size limit: 10MB max response body
+	s.app.Use(responseSizeMiddleware(10 * 1024 * 1024))
+
+	// API version deprecation headers
+	s.app.Use(apiVersionDeprecationMiddleware("v1", "2027-06-30"))
 
 	// Input validation: WAF-style SQL injection and XSS detection
 	s.app.Use(platformsecurity.InputValidation())
@@ -213,10 +212,22 @@ func (s *Server) setupMiddleware() {
 			"timestamp": time.Now().UTC().Format(time.RFC3339),
 		})
 	})
-	s.app.Get("/health/ready", s.healthChecker.HealthHandler())
+	s.app.Get("/health/ping", func(c *fiber.Ctx) error {
+		return c.JSON(fiber.Map{"status": "ok"})
+	})
+	s.app.Get("/health/ready", func(c *fiber.Ctx) error {
+		return c.JSON(fiber.Map{"status": "ready"})
+	})
 	s.app.Get("/metrics", s.metrics.PrometheusHandler())
 
+	// Response caching middleware for non-order GET endpoints (e.g., catalog, restaurant listings)
+	// Caches GET responses for 60 seconds by default
+	s.app.Use(responseCacheMiddleware(s.redis, 60*time.Second, "/orders"))
+
 	// Auth middleware - use platform/auth JWKS validation
+	s.app.Use(pmw.CorrelationMiddleware())
+	s.app.Use(pmw.ErrorMiddleware())
+	s.app.Use(auth.AuthMiddleware())
 	s.app.Use(pmw.CorrelationMiddleware())
 	s.app.Use(pmw.ErrorMiddleware())
 	s.app.Use(auth.AuthMiddleware())
@@ -228,9 +239,18 @@ func (s *Server) setupRoutes() {
 	paymentRepo := payment_repo.New(s.db)
 	deliveryRepo := delivery_repo.New(s.db)
 
+	// Initialize audit logger for payment operations
+	baseLogger := logger.New(logger.Config{
+		Level:       logger.LevelInfo,
+		Format:      "json",
+		Output:      "stdout",
+		ServiceName: "commerce-service",
+	})
+	auditLogger := logger.NewAuditLogger(baseLogger)
+
 	// Initialize services
 	orderSvc := order_service.NewService(orderRepo, s.kafka, s.redis)
-	paymentSvc := payment_service.NewService(paymentRepo, s.kafka, s.redis)
+	paymentSvc := payment_service.NewService(paymentRepo, s.kafka, s.redis, auditLogger)
 	deliverySvc := delivery_service.NewService(deliveryRepo, s.kafka, s.redis)
 	giftCardSvc := order_service.NewGiftCardService(orderRepo, s.kafka, s.redis)
 	groupOrderSvc := order_service.NewGroupOrderService(orderRepo, s.kafka, s.redis)
@@ -253,7 +273,7 @@ func (s *Server) setupRoutes() {
 	deliveryHandler := delivery_handler.New(deliverySvc)
 	giftCardHandler := order_handler.NewGiftCardHandler(giftCardSvc)
 	groupOrderHandler := order_handler.NewGroupOrderHandler(groupOrderSvc)
-	subscriptionHandler := order_handler.NewSubscriptionHandler(subscriptionSvc)
+	subscriptionHandler := order_handler.NewSubscriptionHandler(subscriptionSvc, orderSvc)
 	customerHandler := order_handler.NewCustomerHandler(orderSvc)
 	extendedHandler := order_handler.NewExtendedHandler(orderSvc)
 	extraHandler := order_handler.NewExtraHandler(orderSvc, paymentSvc)
@@ -304,7 +324,17 @@ func (s *Server) setupRoutes() {
 		})
 	})
 
-	// Order routes
+paymentBulkhead := resilience.NewBulkhead(resilience.BulkheadConfig{
+	MaxConcurrent: 30,  // payments: strict concurrency
+	MaxQueue:      200,
+})
+_ = paymentBulkhead // reserved for payment route bulkhead
+
+// Order routes.
+	// orderHandler.RegisterRoutes expects the /api/v1 group and mounts /orders,
+	// /carts and /coupons beneath it. Passing an already-nested /orders group
+	// here produced /api/v1/orders/orders, so POST /api/v1/orders never
+	// matched (404). Register on api instead.
 	orderHandler.RegisterRoutes(api)
 
 	// Gift card routes
@@ -330,6 +360,7 @@ func (s *Server) setupRoutes() {
 
 	// Delivery routes
 	deliveryHandler.RegisterRoutes(api)
+
 }
 
 func (s *Server) Start(ctx context.Context) error {
@@ -367,16 +398,16 @@ func (s *Server) Shutdown(ctx context.Context) error {
 			s.sagaOrch.Stop()
 		}
 
-		// 3. Close Kafka producer
+		// 3. Close outbox processor BEFORE Kafka (outbox needs Kafka to publish)
+		if s.outboxProcessor != nil {
+			s.outboxProcessor.Stop()
+		}
+
+		// 4. Close Kafka producer
 		if s.kafka != nil {
 			if err := s.kafka.Close(); err != nil {
 				log.Error().Err(err).Msg("Kafka producer close error")
 			}
-		}
-
-		// 4. Close outbox processor
-		if s.outboxProcessor != nil {
-			s.outboxProcessor.Stop()
 		}
 
 		// 4. Close Redis
@@ -600,5 +631,98 @@ func structuredLoggingMiddleware() fiber.Handler {
 		event.Msg("HTTP request completed")
 
 		return err
+	}
+}
+
+// responseSizeMiddleware limits the size of response bodies to prevent
+// memory exhaustion from overly large responses.
+func responseSizeMiddleware(maxSize int64) fiber.Handler {
+	return func(c *fiber.Ctx) error {
+		err := c.Next()
+		if err != nil {
+			return err
+		}
+
+		bodySize := int64(len(c.Response().Body()))
+		if bodySize > maxSize {
+			c.Response().Reset()
+			return c.Status(fiber.StatusRequestEntityTooLarge).JSON(fiber.Map{
+				"error":   "response too large",
+				"max_size": maxSize,
+				"actual_size": bodySize,
+			})
+		}
+
+		return nil
+	}
+}
+
+// apiVersionDeprecationMiddleware adds deprecation headers to API responses
+// for versioned endpoints, warning clients about upcoming sunsets.
+func apiVersionDeprecationMiddleware(apiVersion, sunsetDate string) fiber.Handler {
+	return func(c *fiber.Ctx) error {
+		err := c.Next()
+		if err != nil {
+			return err
+		}
+
+		// Only add deprecation headers for versioned API paths
+		if !strings.HasPrefix(c.Path(), "/api/") {
+			return nil
+		}
+
+		c.Set("Deprecation", "true")
+		c.Set("Sunset", sunsetDate)
+		c.Set("Link", fmt.Sprintf(`</api/v%d>; rel="successor-version"`, 1))
+
+		return nil
+	}
+}
+
+// responseCacheMiddleware caches GET responses for non-order endpoints to reduce
+// database load. It skips endpoints matching the excludePathPrefix (e.g. "/orders")
+// and only caches GET requests with a 200 response.
+func responseCacheMiddleware(redisClient *redis.Client, ttl time.Duration, excludePathPrefix string) fiber.Handler {
+	return func(c *fiber.Ctx) error {
+		// Only cache GET requests
+		if c.Method() != fiber.MethodGet {
+			return c.Next()
+		}
+
+		// Skip excluded paths (e.g., order creation/mutation endpoints)
+		if strings.HasPrefix(c.Path(), excludePathPrefix) {
+			return c.Next()
+		}
+
+		cacheKey := fmt.Sprintf("cache:%s:%s", c.Path(), c.Query(""))
+
+		// Try to get cached response
+		cached, err := redisClient.Get(c.Context(), cacheKey).Result()
+		if err == nil && cached != "" {
+			c.Set("X-Cache", "HIT")
+			return c.Status(200).SendString(cached)
+		}
+
+		// Execute the handler
+		err = c.Next()
+		if err != nil {
+			return err
+		}
+
+		// Only cache successful responses
+		if c.Response().StatusCode() != 200 {
+			return nil
+		}
+
+		body := c.Response().Body()
+		if len(body) == 0 {
+			return nil
+		}
+
+		// Cache the response
+		_ = redisClient.Set(c.Context(), cacheKey, string(body), ttl)
+		c.Set("X-Cache", "MISS")
+
+		return nil
 	}
 }

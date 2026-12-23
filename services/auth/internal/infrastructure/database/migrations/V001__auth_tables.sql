@@ -32,7 +32,7 @@ CREATE INDEX IF NOT EXISTS idx_user_tenant ON users(tenant_id);
 -- Sessions table
 CREATE TABLE IF NOT EXISTS sessions (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    user_id UUID NOT NULL REFERENCES users(id),
+    user_id UUID NOT NULL REFERENCES users(id_uuid),
     tenant_id UUID NOT NULL REFERENCES tenants(id),
     access_token VARCHAR(512) NOT NULL UNIQUE,
     refresh_token VARCHAR(512) NOT NULL UNIQUE,
@@ -54,7 +54,7 @@ CREATE INDEX IF NOT EXISTS idx_session_revoked ON sessions(revoked_at);
 -- MFA Devices table
 CREATE TABLE IF NOT EXISTS mfa_devices (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    user_id UUID NOT NULL REFERENCES users(id),
+    user_id UUID NOT NULL REFERENCES users(id_uuid),
     tenant_id UUID NOT NULL REFERENCES tenants(id),
     name VARCHAR(100) NOT NULL,
     secret VARCHAR(255) NOT NULL,

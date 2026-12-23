@@ -120,6 +120,9 @@ func (s *tenantService) createOnboardingSession(ctx context.Context, tenant *ent
 }
 
 func (s *tenantService) toTenantDTO(t *entity.Tenant) *dto.TenantDTO {
+	if t == nil {
+		return nil
+	}
 	return &dto.TenantDTO{
 		ID:             t.ID.String(),
 		Name:           t.Name,

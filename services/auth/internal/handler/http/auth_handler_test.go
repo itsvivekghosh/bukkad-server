@@ -236,7 +236,7 @@ func TestAuthHandler_Register_Success(t *testing.T) {
 
 	reqBody := RegisterRequest{
 		Email:      "test@example.com",
-		Password:   "password123",
+		Password:   "TestPass123!",
 		FirstName:  "John",
 		LastName:   "Doe",
 		Phone:      "+1234567890",
@@ -247,7 +247,7 @@ func TestAuthHandler_Register_Success(t *testing.T) {
 	userID := uuid.New().String()
 	expectedReq := &service.RegisterRequest{
 		Email:      "test@example.com",
-		Password:   "password123",
+		Password:   "TestPass123!",
 		FirstName:  "John",
 		LastName:   "Doe",
 		Phone:      "+1234567890",
@@ -315,7 +315,7 @@ func TestAuthHandler_Register_UserExists(t *testing.T) {
 
 	reqBody := RegisterRequest{
 		Email:      "test@example.com",
-		Password:   "password123",
+		Password:   "TestPass123!",
 		FirstName:  "John",
 		LastName:   "Doe",
 		TenantName: "Test Tenant",
@@ -324,7 +324,7 @@ func TestAuthHandler_Register_UserExists(t *testing.T) {
 
 	expectedReq := &service.RegisterRequest{
 		Email:      "test@example.com",
-		Password:   "password123",
+		Password:   "TestPass123!",
 		FirstName:  "John",
 		LastName:   "Doe",
 		TenantName: "Test Tenant",
@@ -349,13 +349,13 @@ func TestAuthHandler_Login_Success(t *testing.T) {
 
 	reqBody := LoginRequest{
 		Email:    "test@example.com",
-		Password: "password123",
+		Password: "TestPass123!",
 		MFACode:  "123456",
 	}
 
 	userID := uuid.New().String()
 	mockAuthSvc.On("Login", mock.Anything, mock.MatchedBy(func(req *service.LoginRequest) bool {
-		return req.Email == "test@example.com" && req.Password == "password123"
+		return req.Email == "test@example.com" && req.Password == "TestPass123!"
 	})).Return(&service.AuthResponse{
 		User: &service.UserDTO{
 			ID:        userID,
@@ -410,7 +410,7 @@ func TestAuthHandler_Login_MFARequired(t *testing.T) {
 
 	reqBody := LoginRequest{
 		Email:    "test@example.com",
-		Password: "password123",
+		Password: "TestPass123!",
 	}
 
 	mockAuthSvc.On("Login", mock.Anything, mock.Anything).Return(&service.AuthResponse{}, service.ErrMFARequired)
@@ -431,7 +431,7 @@ func TestAuthHandler_Login_AccountDisabled(t *testing.T) {
 
 	reqBody := LoginRequest{
 		Email:    "test@example.com",
-		Password: "password123",
+		Password: "TestPass123!",
 	}
 
 	mockAuthSvc.On("Login", mock.Anything, mock.Anything).Return(&service.AuthResponse{}, service.ErrAccountDisabled)
@@ -733,10 +733,10 @@ func TestAuthHandler_ResetPassword_Success(t *testing.T) {
 
 	reqBody := ResetPasswordRequest{
 		Token:       "reset-token",
-		NewPassword: "newpassword123",
+		NewPassword: "NewPass123!",
 	}
 
-	mockAuthSvc.On("ResetPassword", mock.Anything, "reset-token", "newpassword123").Return(nil)
+	mockAuthSvc.On("ResetPassword", mock.Anything, "reset-token", "NewPass123!").Return(nil)
 
 	body, _ := json.Marshal(reqBody)
 	req := httptest.NewRequest(http.MethodPost, "/auth/reset-password", bytes.NewReader(body))
@@ -754,10 +754,10 @@ func TestAuthHandler_ResetPassword_InvalidToken(t *testing.T) {
 
 	reqBody := ResetPasswordRequest{
 		Token:       "invalid-token",
-		NewPassword: "newpassword123",
+		NewPassword: "NewPass123!",
 	}
 
-	mockAuthSvc.On("ResetPassword", mock.Anything, "invalid-token", "newpassword123").Return(assert.AnError)
+	mockAuthSvc.On("ResetPassword", mock.Anything, "invalid-token", "NewPass123!").Return(assert.AnError)
 
 	body, _ := json.Marshal(reqBody)
 	req := httptest.NewRequest(http.MethodPost, "/auth/reset-password", bytes.NewReader(body))
@@ -778,11 +778,11 @@ func TestAuthHandler_ChangePassword_Success(t *testing.T) {
 	})
 
 	reqBody := ChangePasswordRequest{
-		OldPassword: "oldpassword123",
-		NewPassword: "newpassword123",
+		OldPassword: "OldPass123!",
+		NewPassword: "NewPass123!",
 	}
 
-	mockAuthSvc.On("ChangePassword", mock.Anything, userID, "oldpassword123", "newpassword123").Return(nil)
+	mockAuthSvc.On("ChangePassword", mock.Anything, userID, "OldPass123!", "NewPass123!").Return(nil)
 
 	body, _ := json.Marshal(reqBody)
 	req := httptest.NewRequest(http.MethodPost, "/auth/change-password", bytes.NewReader(body))
@@ -799,8 +799,8 @@ func TestAuthHandler_ChangePassword_Unauthenticated(t *testing.T) {
 	_, _, _, app := setupAuthHandlerTest(t)
 
 	reqBody := ChangePasswordRequest{
-		OldPassword: "oldpassword123",
-		NewPassword: "newpassword123",
+		OldPassword: "OldPass123!",
+		NewPassword: "NewPass123!",
 	}
 
 	body, _ := json.Marshal(reqBody)
@@ -821,10 +821,10 @@ func TestAuthHandler_ChangePassword_WrongOldPassword(t *testing.T) {
 
 	reqBody := ChangePasswordRequest{
 		OldPassword: "wrongpassword",
-		NewPassword: "newpassword123",
+		NewPassword: "NewPass123!",
 	}
 
-	mockAuthSvc.On("ChangePassword", mock.Anything, userID, "wrongpassword", "newpassword123").Return(service.ErrInvalidCredentials)
+	mockAuthSvc.On("ChangePassword", mock.Anything, userID, "wrongpassword", "NewPass123!").Return(service.ErrInvalidCredentials)
 
 	body, _ := json.Marshal(reqBody)
 	req := httptest.NewRequest(http.MethodPost, "/auth/change-password", bytes.NewReader(body))
@@ -966,10 +966,10 @@ func TestAuthHandler_DisableMFA_Success(t *testing.T) {
 	})
 
 	reqBody := DisableMFARequest{
-		Password: "password123",
+		Password: "TestPass123!",
 	}
 
-	mockAuthSvc.On("DisableMFA", mock.Anything, userID, "password123").Return(nil)
+	mockAuthSvc.On("DisableMFA", mock.Anything, userID, "TestPass123!").Return(nil)
 
 	body, _ := json.Marshal(reqBody)
 	req := httptest.NewRequest(http.MethodPost, "/auth/mfa/disable", bytes.NewReader(body))
@@ -986,7 +986,7 @@ func TestAuthHandler_DisableMFA_Unauthenticated(t *testing.T) {
 	_, _, _, app := setupAuthHandlerTest(t)
 
 	reqBody := DisableMFARequest{
-		Password: "password123",
+		Password: "TestPass123!",
 	}
 
 	body, _ := json.Marshal(reqBody)
@@ -1006,10 +1006,10 @@ func TestAuthHandler_DisableMFA_NotEnabled(t *testing.T) {
 	})
 
 	reqBody := DisableMFARequest{
-		Password: "password123",
+		Password: "TestPass123!",
 	}
 
-	mockAuthSvc.On("DisableMFA", mock.Anything, userID, "password123").Return(service.ErrMFANotEnabled)
+	mockAuthSvc.On("DisableMFA", mock.Anything, userID, "TestPass123!").Return(service.ErrMFANotEnabled)
 
 	body, _ := json.Marshal(reqBody)
 	req := httptest.NewRequest(http.MethodPost, "/auth/mfa/disable", bytes.NewReader(body))
@@ -1399,7 +1399,7 @@ func TestAuthHandler_EdgeCases(t *testing.T) {
 	// Invalid email format
 	reqBody := RegisterRequest{
 		Email:      "invalid-email",
-		Password:   "password123",
+		Password:   "TestPass123!",
 		FirstName:  "John",
 		LastName:   "Doe",
 	}
@@ -1427,7 +1427,7 @@ func TestAuthHandler_EdgeCases(t *testing.T) {
 	// SQL injection attempt
 	reqBody = RegisterRequest{
 		Email:      "test@example.com'; DROP TABLE users;--",
-		Password:   "password123",
+		Password:   "TestPass123!",
 		FirstName:  "John",
 		LastName:   "Doe",
 	}

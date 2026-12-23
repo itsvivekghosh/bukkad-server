@@ -41,6 +41,7 @@ type mockUserServiceForUserHandler struct {
 	getUserDataForExportFunc     func(ctx context.Context, userID uuid.UUID) (map[string]interface{}, error)
 	eraseUserDataFunc            func(ctx context.Context, userID uuid.UUID) error
 	updateUserProfileFunc        func(ctx context.Context, userID uuid.UUID, firstName, lastName, phone string) error
+	getUserBigIntIDFunc          func(ctx context.Context, userID uuid.UUID) (int64, error)
 }
 
 func (m *mockUserServiceForUserHandler) ListUsers(ctx context.Context, offset, limit int) ([]*model.User, int, error) {
@@ -216,6 +217,13 @@ func (m *mockUserServiceForUserHandler) UpdateUserProfile(ctx context.Context, u
 		return m.updateUserProfileFunc(ctx, userID, firstName, lastName, phone)
 	}
 	return nil
+}
+
+func (m *mockUserServiceForUserHandler) GetUserBigIntID(ctx context.Context, userID uuid.UUID) (int64, error) {
+	if m.getUserBigIntIDFunc != nil {
+		return m.getUserBigIntIDFunc(ctx, userID)
+	}
+	return 0, nil
 }
 
 func setupUserHandlerTest(t *testing.T) (*UserHandler, *fiber.App, *mockUserServiceForUserHandler) {

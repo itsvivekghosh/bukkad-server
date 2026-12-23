@@ -197,7 +197,7 @@ func TestMembershipHandler_SubscribeMembership(t *testing.T) {
 	userID := uuid.MustParse("11111111-2222-3333-4444-555555555555")
 	sub := &model.UserSubscription{
 		ID:        uuid.New(),
-		UserID:    userID,
+		UserID:    1,
 		PlanID:    "premium",
 		Status:    "ACTIVE",
 		CreatedAt: time.Now().UTC(),

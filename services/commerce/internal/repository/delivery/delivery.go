@@ -361,7 +361,7 @@ func (r *Repository) GetCityConfig(ctx context.Context, id int64) (*delivery.Cit
 }
 
 func (r *Repository) ListCityConfigs(ctx context.Context) ([]*delivery.CityConfig, error) {
-	query := `SELECT * FROM city_configs ORDER BY city_name`
+	query := `SELECT id, city_name, currency, timezone, created_at FROM city_configs ORDER BY city_name`
 	rows, err := r.db.Query(ctx, query)
 	if err != nil {
 		return nil, err

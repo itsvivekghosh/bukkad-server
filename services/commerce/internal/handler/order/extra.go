@@ -15,12 +15,15 @@ import (
 	"strings"
 	"time"
 
+	"github.com/rs/zerolog/log"
+
 	order_domain "github.com/bhukkad/commerce/internal/domain/order"
 	payment_domain "github.com/bhukkad/commerce/internal/domain/payment"
 	order_service "github.com/bhukkad/commerce/internal/service/order"
 	payment_service "github.com/bhukkad/commerce/internal/service/payment"
 	platformhttp "github.com/bhukkad/platform/http"
 	"github.com/gofiber/fiber/v2"
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/shopspring/decimal"
 	"golang.org/x/sync/singleflight"
@@ -69,8 +72,31 @@ func (h *ExtraHandler) RegisterRoutes(router fiber.Router) {
 	orders.Post("/delivery/:orderId/proof/photo-url", h.ProofPhotoUploadURL)
 	orders.Post("/delivery/:orderId/proof/verify", h.VerifyProof)
 
+	// Order restaurant management routes (Phase 3: missing routes)
+	orders.Get("/restaurant/:id/pending", h.GetPendingOrders)
+	orders.Get("/restaurant/:id/kitchen-queue", h.GetKitchenQueue)
+	orders.Get("/restaurant/:id/cursor", h.GetOrdersCursor)
+	orders.Put("/restaurant/:id/accept", h.AcceptOrder)
+	orders.Put("/restaurant/:id/ready", h.ReadyOrder)
+	orders.Put("/restaurant/:id/assign-delivery", h.AssignDelivery)
+
+	// Order delivery management routes (Phase 3: missing routes)
+	orders.Get("/delivery/:id/picked-up", h.GetPickedUp)
+	orders.Put("/delivery/:id/delivered", h.DeliveredOrder)
+
+	// Cart management routes (Phase 3: missing routes)
+	router.Delete("/cart/clear", h.ClearCart)
+	router.Delete("/cart/restaurant/:id", h.ClearRestaurantCart)
+
+	// Order by number (Phase 3: missing route)
+	router.Get("/orders/number/:number", h.GetOrderByNumber)
+
+	// Combined order + payment (atomic with compensation)
+	orders.Post("/with-payment", h.CreateOrderWithPayment)
+
 	// Order growth (timeline, status)
 	orders.Get("/:orderId/timeline", h.GetTimeline)
+	orders.Get("/:orderId", h.LegacyGetOrder)
 	orders.Post("/:orderId/status/:status", h.SetStatus)
 
 	// Order assist (reorder)
@@ -102,6 +128,7 @@ func (h *ExtraHandler) RegisterRoutes(router fiber.Router) {
 	legacyOrder.Get("/my-orders/cursor", h.MyOrders)
 	legacyOrder.Get("/:orderId", h.LegacyGetOrder)
 	legacyOrder.Post("/:orderId/cancel", h.LegacyCancelOrder)
+	legacyOrder.Put("/:orderId/cancel", h.LegacyCancelOrder)
 
 	// Delivery truth alias
 	router.Get("/delivery-truth/orders/:orderId/eta", h.DeliveryTruthETA)
@@ -109,6 +136,7 @@ func (h *ExtraHandler) RegisterRoutes(router fiber.Router) {
 	// Social self compat (gift cards + group orders)
 	router.Post("/gift-cards/purchase", h.PurchaseGiftCard)
 	router.Get("/gift-cards/my-cards", h.MyGiftCards)
+	router.Get("/gift-cards", h.MyGiftCards)
 	router.Get("/gift-cards/received", h.ReceivedGiftCards)
 	groupOrders := router.Group("/customers/group-orders")
 	groupOrders.Post("", h.CreateGroupOrder)
@@ -118,11 +146,11 @@ func (h *ExtraHandler) RegisterRoutes(router fiber.Router) {
 }
 
 type orderItemReq struct {
-	MenuItemID          int64  `json:"menu_item_id"`
-	ItemName            string `json:"item_name"`
-	UnitPrice           string `json:"unit_price"`
-	Quantity            int    `json:"quantity"`
-	SpecialInstructions string `json:"special_instructions"`
+	MenuItemID          int64  `json:"menu_item_id" form:"menu_item_id" query:"menu_item_id"`
+	ItemName            string `json:"item_name" form:"item_name" query:"item_name"`
+	UnitPrice           string `json:"unit_price" form:"unit_price" query:"unit_price"`
+	Quantity            int    `json:"quantity" form:"quantity" query:"quantity"`
+	SpecialInstructions string `json:"special_instructions" form:"special_instructions" query:"special_instructions"`
 }
 
 func toItemReqs(items []orderItemReq) []order_domain.OrderItemRequest {
@@ -380,10 +408,23 @@ func (h *ExtraHandler) SetStatus(c *fiber.Ctx) error {
 
 // Order assist
 func (h *ExtraHandler) Reorder(c *fiber.Ctx) error {
-	past, _ := c.ParamsInt("pastOrderId")
-	cid, _ := c.ParamsInt("customerId")
-	resp, err := h.svc.Reorder(c.Context(), int64(past), int64(cid), "reorder:"+strconv.Itoa(past))
+	past, err := c.ParamsInt("pastOrderId")
+	if err != nil || past == 0 {
+		return c.Status(400).JSON(fiber.Map{"error": "Invalid past order ID"})
+	}
+	cid, err := c.ParamsInt("customerId")
+	if err != nil || cid == 0 {
+		return c.Status(400).JSON(fiber.Map{"error": "Invalid customer ID"})
+	}
+	resp, err := h.svc.Reorder(c.Context(), int64(cid), int64(past), fmt.Sprintf("reorder:%d:%d", cid, past))
 	if err != nil {
+		if strings.Contains(err.Error(), "not found") {
+			return c.Status(404).JSON(fiber.Map{"error": "past order not found"})
+		}
+		if strings.Contains(err.Error(), "at least one item is required") ||
+			strings.Contains(err.Error(), "invalid order request") {
+			return c.Status(400).JSON(fiber.Map{"error": err.Error()})
+		}
 		return pmiddleware.RespondError(c, 500, err)
 	}
 	return c.Status(201).JSON(resp)
@@ -407,6 +448,110 @@ func (h *ExtraHandler) InternalCharge(c *fiber.Ctx) error {
 		return pmiddleware.RespondError(c, 500, err)
 	}
 	return c.Status(201).JSON(p)
+}
+
+// CreateOrderWithPayment creates an order and processes payment atomically.
+// If payment fails, the order is cancelled (compensation) to maintain consistency.
+type CreateOrderWithPaymentRequest struct {
+	CustomerID          int64              `json:"customer_id" validate:"required"`
+	RestaurantID        int64              `json:"restaurant_id"`
+	RestaurantUUID      string             `json:"restaurant_uuid"`
+	Items               []OrderItemRequest `json:"items" validate:"required,min=1"`
+	DeliveryAddressID   *int64             `json:"delivery_address_id"`
+	SpecialInstructions string             `json:"special_instructions"`
+	FulfillmentType     string             `json:"fulfillment_type"`
+	CouponCode          string             `json:"coupon_code"`
+	WalletAmountUsed    float64            `json:"wallet_amount_used"`
+	TipAmount           float64            `json:"tip_amount"`
+	DeviceID            string             `json:"device_id"`
+	GuestPhone          string             `json:"guest_phone"`
+	GiftMessage         string             `json:"gift_message"`
+	RecipientName       string             `json:"recipient_name"`
+	RecipientPhone      string             `json:"recipient_phone"`
+	IdempotencyKey      string             `json:"idempotency_key" validate:"required"`
+	// Payment fields
+	PaymentAmount   string `json:"payment_amount" validate:"required"`
+	PaymentCurrency string `json:"payment_currency"`
+	PaymentMethod   string `json:"payment_method" validate:"required"`
+}
+
+func (h *ExtraHandler) CreateOrderWithPayment(c *fiber.Ctx) error {
+	var req CreateOrderWithPaymentRequest
+	if err := c.BodyParser(&req); err != nil {
+		return pmiddleware.RespondError(c, 400, err)
+	}
+
+	amt, err := strconv.ParseFloat(req.PaymentAmount, 64)
+	if err != nil || amt <= 0 {
+		return c.Status(400).JSON(fiber.Map{"error": "invalid payment amount"})
+	}
+
+	paymentCurrency := req.PaymentCurrency
+	if paymentCurrency == "" {
+		paymentCurrency = "INR"
+	}
+
+	// Build order request with item type conversion
+	orderItems := make([]order_domain.OrderItemRequest, len(req.Items))
+	for i, item := range req.Items {
+		orderItems[i] = order_domain.OrderItemRequest{
+			MenuItemID:          item.MenuItemID,
+			MenuItemUUID:        item.MenuItemUUID,
+			ItemName:            item.ItemName,
+			UnitPrice:           item.UnitPrice,
+			Quantity:            item.Quantity,
+			SpecialInstructions: item.SpecialInstructions,
+		}
+	}
+
+	orderReq := &order_domain.OrderCreateRequest{
+		CustomerID:          req.CustomerID,
+		RestaurantID:        req.RestaurantID,
+		RestaurantUUID:      req.RestaurantUUID,
+		Items:               orderItems,
+		DeliveryAddressID:   req.DeliveryAddressID,
+		SpecialInstructions: req.SpecialInstructions,
+		FulfillmentType:     order_domain.FulfillmentType(req.FulfillmentType),
+		CouponCode:          req.CouponCode,
+		WalletAmountUsed:    req.WalletAmountUsed,
+		TipAmount:           req.TipAmount,
+		DeviceID:            req.DeviceID,
+		GuestPhone:          req.GuestPhone,
+		GiftMessage:         req.GiftMessage,
+		RecipientName:       req.RecipientName,
+		RecipientPhone:      req.RecipientPhone,
+		IdempotencyKey:      req.IdempotencyKey,
+	}
+
+	// Step 1: Create order (transactional internally)
+	orderResp, err := h.svc.CreateOrder(c.Context(), orderReq)
+	if err != nil {
+		return pmiddleware.RespondError(c, 500, err)
+	}
+
+	// Step 2: Create payment
+	paymentResp, err := h.paySvc.CreatePayment(c.Context(), &payment_domain.PaymentCreateRequest{
+		OrderID:        orderResp.ID,
+		CustomerID:     req.CustomerID,
+		Amount:         decimal.NewFromFloat(amt),
+		Currency:       paymentCurrency,
+		Purpose:        payment_domain.PaymentPurposeOrder,
+		PaymentMethod:  payment_domain.PaymentMethod(req.PaymentMethod),
+		IdempotencyKey: fmt.Sprintf("PAYMENT:%d:%s", orderResp.ID, req.IdempotencyKey),
+	})
+	if err != nil {
+		// Compensation: cancel the order since payment failed
+		if cancelErr := h.svc.CancelOrder(c.Context(), orderResp.ID, "payment failed", "system"); cancelErr != nil {
+			log.Error().Err(cancelErr).Int64("order_id", orderResp.ID).Msg("failed to cancel order after payment failure")
+		}
+		return pmiddleware.RespondError(c, 500, err)
+	}
+
+	return c.Status(201).JSON(fiber.Map{
+		"order":    orderResp,
+		"payment":  paymentResp,
+		"status":   "created",
+	})
 }
 
 func (h *ExtraHandler) InternalRefund(c *fiber.Ctx) error {
@@ -464,19 +609,51 @@ func (h *ExtraHandler) CoOrdered(c *fiber.Ctx) error {
 // Legacy cart compat
 func (h *ExtraHandler) LegacyAddToCart(c *fiber.Ctx) error {
 	var req struct {
-		CustomerID int64 `json:"customer_id"`
-		MenuItemID int64 `json:"menu_item_id"`
-		Quantity   int   `json:"quantity"`
+		CustomerID   int64  `json:"customer_id" form:"customer_id" query:"customer_id"`
+		MenuItemID   int64  `json:"menu_item_id" form:"menu_item_id" query:"menu_item_id"`
+		MenuItemUUID string `json:"menuItemId" form:"menuItemId" query:"menuItemId"`
+		Quantity     int    `json:"quantity" form:"quantity" query:"quantity"`
 	}
 	if err := c.BodyParser(&req); err != nil {
 		return pmiddleware.RespondError(c, 400, err)
 	}
-	if _, err := h.svc.AddToCart(c.Context(), resolveCustomerID(c, h.svc, req.CustomerID), &order_domain.CartItem{
-		MenuItemID: req.MenuItemID, Quantity: req.Quantity,
-	}); err != nil {
-		return pmiddleware.RespondError(c, 500, err)
+	if req.Quantity < 1 || req.Quantity > 1000 {
+		return pmiddleware.RespondError(c, 400, fmt.Errorf("quantity must be between 1 and 1000"))
 	}
-	return c.Status(201).JSON(fiber.Map{"message": "item added", "menu_item_id": req.MenuItemID})
+
+	menuUUID := uuid.UUID{}
+	menuID := req.MenuItemID
+	if req.MenuItemUUID != "" {
+		parsed, err := uuid.Parse(req.MenuItemUUID)
+		if err != nil {
+			if n, err := strconv.ParseInt(req.MenuItemUUID, 10, 64); err == nil {
+				menuID = n
+			} else {
+				return pmiddleware.RespondError(c, 400, fmt.Errorf("invalid menuItemId"))
+			}
+		} else {
+			menuUUID = parsed
+		}
+	}
+	if menuUUID == (uuid.UUID{}) && menuID == 0 {
+		return pmiddleware.RespondError(c, 400, fmt.Errorf("menu_item_id or menuItemId is required"))
+	}
+	if menuUUID != (uuid.UUID{}) {
+		if err := h.svc.ValidateMenuUUIDs(c.Context(), []string{menuUUID.String()}); err != nil {
+			return pmiddleware.RespondError(c, 404, err)
+		}
+	} else {
+		// Legacy int64 menu ids are not present in the UUID-keyed catalog.
+		return pmiddleware.RespondError(c, 400, fmt.Errorf("menuItemId (UUID) is required"))
+	}
+
+	item, err := h.svc.AddToCart(c.Context(), resolveCustomerID(c, h.svc, req.CustomerID), &order_domain.CartItem{
+		MenuItemID: menuID, MenuUUID: menuUUID, Quantity: req.Quantity,
+	})
+	if err != nil {
+		return pmiddleware.RespondError(c, 400, err)
+	}
+	return c.Status(201).JSON(fiber.Map{"message": "item added", "item": item, "menu_item_uuid": menuUUID.String()})
 }
 
 func (h *ExtraHandler) LegacyGetCart(c *fiber.Ctx) error {
@@ -501,7 +678,7 @@ func (h *ExtraHandler) LegacyClearCart(c *fiber.Ctx) error {
 
 func (h *ExtraHandler) LegacyApplyCoupon(c *fiber.Ctx) error {
 	var req struct {
-		CustomerID int64  `json:"customer_id" form:"customer_id"`
+		CustomerID int64  `json:"customer_id" form:"customer_id" query:"customer_id"`
 		CouponCode string `json:"coupon_code" form:"coupon_code" query:"couponCode"`
 	}
 	if err := c.BodyParser(&req); err != nil {
@@ -517,10 +694,10 @@ func (h *ExtraHandler) LegacyApplyCoupon(c *fiber.Ctx) error {
 // Legacy order compat
 func (h *ExtraHandler) LegacyCreateOrder(c *fiber.Ctx) error {
 	var req struct {
-		CustomerID     int64          `json:"customer_id"`
-		RestaurantID   int64          `json:"restaurant_id"`
-		Items          []orderItemReq `json:"items"`
-		IdempotencyKey string         `json:"idempotency_key"`
+		CustomerID     int64          `json:"customer_id" form:"customer_id" query:"customer_id"`
+		RestaurantID   int64          `json:"restaurant_id" form:"restaurant_id" query:"restaurant_id"`
+		Items          []orderItemReq `json:"items" form:"items" query:"items"`
+		IdempotencyKey string         `json:"idempotency_key" form:"idempotency_key" query:"idempotency_key"`
 	}
 	if err := c.BodyParser(&req); err != nil {
 		return pmiddleware.RespondError(c, 400, err)
@@ -597,13 +774,19 @@ func (h *ExtraHandler) PurchaseGiftCard(c *fiber.Ctx) error {
 }
 
 func (h *ExtraHandler) MyGiftCards(c *fiber.Ctx) error {
-	cid := c.QueryInt("customer_id")
+	cid := int64(c.QueryInt("customer_id"))
 	if cid == 0 {
-		cid = c.QueryInt("customerId")
+		cid = int64(c.QueryInt("customerId"))
 	}
-	cards, err := h.svc.ListGiftCards(c.Context(), int64(cid))
+	if cid == 0 {
+		cid = resolveCustomerID(c, h.svc, 0)
+	}
+	cards, err := h.svc.ListGiftCards(c.Context(), cid)
 	if err != nil {
 		return pmiddleware.RespondError(c, 500, err)
+	}
+	if cards == nil {
+		cards = []*order_domain.GiftCard{}
 	}
 	return c.JSON(cards)
 }
@@ -661,6 +844,199 @@ func (h *ExtraHandler) PlaceGroupOrder(c *fiber.Ctx) error {
 		return pmiddleware.RespondError(c, 500, err)
 	}
 	return c.JSON(fiber.Map{"message": "group order placed"})
+}
+
+// GetPendingOrders handles GET /orders/restaurant/:id/pending.
+func (h *ExtraHandler) GetPendingOrders(c *fiber.Ctx) error {
+	rid, err := c.ParamsInt("id")
+	if err != nil {
+		return c.Status(400).JSON(fiber.Map{"error": "Invalid restaurant ID"})
+	}
+	status := string(order_domain.OrderStatusCreated)
+	orders, err := h.svc.ListOrders(c.Context(), order_domain.OrderFilter{
+		RestaurantID: int64Ptr(int64(rid)),
+		Status:       &status,
+		Limit:        c.QueryInt("limit", 20),
+		Offset:       c.QueryInt("offset", 0),
+	})
+	if err != nil {
+		return pmiddleware.RespondError(c, 500, err)
+	}
+	if orders == nil {
+	orders = []*order_domain.OrderResponse{}
+	}
+	return c.JSON(orders)
+}
+
+// GetKitchenQueue handles GET /orders/restaurant/:id/kitchen-queue.
+func (h *ExtraHandler) GetKitchenQueue(c *fiber.Ctx) error {
+	rid, err := c.ParamsInt("id")
+	if err != nil {
+		return c.Status(400).JSON(fiber.Map{"error": "Invalid restaurant ID"})
+	}
+	status := string(order_domain.OrderStatusConfirmed)
+	orders, err := h.svc.ListOrders(c.Context(), order_domain.OrderFilter{
+		RestaurantID: int64Ptr(int64(rid)),
+		Status:       &status,
+		Limit:        c.QueryInt("limit", 20),
+		Offset:       c.QueryInt("offset", 0),
+	})
+	if err != nil {
+		return pmiddleware.RespondError(c, 500, err)
+	}
+	if orders == nil {
+	orders = []*order_domain.OrderResponse{}
+	}
+	return c.JSON(orders)
+}
+
+// GetOrdersCursor handles GET /orders/restaurant/:id/cursor.
+func (h *ExtraHandler) GetOrdersCursor(c *fiber.Ctx) error {
+	rid, err := c.ParamsInt("id")
+	if err != nil {
+		return c.Status(400).JSON(fiber.Map{"error": "Invalid restaurant ID"})
+	}
+	cursor := int64(c.QueryInt("cursor", 0))
+	orders, err := h.svc.ListOrders(c.Context(), order_domain.OrderFilter{
+		RestaurantID: int64Ptr(int64(rid)),
+		CursorID:     cursor,
+		Limit:        c.QueryInt("limit", 20),
+	})
+	if err != nil {
+		return pmiddleware.RespondError(c, 500, err)
+	}
+	if orders == nil {
+	orders = []*order_domain.OrderResponse{}
+	}
+	var nextCursor int64
+	if len(orders) > 0 {
+		nextCursor = orders[len(orders)-1].ID
+	}
+	return c.JSON(fiber.Map{"items": orders, "next_cursor": nextCursor, "has_next": nextCursor != 0})
+}
+
+// AcceptOrder handles PUT /orders/restaurant/:id/accept.
+func (h *ExtraHandler) AcceptOrder(c *fiber.Ctx) error {
+	oid, err := c.ParamsInt("id")
+	if err != nil {
+		return c.Status(400).JSON(fiber.Map{"error": "Invalid order ID"})
+	}
+	if err := h.svc.UpdateOrderStatus(c.Context(), int64(oid), order_domain.OrderStatusConfirmed); err != nil {
+		return pmiddleware.RespondError(c, 500, err)
+	}
+	return c.JSON(fiber.Map{"message": "order accepted", "order_id": oid, "status": order_domain.OrderStatusConfirmed})
+}
+
+// ReadyOrder handles PUT /orders/restaurant/:id/ready.
+func (h *ExtraHandler) ReadyOrder(c *fiber.Ctx) error {
+	oid, err := c.ParamsInt("id")
+	if err != nil {
+		return c.Status(400).JSON(fiber.Map{"error": "Invalid order ID"})
+	}
+	if err := h.svc.UpdateOrderStatus(c.Context(), int64(oid), order_domain.OrderStatusReady); err != nil {
+		return pmiddleware.RespondError(c, 500, err)
+	}
+	return c.JSON(fiber.Map{"message": "order ready", "order_id": oid, "status": order_domain.OrderStatusReady})
+}
+
+// AssignDelivery handles PUT /orders/restaurant/:id/assign-delivery.
+func (h *ExtraHandler) AssignDelivery(c *fiber.Ctx) error {
+	oid, err := c.ParamsInt("id")
+	if err != nil {
+		return c.Status(400).JSON(fiber.Map{"error": "Invalid order ID"})
+	}
+	if err := h.svc.UpdateOrderStatus(c.Context(), int64(oid), order_domain.OrderStatusConfirmed); err != nil {
+		return pmiddleware.RespondError(c, 500, err)
+	}
+	return c.JSON(fiber.Map{"message": "delivery assigned", "order_id": oid})
+}
+
+// GetPickedUp handles GET /orders/delivery/:id/picked-up.
+func (h *ExtraHandler) GetPickedUp(c *fiber.Ctx) error {
+	oid, err := c.ParamsInt("id")
+	if err != nil {
+		return c.Status(400).JSON(fiber.Map{"error": "Invalid order ID"})
+	}
+	o, err := h.svc.GetOrder(c.Context(), int64(oid))
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) || errors.Is(err, sql.ErrNoRows) || strings.Contains(err.Error(), "not found") {
+			return c.Status(404).JSON(fiber.Map{"error": "order not found"})
+		}
+		return pmiddleware.RespondError(c, 500, err)
+	}
+	return c.JSON(fiber.Map{"order_id": oid, "status": o.Status, "picked_up": o.Status == order_domain.OrderStatusPickedUp})
+}
+
+// DeliveredOrder handles PUT /orders/delivery/:id/delivered.
+func (h *ExtraHandler) DeliveredOrder(c *fiber.Ctx) error {
+	oid, err := c.ParamsInt("id")
+	if err != nil {
+		return c.Status(400).JSON(fiber.Map{"error": "Invalid order ID"})
+	}
+	if err := h.svc.UpdateOrderStatus(c.Context(), int64(oid), order_domain.OrderStatusDelivered); err != nil {
+		return pmiddleware.RespondError(c, 500, err)
+	}
+	return c.JSON(fiber.Map{"message": "order delivered", "order_id": oid, "status": order_domain.OrderStatusDelivered})
+}
+
+// ClearCart handles DELETE /cart/clear.
+func (h *ExtraHandler) ClearCart(c *fiber.Ctx) error {
+	customerIDStr := c.Query("customer_id")
+	if customerIDStr == "" {
+		if v, ok := c.Locals("user_id").(string); ok {
+			customerIDStr = v
+		}
+	}
+	customerID, err := strconv.ParseInt(customerIDStr, 10, 64)
+	if err != nil || customerID == 0 {
+		return c.Status(400).JSON(fiber.Map{"error": "customer_id required"})
+	}
+	if err := h.svc.ClearCart(c.Context(), customerID); err != nil {
+		if errors.Is(err, order_domain.ErrCartNotFound) {
+			return c.JSON(fiber.Map{"message": "cart not found or already empty", "customer_id": customerID})
+		}
+		return pmiddleware.RespondError(c, 500, err)
+	}
+	return c.JSON(fiber.Map{"message": "cart cleared", "customer_id": customerID})
+}
+
+// ClearRestaurantCart handles DELETE /cart/restaurant/:id.
+func (h *ExtraHandler) ClearRestaurantCart(c *fiber.Ctx) error {
+	rid, err := c.ParamsInt("id")
+	if err != nil {
+		return c.Status(400).JSON(fiber.Map{"error": "Invalid restaurant ID"})
+	}
+	customerIDStr := c.Query("customer_id")
+	if customerIDStr == "" {
+		return c.Status(400).JSON(fiber.Map{"error": "customer_id required"})
+	}
+	customerID, err := strconv.ParseInt(customerIDStr, 10, 64)
+	if err != nil || customerID == 0 {
+		return c.Status(400).JSON(fiber.Map{"error": "invalid customer_id"})
+	}
+	// Clear the entire cart (no per-restaurant item filtering available
+	// without catalog integration; this removes all cart items).
+	if err := h.svc.ClearCart(c.Context(), customerID); err != nil {
+		return pmiddleware.RespondError(c, 500, err)
+	}
+	return c.JSON(fiber.Map{"message": "restaurant cart cleared", "restaurant_id": rid, "customer_id": customerID})
+}
+
+// GetOrderByNumber handles GET /orders/number/:number.
+func (h *ExtraHandler) GetOrderByNumber(c *fiber.Ctx) error {
+	number := c.Params("number")
+	if number == "" {
+		return c.Status(400).JSON(fiber.Map{"error": "order number is required"})
+	}
+	order, err := h.svc.GetOrderByNumber(c.Context(), number)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) || errors.Is(err, pgx.ErrNoRows) ||
+			errors.Is(err, order_service.ErrOrderNotFound) || strings.Contains(err.Error(), "not found") {
+			return c.Status(404).JSON(fiber.Map{"error": "order not found"})
+		}
+		return pmiddleware.RespondError(c, 500, err)
+	}
+	return c.JSON(order)
 }
 
 func int64Ptr(v int64) *int64 { return &v }

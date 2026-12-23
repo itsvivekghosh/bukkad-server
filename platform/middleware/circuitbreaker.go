@@ -46,11 +46,11 @@ func DefaultCircuitBreakerConfig(serviceName string) CircuitBreakerConfig {
 	return CircuitBreakerConfig{
 		Enabled:       true,
 		Name:          serviceName,
-		MaxRequests:   3,
-		Interval:      10 * time.Second,
-		Timeout:       30 * time.Second,
+		MaxRequests:   5,           // Allow 5 requests in half-open state
+		Interval:      30 * time.Second, // Longer interval for metrics collection
+		Timeout:       60 * time.Second, // Longer timeout before retry
 		FailureRatio:  0.5,
-		MinRequests:   10,
+		MinRequests:   20,          // Require more requests before evaluating
 		OnStateChange: defaultStateChangeCallback,
 	}
 }

@@ -133,7 +133,8 @@ func main() {
 	log := logger.New(logger.Config{
 		Level:       logger.LevelInfo,
 		Format:      "json",
-		Output:      "stdout",
+		Output:      "file",
+		LogDir:      os.Getenv("LOG_DIR"),
 		ServiceName: "admin-service",
 	})
 	defer log.Shutdown()
@@ -367,6 +368,7 @@ func main() {
 		}
 		return c.JSON(fiber.Map{"status": "ready"})
 	})
+	app.Get("/health/ping", healthOK)
 
 	// Register routes
 	api := app.Group("/api/v1")
@@ -443,6 +445,7 @@ func main() {
 
 	// GDPR routes (requests, retention policies, data export jobs)
 	gdprHandler.RegisterRoutes(protected.Group("/admin"))
+
 
 		// Start server
 	go func() {

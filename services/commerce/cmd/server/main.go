@@ -43,8 +43,6 @@ func main() {
 	zerolog.SetGlobalLevel(level)
 
 	log.Info().Msg("Starting Bhukkad Commerce Go Service")
-
-	fmt.Println("DEBUG: connecting to database")
 	db, err := database.New(database.DatabaseConfig{
 		Host:            cfg.Database.Host,
 		Port:            cfg.Database.Port,
@@ -118,14 +116,21 @@ func main() {
 	}
 	log.Info().Bool("vault_available", secretsClient.IsVaultAvailable()).Msg("secrets client initialized")
 
-	fmt.Println("DEBUG: connecting to kafka")
-	kafkaProducer, err := kafka.NewProducer(kafka.KafkaConfig{
-		Brokers: cfg.Kafka.Brokers,
-		Topic:   cfg.Kafka.Topic,
-	})
-	if err != nil {
-		fmt.Printf("DEBUG: kafka connect error: %v\n", err)
-		log.Fatal().Err(err).Msg("Failed to create Kafka producer")
+		var kafkaProducer *kafka.Producer
+	if len(cfg.Kafka.Brokers) > 0 {
+		fmt.Println("DEBUG: connecting to kafka")
+		kafkaProducer, err = kafka.NewProducer(kafka.KafkaConfig{
+			Brokers: cfg.Kafka.Brokers,
+			Topic:   cfg.Kafka.Topic,
+		})
+		if err != nil {
+			fmt.Printf("DEBUG: kafka connect error: %v\n", err)
+			log.Warn().Err(err).Msg("Failed to create Kafka producer, continuing without Kafka")
+		} else {
+			defer kafkaProducer.Close()
+		}
+	} else {
+		log.Info().Msg("Kafka brokers not configured, skipping Kafka connection")
 	}
 	defer kafkaProducer.Close()
 

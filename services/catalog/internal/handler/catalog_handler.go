@@ -123,8 +123,28 @@ func (h *CatalogHandler) RegisterRoutes(router fiber.Router) {
 	router.Get("/inventory/stock-reservation/enabled", h.RestaurantHandler.StockReservationEnabled)
 
 	// Protected routes
+	router.Get("/menu/items", h.MenuHandler.BatchMenuItems)
+	// Specific segments before /:id, otherwise Fiber captures "search",
+	// "restaurant" and "category" as the :id param (400 Invalid menu item ID).
+	router.Get("/menu/items/restaurant/:restaurantId", h.RestaurantHandler.GetRestaurantMenu)
+	router.Get("/menu/items/search", h.MenuHandler.SearchMenuItems)
+	router.Get("/menu/items/restaurant/:restaurantId/bestsellers", h.RestaurantHandler.GetBestsellers)
+	router.Get("/menu/items/restaurant/:restaurantId/recommended", h.RestaurantHandler.GetRecommended)
+	router.Get("/menu/items/category/:categoryId", h.MenuHandler.GetMenuItemsByCategory)
+	router.Get("/menu/items/:id", h.MenuHandler.GetPublicMenuItem)
+	router.Get("/menu/categories/restaurant/:restaurantId", h.MenuHandler.GetMenuCategoriesForRestaurant)
+	router.Get("/cuisines/:id", h.MenuHandler.GetCuisineByID)
+	// Java-path aliases
+	router.Get("/restaurants/onboarding/status", h.authSvc.AuthMiddleware(), h.RestaurantHandler.GetOnboardingStatus)
+	router.Post("/restaurants/onboarding/signup", h.authSvc.AuthMiddleware(), h.RestaurantHandler.OnboardingSignup)
+	router.Get("/reviews/menu-items/:menuItemId", h.ReviewHandler.GetMenuItemReviews)
+	router.Get("/reviews/order/:orderId", h.ReviewHandler.GetReviewsByOrder)
+	// Home aliases
+	router.Get("/home/feed", h.SearchHandler.GetFeed)
+	router.Get("/home/banners", h.PromotionHandler.ListPromoBanners)
+	router.Get("/home/campaigns", h.SearchHandler.ListPromotions)
+	router.Get("/home/trending", h.SearchHandler.GetFeed)
 	protected := router.Group("")
-	protected.Use(h.authSvc.AuthMiddleware())
 	if h.authzEngine != nil {
 		protected.Use(authz.RequirePermission(h.authzEngine, "catalog:admin", "access"))
 	}
@@ -287,27 +307,6 @@ func (h *CatalogHandler) registerExtraRoutes(router fiber.Router) {
 	router.Get("/restaurants/public/nearby", h.RestaurantHandler.GetNearbyRestaurants)
 	router.Get("/restaurants/public/search", h.RestaurantHandler.SearchRestaurants)
 	router.Get("/restaurants/public/:id", h.RestaurantHandler.GetRestaurant)
-	router.Get("/menu/items", h.MenuHandler.BatchMenuItems)
-	// Specific segments before /:id, otherwise Fiber captures "search",
-	// "restaurant" and "category" as the :id param (400 Invalid menu item ID).
-	router.Get("/menu/items/restaurant/:restaurantId", h.RestaurantHandler.GetRestaurantMenu)
-	router.Get("/menu/items/search", h.MenuHandler.SearchMenuItems)
-	router.Get("/menu/items/restaurant/:restaurantId/bestsellers", h.RestaurantHandler.GetBestsellers)
-	router.Get("/menu/items/restaurant/:restaurantId/recommended", h.RestaurantHandler.GetRecommended)
-	router.Get("/menu/items/category/:categoryId", h.MenuHandler.GetMenuItemsByCategory)
-	router.Get("/menu/items/:id", h.MenuHandler.GetPublicMenuItem)
-	router.Get("/menu/categories/restaurant/:restaurantId", h.MenuHandler.GetMenuCategoriesForRestaurant)
-	router.Get("/cuisines/:id", h.MenuHandler.GetCuisineByID)
-	// Java-path aliases
-	router.Get("/restaurants/onboarding/status", h.authSvc.AuthMiddleware(), h.RestaurantHandler.GetOnboardingStatus)
-	router.Post("/restaurants/onboarding/signup", h.authSvc.AuthMiddleware(), h.RestaurantHandler.OnboardingSignup)
-	router.Get("/reviews/menu-items/:menuItemId", h.ReviewHandler.GetMenuItemReviews)
-	router.Get("/reviews/order/:orderId", h.ReviewHandler.GetReviewsByOrder)
-	// Home aliases
-	router.Get("/home/feed", h.SearchHandler.GetFeed)
-	router.Get("/home/banners", h.PromotionHandler.ListPromoBanners)
-	router.Get("/home/campaigns", h.SearchHandler.ListPromotions)
-	router.Get("/home/trending", h.SearchHandler.GetFeed)
 
 	// Menu operations (Java MenuOpsController aliases)
 	menuItems := router.Group("/menu/items")

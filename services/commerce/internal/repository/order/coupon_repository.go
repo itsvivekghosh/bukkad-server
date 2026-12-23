@@ -3,7 +3,10 @@ package order
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
+
+	"github.com/jackc/pgx/v5"
 
 	order_domain "github.com/bhukkad/commerce/internal/domain/order"
 )
@@ -84,8 +87,8 @@ func (r *Repository) GetCouponByCode(ctx context.Context, code string) (*order_d
 	)
 
 	if err != nil {
-		if err == sql.ErrNoRows {
-			return nil, nil
+		if errors.Is(err, sql.ErrNoRows) || errors.Is(err, pgx.ErrNoRows) {
+			return nil, sql.ErrNoRows
 		}
 		return nil, err
 	}
@@ -195,14 +198,28 @@ func (r *Repository) ListCoupons(ctx context.Context, filter order_domain.Coupon
 	}
 
 	query += " ORDER BY created_at DESC"
+
+	if filter.CursorID > 0 {
+		query += fmt.Sprintf(" AND id < $%d", argIdx)
+		args = append(args, filter.CursorID)
+		argIdx++
+	}
+
 	if filter.Limit > 0 {
 		query += fmt.Sprintf(" LIMIT $%d", argIdx)
 		args = append(args, filter.Limit)
 		argIdx++
+	} else {
+		// Default limit to prevent unbounded queries
+		query += fmt.Sprintf(" LIMIT $%d", argIdx)
+		args = append(args, 100)
+		argIdx++
 	}
-	if filter.Offset > 0 {
+
+	if filter.Offset > 0 && filter.CursorID == 0 {
 		query += fmt.Sprintf(" OFFSET $%d", argIdx)
 		args = append(args, filter.Offset)
+		argIdx++
 	}
 
 	rows, err := r.db.Query(ctx, query, args...)

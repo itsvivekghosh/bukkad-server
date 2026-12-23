@@ -296,8 +296,8 @@ func NewLocalCache(maxSize int, defaultTTL time.Duration, onEvict func(key strin
 }
 
 func (c *LocalCache) Get(key string) (interface{}, bool) {
-	c.mu.RLock()
-	defer c.mu.RUnlock()
+	c.mu.Lock()
+	defer c.mu.Unlock()
 
 	entry, ok := c.items[key]
 	if !ok {

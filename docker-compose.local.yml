@@ -119,7 +119,7 @@ services:
   identity:
     build:
       context: .
-      dockerfile: services/identity/Dockerfile.local
+      dockerfile: services/identity/Dockerfile
     ports:
       - "8081:8080"
     environment:
@@ -147,7 +147,7 @@ services:
   gateway:
     build:
       context: .
-      dockerfile: services/gateway/Dockerfile.local
+      dockerfile: services/gateway/Dockerfile
     ports:
       - "8090:8000"
     environment:
@@ -173,7 +173,7 @@ services:
   auth:
     build:
       context: .
-      dockerfile: services/auth/Dockerfile.local
+      dockerfile: services/auth/Dockerfile
     ports:
       - "8080:8080"
     environment:
@@ -204,7 +204,7 @@ services:
   tenant:
     build:
       context: .
-      dockerfile: services/tenant/Dockerfile.local
+      dockerfile: services/tenant/Dockerfile
     ports:
       - "8086:8080"
     environment:

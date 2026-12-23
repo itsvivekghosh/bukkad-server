@@ -338,13 +338,32 @@ func (s *GatewayService) getOrCreateProxy(serviceName, targetURL string) *httput
 	return proxy
 }
 
+// StartHealthChecks starts periodic health checks for every registered
+// service. Existing rows loaded from the database don't get a health check
+// goroutine just by being registered, so their status would stay stale
+// (e.g. "unhealthy" after a restart) even when the service is up.
+func (s *GatewayService) StartHealthChecks(ctx context.Context) error {
+	services, err := s.repo.ListServices(ctx)
+	if err != nil {
+		return err
+	}
+	for i := range services {
+		s.startHealthCheck(services[i])
+	}
+	return nil
+}
+
 func (s *GatewayService) startHealthCheck(service *models.Service) {
 	if service.HealthPath == "" {
 		return
 	}
 
-	done := make(chan struct{})
 	s.healthCheckMu.Lock()
+	if _, exists := s.healthCheckDone[service.Name]; exists {
+		s.healthCheckMu.Unlock()
+		return
+	}
+	done := make(chan struct{})
 	s.healthCheckDone[service.Name] = done
 	s.healthCheckMu.Unlock()
 

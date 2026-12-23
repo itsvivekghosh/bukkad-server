@@ -19,24 +19,50 @@ var sharedTransport *http.Transport
 
 func init() {
 	sharedTransport = baseTransport()
-	if ca, cert, key := os.Getenv("MTLS_CA_FILE"), os.Getenv("MTLS_CERT_FILE"), os.Getenv("MTLS_KEY_FILE"); ca != "" && cert != "" && key != "" {
-		if mtls, err := security.NewMTLSTransport(security.MTLSConfig{
-			CAFile:     ca,
-			CertFile:   cert,
-			KeyFile:    key,
-			ServerName: os.Getenv("MTLS_SERVER_NAME"),
-		}); err == nil {
-			// Preserve pool tuning on the mTLS transport.
-			mtls.MaxIdleConns = sharedTransport.MaxIdleConns
-			mtls.MaxIdleConnsPerHost = sharedTransport.MaxIdleConnsPerHost
-			mtls.IdleConnTimeout = sharedTransport.IdleConnTimeout
-			mtls.TLSHandshakeTimeout = sharedTransport.TLSHandshakeTimeout
-			mtls.ExpectContinueTimeout = sharedTransport.ExpectContinueTimeout
-			mtls.MaxConnsPerHost = sharedTransport.MaxConnsPerHost
-			mtls.ResponseHeaderTimeout = sharedTransport.ResponseHeaderTimeout
-			sharedTransport = mtls
-		}
+
+	// mTLS is now mandatory by default for service-to-service communication.
+	// Set MTLS_DISABLED=true to disable (for development/testing only).
+	if os.Getenv("MTLS_DISABLED") == "true" {
+		// mTLS disabled - use plain transport with TLS 1.2 minimum
+		return
 	}
+
+	ca := os.Getenv("MTLS_CA_FILE")
+	cert := os.Getenv("MTLS_CERT_FILE")
+	key := os.Getenv("MTLS_KEY_FILE")
+
+	if ca == "" || cert == "" || key == "" {
+		// In production, mTLS is mandatory. Fail fast if not configured.
+		if os.Getenv("APP_ENV") == "production" || os.Getenv("APP_ENV") == "staging" {
+			panic("mTLS is required in production/staging. Set MTLS_CA_FILE, MTLS_CERT_FILE, MTLS_KEY_FILE or set MTLS_DISABLED=true for development")
+		}
+		// Development: fall back to plain transport with warning
+		return
+	}
+
+	mtls, err := security.NewMTLSTransport(security.MTLSConfig{
+		CAFile:     os.Getenv("MTLS_CA_FILE"),
+		CertFile:   os.Getenv("MTLS_CERT_FILE"),
+		KeyFile:    os.Getenv("MTLS_KEY_FILE"),
+		ServerName: os.Getenv("MTLS_SERVER_NAME"),
+	})
+	if err != nil {
+		if os.Getenv("APP_ENV") == "production" || os.Getenv("APP_ENV") == "staging" {
+			panic("failed to create mTLS transport: " + err.Error())
+		}
+		// Development: fall back to plain transport with warning
+		return
+	}
+	// Preserve pool tuning on the mTLS transport.
+	mtls.MaxIdleConns = sharedTransport.MaxIdleConns
+	mtls.MaxIdleConnsPerHost = sharedTransport.MaxIdleConnsPerHost
+	mtls.IdleConnTimeout = sharedTransport.IdleConnTimeout
+	mtls.TLSHandshakeTimeout = sharedTransport.TLSHandshakeTimeout
+	mtls.ExpectContinueTimeout = sharedTransport.ExpectContinueTimeout
+	mtls.MaxConnsPerHost = sharedTransport.MaxConnsPerHost
+	mtls.ResponseHeaderTimeout = sharedTransport.ResponseHeaderTimeout
+	mtls.MaxConnsPerHost = sharedTransport.MaxConnsPerHost
+	sharedTransport = mtls
 }
 
 func baseTransport() *http.Transport {

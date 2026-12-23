@@ -24,11 +24,19 @@ type User struct {
 }
 
 type UserRepository struct {
-	db *pgxpool.Pool
+	db       *pgxpool.Pool
+	readPool *pgxpool.Pool
 }
 
-func NewUserRepository(db *pgxpool.Pool) *UserRepository {
-	return &UserRepository{db: db}
+func NewUserRepository(db, readPool *pgxpool.Pool) *UserRepository {
+	return &UserRepository{db: db, readPool: readPool}
+}
+
+func (r *UserRepository) getReadDB() *pgxpool.Pool {
+	if r.readPool != nil {
+		return r.readPool
+	}
+	return r.db
 }
 
 func (r *UserRepository) Create(ctx context.Context, u *User) error {
@@ -42,7 +50,7 @@ func (r *UserRepository) Create(ctx context.Context, u *User) error {
 
 func (r *UserRepository) GetByEmail(ctx context.Context, email string) (*User, error) {
 	var u User
-	err := r.db.QueryRow(ctx, `
+	err := r.getReadDB().QueryRow(ctx, `
 		SELECT id, email, password_hash, full_name, phone, role, is_active, is_verified, totp_enabled, totp_secret, created_at, last_login_at
 		FROM users WHERE email = $1`, email).
 		Scan(&u.ID, &u.Email, &u.PasswordHash, &u.FullName, &u.Phone, &u.Role, &u.IsActive, &u.IsVerified, &u.TOTPEnabled, &u.TOTPSecret, &u.CreatedAt, &u.LastLoginAt)
@@ -54,7 +62,7 @@ func (r *UserRepository) GetByEmail(ctx context.Context, email string) (*User, e
 
 func (r *UserRepository) GetByID(ctx context.Context, id string) (*User, error) {
 	var u User
-	err := r.db.QueryRow(ctx, `
+	err := r.getReadDB().QueryRow(ctx, `
 		SELECT id, email, password_hash, full_name, phone, role, is_active, is_verified, totp_enabled, totp_secret, created_at, last_login_at
 		FROM users WHERE id = $1`, id).
 		Scan(&u.ID, &u.Email, &u.PasswordHash, &u.FullName, &u.Phone, &u.Role, &u.IsActive, &u.IsVerified, &u.TOTPEnabled, &u.TOTPSecret, &u.CreatedAt, &u.LastLoginAt)

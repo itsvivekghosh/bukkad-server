@@ -293,8 +293,8 @@ func (r *Repository) GetOrderByID(ctx context.Context, id int64) (*order_domain.
 		&o.RecipientName, &o.RecipientPhone, &o.CouponID, &o.Version, &o.IdempotencyKey,
 	)
 	if err != nil {
-		if err == sql.ErrNoRows {
-			return nil, nil
+		if errors.Is(err, sql.ErrNoRows) || errors.Is(err, pgx.ErrNoRows) {
+			return nil, sql.ErrNoRows
 		}
 		return nil, fmt.Errorf("failed to get order: %w", err)
 	}
@@ -388,6 +388,10 @@ func (r *Repository) GetOrderWithItems(ctx context.Context, id int64) (*order_do
 func (r *Repository) ListOrdersByCustomerOptimized(ctx context.Context, customerID int64, offset, limit int) ([]*order_domain.Order, error) {
 	ctx, cancel := r.withTimeout(ctx)
 	defer cancel()
+
+	if limit <= 0 {
+		limit = 100
+	}
 
 	query := `
 		SELECT id, customer_id, restaurant_id, COALESCE(status,''), total_amount, COALESCE(currency,''), created_at, updated_at,
@@ -503,14 +507,28 @@ func (r *Repository) ListOrders(ctx context.Context, filter order_domain.OrderFi
 	}
 
 	query += " ORDER BY created_at DESC"
+
+	if filter.CursorID > 0 {
+		query += fmt.Sprintf(" AND id < $%d", argIdx)
+		args = append(args, filter.CursorID)
+		argIdx++
+	}
+
 	if filter.Limit > 0 {
 		query += fmt.Sprintf(" LIMIT $%d", argIdx)
 		args = append(args, filter.Limit)
 		argIdx++
+	} else {
+		// Default limit to prevent unbounded queries
+		query += fmt.Sprintf(" LIMIT $%d", argIdx)
+		args = append(args, 100)
+		argIdx++
 	}
-	if filter.Offset > 0 {
+
+	if filter.Offset > 0 && filter.CursorID == 0 {
 		query += fmt.Sprintf(" OFFSET $%d", argIdx)
 		args = append(args, filter.Offset)
+		argIdx++
 	}
 
 	rows, err := r.getReadQuerier().Query(ctx, query, args...)
@@ -562,8 +580,8 @@ func (r *Repository) GetOrderByNumber(ctx context.Context, orderNumber string) (
 		&o.RecipientName, &o.RecipientPhone, &o.CouponID, &o.Version,
 	)
 	if err != nil {
-		if err == sql.ErrNoRows {
-			return nil, nil
+		if errors.Is(err, sql.ErrNoRows) || errors.Is(err, pgx.ErrNoRows) {
+			return nil, sql.ErrNoRows
 		}
 		return nil, fmt.Errorf("failed to get order by number: %w", err)
 	}

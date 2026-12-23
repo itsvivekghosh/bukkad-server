@@ -67,8 +67,8 @@ type Tenant struct {
 	Domain          *string        `gorm:"type:varchar(255);uniqueIndex:idx_tenant_domain" json:"domain,omitempty"`
 	LogoURL         *string        `gorm:"type:varchar(500)" json:"logo_url,omitempty"`
 	Status          TenantStatus   `gorm:"type:varchar(20);default:'pending';not null;index:idx_tenant_status" json:"status"`
-	Settings        StringMap          `gorm:"type:jsonb;default:'{}'" json:"settings"`
-	FeatureFlags    StringMap          `gorm:"type:jsonb;default:'{}'" json:"feature_flags"`
+	Settings        StringMap      `gorm:"type:jsonb;default:'{}'" json:"settings"`
+	FeatureFlags    StringMap      `gorm:"type:jsonb;default:'{}'" json:"feature_flags"`
 	BillingEmail    *string        `gorm:"type:varchar(255)" json:"billing_email,omitempty"`
 	TrialEndsAt     *time.Time     `gorm:"column:trial_ends_at" json:"trial_ends_at,omitempty"`
 	SubscriptionID  *string        `gorm:"type:varchar(100)" json:"subscription_id,omitempty"`

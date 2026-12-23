@@ -633,6 +633,10 @@ func TestRouteConfig_RegexRewritePatterns(t *testing.T) {
 				// Exact match
 				assert.True(t, re.MatchString("/api/v1/identity/login"), "regex %s should match /api/v1/identity/login", cfg.RegexRewrite)
 				assert.False(t, re.MatchString("/api/v1/identity/login/test"), "regex %s should not match /api/v1/identity/login/test", cfg.RegexRewrite)
+			} else if cfg.RegexRewrite == "^/api/v1/customers/[0-9]+/reorder/[0-9]+$" {
+				// Reorder route: matches /api/v1/customers/{id}/reorder/{id}
+				assert.True(t, re.MatchString("/api/v1/customers/123/reorder/456"), "regex %s should match /api/v1/customers/123/reorder/456", cfg.RegexRewrite)
+				assert.False(t, re.MatchString("/api/v1/customers/test"), "regex %s should not match /api/v1/customers/test", cfg.RegexRewrite)
 			} else {
 				// Regex with capture group
 				testPath := cfg.PathPrefix + "/test"

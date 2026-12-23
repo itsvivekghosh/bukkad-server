@@ -34,7 +34,7 @@ func SecurityHeadersMiddlewareWithConfig(cfg SecurityHeadersCfg) fiber.Handler {
 		c.Set("Content-Security-Policy", csp)
 		if cfg.EnableHSTS && cfg.HSTSMaxAge > 0 {
 			c.Set("Strict-Transport-Security",
-				fmt.Sprintf("max-age=%d; includeSubDomains", cfg.HSTSMaxAge))
+				fmt.Sprintf("max-age=%d; includeSubDomains; preload", cfg.HSTSMaxAge))
 		}
 		c.Set("Referrer-Policy", "strict-origin-when-cross-origin")
 		c.Set("Permissions-Policy",

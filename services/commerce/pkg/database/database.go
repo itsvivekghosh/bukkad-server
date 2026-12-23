@@ -260,6 +260,22 @@ func Migrate(p *Pool, migrationPath string) error {
 			expires_at TIMESTAMP,
 			created_at TIMESTAMP DEFAULT NOW()
 		)`,
+		`CREATE TABLE IF NOT EXISTS gift_cards (
+			id BIGSERIAL PRIMARY KEY,
+			code VARCHAR(100) UNIQUE NOT NULL,
+			balance DECIMAL(10,2) NOT NULL DEFAULT 0,
+			status VARCHAR(50) NOT NULL DEFAULT 'ACTIVE',
+			amount DECIMAL(10,2) NOT NULL DEFAULT 0,
+			purchased_by BIGINT,
+			recipient_email VARCHAR(255),
+			recipient_name VARCHAR(100),
+			message TEXT,
+			redeemed_by BIGINT,
+			redeemed_at TIMESTAMP WITH TIME ZONE,
+			created_at TIMESTAMP DEFAULT NOW(),
+			updated_at TIMESTAMP DEFAULT NOW(),
+			expires_at TIMESTAMP
+		)`,
 		// Create indexes
 		`CREATE INDEX IF NOT EXISTS idx_users_email ON users(email)`,
 		`CREATE INDEX IF NOT EXISTS idx_orders_customer_id ON orders(customer_id)`,
@@ -280,6 +296,40 @@ func Migrate(p *Pool, migrationPath string) error {
 			net_amount DECIMAL(15,2) NOT NULL DEFAULT 0,
 			status VARCHAR(50) NOT NULL DEFAULT 'PENDING',
 			created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW()
+		)`,
+		`CREATE TABLE IF NOT EXISTS gift_cards (
+			id BIGSERIAL PRIMARY KEY,
+			code VARCHAR(100) UNIQUE NOT NULL,
+			balance DECIMAL(10,2) NOT NULL DEFAULT 0,
+			status VARCHAR(50) NOT NULL DEFAULT 'ACTIVE',
+			amount DECIMAL(10,2) NOT NULL DEFAULT 0,
+			purchased_by BIGINT,
+			recipient_email VARCHAR(255),
+			recipient_name VARCHAR(100),
+			message TEXT,
+			redeemed_by BIGINT,
+			redeemed_at TIMESTAMP WITH TIME ZONE,
+			created_at TIMESTAMP DEFAULT NOW(),
+			updated_at TIMESTAMP DEFAULT NOW(),
+			expires_at TIMESTAMP
+		)`,
+		`CREATE TABLE IF NOT EXISTS delivery_zones (
+			id BIGSERIAL PRIMARY KEY,
+			name VARCHAR(255) NOT NULL,
+			center_lat DOUBLE PRECISION NOT NULL,
+			center_lng DOUBLE PRECISION NOT NULL,
+			radius_km DOUBLE PRECISION NOT NULL,
+			delivery_fee DECIMAL(10,2) DEFAULT 0,
+			is_active BOOLEAN DEFAULT TRUE,
+			created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW()
+		)`,
+		`CREATE TABLE IF NOT EXISTS dunning_runs (
+			id BIGSERIAL PRIMARY KEY,
+			payment_id BIGINT NOT NULL,
+			attempt INT NOT NULL DEFAULT 1,
+			status VARCHAR(50) NOT NULL DEFAULT 'PENDING',
+			scheduled_at TIMESTAMP WITH TIME ZONE,
+			created_at TIMESTAMP DEFAULT NOW()
 		)`,
 		`ALTER TABLE gift_cards ADD COLUMN IF NOT EXISTS redeemed_at TIMESTAMP WITH TIME ZONE`,
 		`ALTER TABLE gift_cards ADD COLUMN IF NOT EXISTS updated_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()`,

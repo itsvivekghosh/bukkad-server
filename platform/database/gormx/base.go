@@ -17,6 +17,15 @@ type BaseModel struct {
 	Version   int            `gorm:"default:0" json:"version"` // Optimistic locking
 }
 
+// BigIntBaseModel embeds common fields for all entities using bigint ID
+type BigIntBaseModel struct {
+	ID        int64          `gorm:"primaryKey;autoIncrement" json:"id"`
+	CreatedAt time.Time      `gorm:"autoCreateTime;not null;index" json:"created_at"`
+	UpdatedAt time.Time      `gorm:"autoUpdateTime;not null" json:"updated_at"`
+	DeletedAt gorm.DeletedAt `gorm:"index" json:"-"`
+	Version   int            `gorm:"default:0" json:"version"` // Optimistic locking
+}
+
 // BaseRepository provides common repository operations
 type BaseRepository[T any] struct {
 	db *gorm.DB
@@ -36,11 +45,21 @@ func (r *BaseRepository[T]) GetByID(ctx context.Context, id uuid.UUID) (*T, erro
 	return &entity, err
 }
 
+func (r *BaseRepository[T]) GetByIDInt64(ctx context.Context, id int64) (*T, error) {
+	var entity T
+	err := r.db.WithContext(ctx).First(&entity, "id = ?", id).Error
+	return &entity, err
+}
+
 func (r *BaseRepository[T]) Update(ctx context.Context, entity *T) error {
 	return r.db.WithContext(ctx).Save(entity).Error
 }
 
 func (r *BaseRepository[T]) Delete(ctx context.Context, id uuid.UUID) error {
+	return r.db.WithContext(ctx).Delete(new(T), "id = ?", id).Error
+}
+
+func (r *BaseRepository[T]) DeleteInt64(ctx context.Context, id int64) error {
 	return r.db.WithContext(ctx).Delete(new(T), "id = ?", id).Error
 }
 

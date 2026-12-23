@@ -143,6 +143,7 @@ func TestRepositories_ClosedPoolErrors(t *testing.T) {
 	ctx := context.Background()
 	pool := closedPool(t)
 	uid := uuid.New()
+	uidBigInt := int64(1)
 
 	user := NewUserRepository(pool)
 	_, _, err := user.ListUsers(ctx, 0, 10)
@@ -187,13 +188,13 @@ func TestRepositories_ClosedPoolErrors(t *testing.T) {
 	assert.Error(t, user.EraseUserData(ctx, uid))
 
 	rt := NewRefreshTokenRepository(pool)
-	tok := &model.RefreshToken{UserID: uid, Token: "abc", ExpiresAt: time.Now().Add(time.Hour)}
+	tok := &model.RefreshToken{UserID: uidBigInt, Token: "abc", ExpiresAt: time.Now().Add(time.Hour)}
 	assert.Error(t, rt.Create(ctx, tok))
 	assert.NotEqual(t, uuid.Nil, tok.ID)
 	_, err = rt.GetByToken(ctx, "abc")
 	assert.Error(t, err)
 	assert.Error(t, rt.Revoke(ctx, "abc"))
-	assert.Error(t, rt.RevokeAllForUser(ctx, uid))
+	assert.Error(t, rt.RevokeAllForUser(ctx, uidBigInt))
 	_, err = rt.DeleteExpired(ctx)
 	assert.Error(t, err)
 	_, err = rt.DeleteRevoked(ctx, time.Now())
@@ -260,7 +261,7 @@ func TestRepositories_ClosedPoolErrors(t *testing.T) {
 	assert.Error(t, err)
 	_, err = plat.GetMembershipPlans(ctx)
 	assert.Error(t, err)
-	assert.Error(t, plat.SubscribeUser(ctx, &model.UserSubscription{ID: uuid.New(), UserID: uid, PlanID: "basic", Status: "ACTIVE"}))
+	assert.Error(t, plat.SubscribeUser(ctx, &model.UserSubscription{ID: uuid.New(), UserID: uidBigInt, PlanID: "basic", Status: "ACTIVE"}))
 
 	ten := NewTenantRepository(pool)
 	_, err = ten.GetTenantByDomain(ctx, "x.example.com")

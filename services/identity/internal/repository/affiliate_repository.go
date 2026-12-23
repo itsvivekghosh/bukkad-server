@@ -127,8 +127,10 @@ func (r *AffiliateRepository) GetAffiliateCodeByCode(ctx context.Context, code s
 func (r *AffiliateRepository) GetAffiliateCodeByUserID(ctx context.Context, userID uuid.UUID) (*model.AffiliateCode, error) {
 	var c model.AffiliateCode
 	queryErr := r.db.QueryRow(ctx,
-		`SELECT id, user_id, code, name, commission_rate, is_active, total_referrals, total_earnings, created_at
-		 FROM affiliate_codes WHERE user_id = $1 AND is_active = true`, userID).
+		`SELECT c.id, u.id_uuid, c.code, c.name, c.commission_rate, c.is_active, c.total_referrals, c.total_earnings, c.created_at
+		 FROM affiliate_codes c
+		 JOIN users u ON u.id = c.user_id
+		 WHERE c.user_id = (SELECT id FROM users WHERE id_uuid = $1) AND c.is_active = true`, userID).
 		Scan(&c.ID, &c.UserID, &c.Code, &c.Name, &c.CommissionRate, &c.IsActive, &c.TotalReferrals, &c.TotalEarnings, &c.CreatedAt)
 	if queryErr != nil {
 		return nil, queryErr

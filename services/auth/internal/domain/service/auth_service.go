@@ -572,9 +572,10 @@ func (s *authService) generateAuthResponse(ctx context.Context, user *entity.Use
 	}
 
 	// Store session
-	sessionTenantID := uuid.Nil
+	var sessionTenantID *uuid.UUID
 	if user.TenantID != nil {
-		sessionTenantID = *user.TenantID
+		tenantID := *user.TenantID
+		sessionTenantID = &tenantID
 	}
 	session := &entity.Session{
 		UserID:       user.ID,

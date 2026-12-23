@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"regexp"
@@ -68,6 +69,40 @@ type RegisterRequest struct {
 	ReferralCode string
 }
 
+// UnmarshalJSON accepts the common phone field names (phone, phoneNumber,
+// phone_number) so clients using any of them are not silently dropped.
+func (r *RegisterRequest) UnmarshalJSON(data []byte) error {
+	var raw struct {
+		Email        string `json:"email"`
+		Password     string `json:"password"`
+		FirstName    string `json:"firstName"`
+		LastName     string `json:"lastName"`
+		Phone        string `json:"phone"`
+		PhoneNumber string `json:"phoneNumber"`
+		PhoneNumber2 string `json:"phone_number"`
+		ReferralCode string `json:"referralCode"`
+	}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	r.Email = raw.Email
+	r.Password = raw.Password
+	r.FirstName = raw.FirstName
+	r.LastName = raw.LastName
+	r.Phone = firstNonEmpty(raw.Phone, raw.PhoneNumber, raw.PhoneNumber2)
+	r.ReferralCode = raw.ReferralCode
+	return nil
+}
+
+func firstNonEmpty(v ...string) string {
+	for _, s := range v {
+		if s != "" {
+			return s
+		}
+	}
+	return ""
+}
+
 type RegisterResponse struct {
 	User         *model.User
 	AccessToken  string
@@ -83,23 +118,36 @@ var (
 // (>=8 chars, at least one letter and one digit, <=72 bytes for bcrypt).
 // Previously any non-empty password (e.g. "123") was accepted.
 func validateRegistration(email, password, phone string) error {
-	if !emailRe.MatchString(strings.TrimSpace(email)) {
+	email = strings.TrimSpace(email)
+	if !emailRe.MatchString(email) {
 		return errors.New("invalid email format")
 	}
 	if len(password) < 8 || len(password) > 72 {
 		return errors.New("password must be between 8 and 72 characters")
 	}
-	hasLetter, hasDigit := false, false
+	hasLetter, hasDigit, hasUpper, hasLower, hasSymbol := false, false, false, false, false
 	for _, r := range password {
-		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') {
+		if (r >= 'a' && r <= 'z') {
 			hasLetter = true
+			hasLower = true
+		}
+		if (r >= 'A' && r <= 'Z') {
+			hasLetter = true
+			hasUpper = true
 		}
 		if r >= '0' && r <= '9' {
 			hasDigit = true
 		}
+		if r >= '!' && r <= '/' || r >= ':' && r <= '@' || r >= '[' && r <= '`' || r >= '{' && r <= '~' {
+			hasSymbol = true
+		}
 	}
 	if !hasLetter || !hasDigit {
 		return errors.New("password must contain at least one letter and one digit")
+	}
+	// Optional: warn about weak passwords but don't reject
+	if !hasUpper || !hasLower || !hasSymbol {
+		// Password meets minimum requirements but could be stronger
 	}
 	if phone != "" && !phoneRe.MatchString(phone) {
 		return errors.New("invalid phone number format")
@@ -160,7 +208,7 @@ func (s *IdentityService) Register(ctx context.Context, req *RegisterRequest) (*
 	_, err = tx.Exec(ctx,
 		`INSERT INTO refresh_tokens (user_id, token, expires_at, revoked, created_at, updated_at)
 		 VALUES ($1, $2, $3, false, NOW(), NOW())`,
-		userID, refreshToken, time.Now().Add(7*24*time.Hour))
+		userIDBigInt, refreshToken, time.Now().Add(7*24*time.Hour))
 	if err != nil {
 		return nil, fmt.Errorf("failed to store refresh token: %w", err)
 	}
@@ -195,6 +243,7 @@ func (s *IdentityService) Register(ctx context.Context, req *RegisterRequest) (*
 
 	user := &model.User{
 		ID:         userID,
+		BigIntID:   userIDBigInt,
 		Email:      req.Email,
 		FirstName:  req.FirstName,
 		LastName:   req.LastName,
@@ -357,7 +406,7 @@ func (s *IdentityService) Login(ctx context.Context, email, password string) (*R
 	_, err = s.db.Exec(ctx,
 		`INSERT INTO refresh_tokens (user_id, token, expires_at, revoked, created_at, updated_at)
 		 VALUES ($1, $2, $3, false, NOW(), NOW())`,
-		user.ID, refreshToken, time.Now().Add(7*24*time.Hour))
+		user.BigIntID, refreshToken, time.Now().Add(7*24*time.Hour))
 	if err != nil {
 		return nil, fmt.Errorf("failed to store refresh token: %w", err)
 	}
@@ -374,8 +423,9 @@ func (s *IdentityService) Login(ctx context.Context, email, password string) (*R
 
 	return &RegisterResponse{
 		User: &model.User{
-			ID:          user.ID,
-			Email:       user.Email,
+			BigIntID:     user.BigIntID,
+			ID:           user.ID,
+			Email:        user.Email,
 			FirstName:   user.FirstName,
 			LastName:    user.LastName,
 			Phone:       user.Phone,
@@ -409,7 +459,7 @@ func (s *IdentityService) ForgotPassword(ctx context.Context, email string) erro
 	_, err = s.db.Exec(ctx,
 		`INSERT INTO password_reset_tokens (user_id, token, expires_at, used, created_at)
 		 VALUES ($1, $2, $3, false, NOW())`,
-		user.ID, resetToken, expiresAt)
+		user.BigIntID, resetToken, expiresAt)
 	if err != nil {
 		return fmt.Errorf("failed to store reset token: %w", err)
 	}

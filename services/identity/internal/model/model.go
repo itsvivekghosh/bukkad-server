@@ -74,20 +74,20 @@ type ReferralStats struct {
 }
 
 type User struct {
-	ID           uuid.UUID `json:"id"`
-	BigIntID     int64     `json:"-"`
-	Email        string    `json:"email"`
-	FirstName    string    `json:"first_name"`
-	LastName     string    `json:"last_name"`
-	Phone        string    `json:"phone"`
-	PasswordHash string    `json:"-"`
-	IsActive     bool      `json:"is_active"`
-	IsVerified   bool      `json:"is_verified"`
-	MFAEnabled   bool      `json:"mfa_enabled"`
-	Roles        []string  `json:"roles"`
-	Permissions  []string  `json:"permissions"`
-	CreatedAt    time.Time `json:"created_at"`
-	UpdatedAt    time.Time `json:"updated_at"`
+	BigIntID int64     `json:"id" gorm:"column:id;primaryKey;autoIncrement"`
+	ID       uuid.UUID `json:"id_uuid" gorm:"column:id_uuid;type:uuid;uniqueIndex;not null"`
+	Email    string    `json:"email"`
+	FirstName string   `json:"first_name"`
+	LastName string    `json:"last_name"`
+	Phone    string    `json:"phone"`
+	PasswordHash string `json:"-"`
+	IsActive bool      `json:"is_active"`
+	IsVerified bool    `json:"is_verified"`
+	MFAEnabled bool    `json:"mfa_enabled"`
+	Roles    []string  `json:"roles"`
+	Permissions []string `json:"permissions"`
+	CreatedAt time.Time `json:"created_at"`
+	UpdatedAt time.Time `json:"updated_at"`
 }
 
 type UserDetails struct {
@@ -216,7 +216,7 @@ type TotpStatus struct {
 
 type RefreshToken struct {
 	ID        uuid.UUID `json:"id"`
-	UserID    uuid.UUID `json:"user_id"`
+	UserID    int64     `json:"user_id"`
 	Token     string    `json:"token"`
 	ExpiresAt time.Time `json:"expires_at"`
 	Revoked   bool      `json:"revoked"`
@@ -341,7 +341,7 @@ var (
 // UserSubscription represents a user's membership subscription.
 type UserSubscription struct {
 	ID        uuid.UUID `json:"id"`
-	UserID    uuid.UUID `json:"user_id"`
+	UserID    int64     `json:"user_id"`
 	PlanID    string    `json:"plan_id"`
 	Status    string    `json:"status"`
 	CreatedAt time.Time `json:"created_at"`

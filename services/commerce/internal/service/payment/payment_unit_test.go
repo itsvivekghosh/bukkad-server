@@ -27,7 +27,7 @@ func TestPaymentService_ValidationBeforeDB(t *testing.T) {
 	os.Setenv("APP_ENV", "test")
 	defer os.Unsetenv("APP_ENV")
 	
-	svc := NewService(nil, nil, nil)
+	svc := NewService(nil, nil, nil, nil)
 	ctx := context.Background()
 	cases := []struct {
 		name string
@@ -127,7 +127,7 @@ func TestPaymentService_NewServiceWiring(t *testing.T) {
 	// Set test env first to allow test webhook secret
 	t.Setenv("APP_ENV", "test")
 	
-	svc := NewService(nil, nil, nil)
+	svc := NewService(nil, nil, nil, nil)
 	assert.NotNil(t, svc.disputeService)
 	assert.NotNil(t, svc.dunningService)
 	assert.NotNil(t, svc.settlementService)
@@ -137,11 +137,11 @@ func TestPaymentService_NewServiceWiring(t *testing.T) {
 	// test mode secret when APP_ENV=test
 	assert.Equal(t, "test-webhook-secret", svc.webhookService.secretKey)
 	t.Setenv("PAYMENT_WEBHOOK_SECRET", "prod-secret")
-	svc2 := NewService(nil, nil, nil)
+	svc2 := NewService(nil, nil, nil, nil)
 	assert.Equal(t, "prod-secret", svc2.webhookService.secretKey)
 	t.Setenv("APP_ENV", "production")
 	t.Setenv("PAYMENT_WEBHOOK_SECRET", "")
 	// In production, missing secret should panic - can't test directly
-	// svc3 := NewService(nil, nil, nil) // would panic
+	// svc3 := NewService(nil, nil, nil, nil) // would panic
 	_ = time.Now
 }

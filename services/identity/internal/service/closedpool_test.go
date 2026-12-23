@@ -497,21 +497,21 @@ func TestRefreshTokenService_ClosedPool(t *testing.T) {
 	ctx := context.Background()
 	pool := closedPool(t)
 	svc := NewRefreshTokenService(repository.NewRefreshTokenRepository(pool), nil, pool)
-	uid := uuid.New()
+	uidBigInt := int64(1)
 
-	_, err := svc.CreateRefreshToken(ctx, uid)
+	_, err := svc.CreateRefreshToken(ctx, uidBigInt)
 	assert.Error(t, err)
 	_, err = svc.ValidateRefreshToken(ctx, "tok")
 	assert.Error(t, err)
 	assert.Error(t, svc.RevokeRefreshToken(ctx, "tok"))
-	assert.Error(t, svc.RevokeAllForUser(ctx, uid))
-	assert.Error(t, svc.RotateRefreshToken(ctx, uid, "newtok"))
+	assert.Error(t, svc.RevokeAllForUser(ctx, uidBigInt))
+	assert.Error(t, svc.RotateRefreshToken(ctx, uidBigInt, "newtok"))
 	_, err = svc.CleanupExpiredTokens(ctx)
 	assert.Error(t, err)
 
 	// Cache-nil epoch helpers are no-ops.
-	assert.NoError(t, svc.revokeAccessEpoch(ctx, uid))
-	epoch, err := svc.GetAccessEpoch(ctx, uid)
+	assert.NoError(t, svc.revokeAccessEpoch(ctx, uidBigInt))
+	epoch, err := svc.GetAccessEpoch(ctx, uidBigInt)
 	assert.NoError(t, err)
 	assert.Equal(t, int64(0), epoch)
 }
@@ -521,7 +521,7 @@ func TestRefreshTokenService_ClosedPool(t *testing.T) {
 func TestUserService_ValidationAndClosedPool(t *testing.T) {
 	ctx := context.Background()
 	pool := closedPool(t)
-	svc := NewUserService(repository.NewUserRepository(pool))
+	svc := NewUserService(repository.NewUserRepository(pool), pool)
 	uid := uuid.New()
 
 	users, total, err := svc.ListUsers(ctx, -5, 0) // clamped, then DB error
@@ -596,7 +596,7 @@ func TestValidateAddress(t *testing.T) {
 func TestPlatformService_DefaultsAndValidation(t *testing.T) {
 	ctx := context.Background()
 	pool := closedPool(t)
-	svc := NewPlatformService(repository.NewPlatformRepository(pool), repository.NewTenantRepository(pool))
+	svc := NewPlatformService(repository.NewPlatformRepository(pool), repository.NewTenantRepository(pool), pool)
 
 	_, err := svc.CreateCity(ctx, "  ")
 	assert.Error(t, err)
@@ -638,7 +638,7 @@ func TestPlatformService_DefaultsAndValidation(t *testing.T) {
 	assert.Len(t, plans, 3)
 
 	// Nil platform repo also yields defaults and allows subscribe.
-	svcNil := NewPlatformService(nil, repository.NewTenantRepository(pool))
+	svcNil := NewPlatformService(nil, repository.NewTenantRepository(pool), pool)
 	plans, err = svcNil.GetMembershipPlans(ctx)
 	require.NoError(t, err)
 	assert.Len(t, plans, 3)
@@ -1149,7 +1149,7 @@ func TestIdentityService_JWTServiceIntegration(t *testing.T) {
 func TestPlatformService_GetPlatformCities(t *testing.T) {
 	ctx := context.Background()
 	pool := closedPool(t)
-	svc := NewPlatformService(repository.NewPlatformRepository(pool), repository.NewTenantRepository(pool))
+	svc := NewPlatformService(repository.NewPlatformRepository(pool), repository.NewTenantRepository(pool), pool)
 	
 	_, err := svc.GetPlatformCities(ctx)
 	assert.Error(t, err) // closed pool
@@ -1159,14 +1159,14 @@ func TestPlatformService_CreateCity_Validation(t *testing.T) {
 	ctx := context.Background()
 	
 	// Empty name - validation happens before repo call
-	svc := NewPlatformService(nil, nil)
+	svc := NewPlatformService(nil, nil, nil)
 	_, err := svc.CreateCity(ctx, "  ")
 	assert.Error(t, err)
 	assert.Contains(t, err.Error(), "city name is required")
 	
 	// Valid name - use closed pool to test repo error
 	pool := closedPool(t)
-	svc = NewPlatformService(repository.NewPlatformRepository(pool), nil)
+	svc = NewPlatformService(repository.NewPlatformRepository(pool), nil, pool)
 	_, err = svc.CreateCity(ctx, "Springfield")
 	assert.Error(t, err) // closed pool
 }
@@ -1174,7 +1174,7 @@ func TestPlatformService_CreateCity_Validation(t *testing.T) {
 func TestPlatformService_DeleteCity(t *testing.T) {
 	ctx := context.Background()
 	pool := closedPool(t)
-	svc := NewPlatformService(repository.NewPlatformRepository(pool), nil)
+	svc := NewPlatformService(repository.NewPlatformRepository(pool), nil, pool)
 	
 	err := svc.DeleteCity(ctx, uuid.NewString())
 	assert.Error(t, err) // closed pool
@@ -1183,7 +1183,7 @@ func TestPlatformService_DeleteCity(t *testing.T) {
 func TestPlatformService_GetTenantByDomain(t *testing.T) {
 	ctx := context.Background()
 	pool := closedPool(t)
-	svc := NewPlatformService(repository.NewPlatformRepository(pool), repository.NewTenantRepository(pool))
+	svc := NewPlatformService(repository.NewPlatformRepository(pool), repository.NewTenantRepository(pool), pool)
 	
 	_, err := svc.GetTenantByDomain(ctx, "x.com")
 	assert.Error(t, err)
@@ -1192,7 +1192,7 @@ func TestPlatformService_GetTenantByDomain(t *testing.T) {
 func TestPlatformService_VerifyTenantDomain(t *testing.T) {
 	ctx := context.Background()
 	pool := closedPool(t)
-	svc := NewPlatformService(repository.NewPlatformRepository(pool), repository.NewTenantRepository(pool))
+	svc := NewPlatformService(repository.NewPlatformRepository(pool), repository.NewTenantRepository(pool), pool)
 	
 	// Invalid UUID
 	ok, err := svc.VerifyTenantDomain(ctx, "bad-uuid", "x.com")
@@ -1207,7 +1207,7 @@ func TestPlatformService_VerifyTenantDomain(t *testing.T) {
 func TestPlatformService_TenantFeatures(t *testing.T) {
 	ctx := context.Background()
 	pool := closedPool(t)
-	svc := NewPlatformService(repository.NewPlatformRepository(pool), repository.NewTenantRepository(pool))
+	svc := NewPlatformService(repository.NewPlatformRepository(pool), repository.NewTenantRepository(pool), pool)
 	
 	_, err := svc.GetTenantFeature(ctx, uuid.NewString(), "f")
 	assert.Error(t, err)
@@ -1219,7 +1219,7 @@ func TestPlatformService_TenantFeatures(t *testing.T) {
 func TestPlatformService_CreateTenant(t *testing.T) {
 	ctx := context.Background()
 	pool := closedPool(t)
-	svc := NewPlatformService(repository.NewPlatformRepository(pool), repository.NewTenantRepository(pool))
+	svc := NewPlatformService(repository.NewPlatformRepository(pool), repository.NewTenantRepository(pool), pool)
 	
 	_, err := svc.CreateTenant(ctx, &model.CreateTenantRequest{Name: "Acme Inc", Domain: "acme.com", Enabled: true})
 	assert.Error(t, err) // closed pool, but slug/status built first
@@ -1228,7 +1228,7 @@ func TestPlatformService_CreateTenant(t *testing.T) {
 func TestPlatformService_GetTenantByID(t *testing.T) {
 	ctx := context.Background()
 	pool := closedPool(t)
-	svc := NewPlatformService(repository.NewPlatformRepository(pool), repository.NewTenantRepository(pool))
+	svc := NewPlatformService(repository.NewPlatformRepository(pool), repository.NewTenantRepository(pool), pool)
 	
 	_, err := svc.GetTenantByID(ctx, uuid.New())
 	assert.Error(t, err)
@@ -1237,7 +1237,7 @@ func TestPlatformService_GetTenantByID(t *testing.T) {
 func TestPlatformService_UpdateTenant(t *testing.T) {
 	ctx := context.Background()
 	pool := closedPool(t)
-	svc := NewPlatformService(repository.NewPlatformRepository(pool), repository.NewTenantRepository(pool))
+	svc := NewPlatformService(repository.NewPlatformRepository(pool), repository.NewTenantRepository(pool), pool)
 	
 	_, err := svc.UpdateTenant(ctx, uuid.New(), &model.UpdateTenantRequest{})
 	assert.Error(t, err)
@@ -1246,7 +1246,7 @@ func TestPlatformService_UpdateTenant(t *testing.T) {
 func TestPlatformService_DeleteTenant(t *testing.T) {
 	ctx := context.Background()
 	pool := closedPool(t)
-	svc := NewPlatformService(repository.NewPlatformRepository(pool), repository.NewTenantRepository(pool))
+	svc := NewPlatformService(repository.NewPlatformRepository(pool), repository.NewTenantRepository(pool), pool)
 	
 	assert.Error(t, svc.DeleteTenant(ctx, uuid.New()))
 }
@@ -1254,7 +1254,7 @@ func TestPlatformService_DeleteTenant(t *testing.T) {
 func TestPlatformService_ListTenants(t *testing.T) {
 	ctx := context.Background()
 	pool := closedPool(t)
-	svc := NewPlatformService(repository.NewPlatformRepository(pool), repository.NewTenantRepository(pool))
+	svc := NewPlatformService(repository.NewPlatformRepository(pool), repository.NewTenantRepository(pool), pool)
 	
 	_, err := svc.ListTenants(ctx)
 	assert.Error(t, err)
@@ -1264,7 +1264,7 @@ func TestPlatformService_GetMembershipPlans(t *testing.T) {
 	ctx := context.Background()
 	
 	// With nil platform repo - returns defaults
-	svcNil := NewPlatformService(nil, nil)
+	svcNil := NewPlatformService(nil, nil, nil)
 	plans, err := svcNil.GetMembershipPlans(ctx)
 	require.NoError(t, err)
 	assert.Len(t, plans, 3)
@@ -1274,7 +1274,7 @@ func TestPlatformService_GetMembershipPlans(t *testing.T) {
 	
 	// With closed pool - falls back to defaults
 	pool := closedPool(t)
-	svc := NewPlatformService(repository.NewPlatformRepository(pool), nil)
+	svc := NewPlatformService(repository.NewPlatformRepository(pool), nil, pool)
 	plans, err = svc.GetMembershipPlans(ctx)
 	require.NoError(t, err)
 	assert.Len(t, plans, 3)
@@ -1284,7 +1284,7 @@ func TestPlatformService_SubscribeMembership(t *testing.T) {
 	ctx := context.Background()
 	
 	// Nil platform repo - defaults work, subscription succeeds (no DB persist)
-	svcNil := NewPlatformService(nil, nil)
+	svcNil := NewPlatformService(nil, nil, nil)
 	sub, err := svcNil.SubscribeMembership(ctx, uuid.New(), "premium")
 	require.NoError(t, err)
 	assert.Equal(t, "ACTIVE", sub.Status)
@@ -1297,7 +1297,7 @@ func TestPlatformService_SubscribeMembership(t *testing.T) {
 	
 	// With closed pool - DB error on insert
 	pool := closedPool(t)
-	svc := NewPlatformService(repository.NewPlatformRepository(pool), nil)
+	svc := NewPlatformService(repository.NewPlatformRepository(pool), nil, pool)
 	_, err = svc.SubscribeMembership(ctx, uuid.New(), "basic")
 	assert.Error(t, err)
 }

@@ -43,6 +43,7 @@ type mockUserServiceForSelfHandler struct {
 	deactivateDeviceTokenFunc    func(ctx context.Context, userID uuid.UUID, token string) error
 	deleteDeviceTokenFunc        func(ctx context.Context, userID uuid.UUID, token string) error
 	getAddressByIDFunc           func(ctx context.Context, userID, addressID uuid.UUID) (*model.Address, error)
+	getUserBigIntIDFunc          func(ctx context.Context, userID uuid.UUID) (int64, error)
 }
 
 func (m *mockUserServiceForSelfHandler) GetUserByID(ctx context.Context, id string) (*model.User, error) {
@@ -57,6 +58,13 @@ func (m *mockUserServiceForSelfHandler) UpdateUserProfile(ctx context.Context, u
 		return m.updateUserProfileFunc(ctx, userID, firstName, lastName, phone)
 	}
 	return nil
+}
+
+func (m *mockUserServiceForSelfHandler) GetUserBigIntID(ctx context.Context, userID uuid.UUID) (int64, error) {
+	if m.getUserBigIntIDFunc != nil {
+		return m.getUserBigIntIDFunc(ctx, userID)
+	}
+	return 0, nil
 }
 
 func (m *mockUserServiceForSelfHandler) GetAddresses(ctx context.Context, userID uuid.UUID) ([]*model.Address, error) {
@@ -386,11 +394,11 @@ func (m *mockComplianceServiceForSelfHandler) ExportCompliance(ctx context.Conte
 
 type mockRefreshTokenServiceForSelfHandler struct {
 	validateRefreshTokenFunc func(ctx context.Context, tokenString string) (*model.RefreshToken, error)
-	rotateRefreshTokenFunc   func(ctx context.Context, userID uuid.UUID, newToken string) error
-	revokeAllForUserFunc     func(ctx context.Context, userID uuid.UUID) error
+	rotateRefreshTokenFunc   func(ctx context.Context, userID int64, newToken string) error
+	revokeAllForUserFunc     func(ctx context.Context, userID int64) error
 	cleanupExpiredTokensFunc func(ctx context.Context) (int64, error)
-	getAccessEpochFunc       func(ctx context.Context, userID uuid.UUID) (int64, error)
-	createRefreshTokenFunc   func(ctx context.Context, userID uuid.UUID) (string, error)
+	getAccessEpochFunc       func(ctx context.Context, userID int64) (int64, error)
+	createRefreshTokenFunc   func(ctx context.Context, userID int64) (string, error)
 	revokeRefreshTokenFunc   func(ctx context.Context, tokenString string) error
 }
 
@@ -401,14 +409,14 @@ func (m *mockRefreshTokenServiceForSelfHandler) ValidateRefreshToken(ctx context
 	return nil, nil
 }
 
-func (m *mockRefreshTokenServiceForSelfHandler) RotateRefreshToken(ctx context.Context, userID uuid.UUID, newToken string) error {
+func (m *mockRefreshTokenServiceForSelfHandler) RotateRefreshToken(ctx context.Context, userID int64, newToken string) error {
 	if m.rotateRefreshTokenFunc != nil {
 		return m.rotateRefreshTokenFunc(ctx, userID, newToken)
 	}
 	return nil
 }
 
-func (m *mockRefreshTokenServiceForSelfHandler) RevokeAllForUser(ctx context.Context, userID uuid.UUID) error {
+func (m *mockRefreshTokenServiceForSelfHandler) RevokeAllForUser(ctx context.Context, userID int64) error {
 	if m.revokeAllForUserFunc != nil {
 		return m.revokeAllForUserFunc(ctx, userID)
 	}
@@ -422,14 +430,14 @@ func (m *mockRefreshTokenServiceForSelfHandler) CleanupExpiredTokens(ctx context
 	return 0, nil
 }
 
-func (m *mockRefreshTokenServiceForSelfHandler) GetAccessEpoch(ctx context.Context, userID uuid.UUID) (int64, error) {
+func (m *mockRefreshTokenServiceForSelfHandler) GetAccessEpoch(ctx context.Context, userID int64) (int64, error) {
 	if m.getAccessEpochFunc != nil {
 		return m.getAccessEpochFunc(ctx, userID)
 	}
 	return 0, nil
 }
 
-func (m *mockRefreshTokenServiceForSelfHandler) CreateRefreshToken(ctx context.Context, userID uuid.UUID) (string, error) {
+func (m *mockRefreshTokenServiceForSelfHandler) CreateRefreshToken(ctx context.Context, userID int64) (string, error) {
 	if m.createRefreshTokenFunc != nil {
 		return m.createRefreshTokenFunc(ctx, userID)
 	}

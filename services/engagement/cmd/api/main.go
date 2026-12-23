@@ -50,7 +50,8 @@ func main() {
 	log := logger.New(logger.Config{
 		Level:       logger.LevelInfo,
 		Format:      "json",
-		Output:      "stdout",
+		Output:      "file",
+		LogDir:      os.Getenv("LOG_DIR"),
 		ServiceName: "engagement-service",
 	})
 	defer log.Shutdown()
@@ -295,6 +296,9 @@ func main() {
 		}
 		return c.JSON(fiber.Map{"status": "ready"})
 	})
+	app.Get("/health/ping", func(c *fiber.Ctx) error {
+		return c.JSON(fiber.Map{"status": "ok"})
+	})
 
 	// Register all routes
 	api := app.Group("/api/v1")
@@ -390,9 +394,10 @@ func main() {
 		return c.JSON(fiber.Map{"user_id": userID, "points": points})
 	})
 
+
 	go func() {
-		log.InfoContext(ctx, "starting engagement service", "port", "8104")
-		if err := app.Listen(":8104"); err != nil {
+		log.InfoContext(ctx, "starting engagement service", "port", os.Getenv("PORT"))
+		if err := app.Listen(":" + os.Getenv("PORT")); err != nil {
 			log.ErrorContext(ctx, "server failed to start", "error", err)
 			os.Exit(1)
 		}

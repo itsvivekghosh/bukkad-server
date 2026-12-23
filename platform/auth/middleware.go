@@ -152,9 +152,10 @@ func AuthMiddleware() fiber.Handler {
 		}
 		authHeader := c.Get("Authorization")
 		if authHeader == "" {
+			// No token provided — reject with 401; protected endpoints require auth.
 			return c.Status(fiber.StatusUnauthorized).JSON(fiber.Map{
 				"error":   "UNAUTHORIZED",
-				"message": "authorization header required",
+				"message": "missing authorization header",
 			})
 		}
 

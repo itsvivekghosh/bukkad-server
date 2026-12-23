@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"sync"
 	"time"
 
 	payment_domain "github.com/bhukkad/commerce/internal/domain/payment"
@@ -32,6 +33,22 @@ type SagaStep struct {
 	Compensate       func(ctx context.Context, data map[string]interface{}) error
 	Retryable        bool
 	MaxRetries       int
+	// Dependencies lists the names of steps that must complete before this step runs.
+	// If empty, the step can run immediately (parallel execution root).
+	Dependencies []string
+	// DependsOnAllParents when true, requires ALL parent steps (by dependency graph) to complete.
+	// When false, the step runs as soon as ANY dependency completes.
+	DependsOnAllParents bool
+}
+
+// SagaDAGConfig holds configuration for DAG-based saga execution.
+type SagaDAGConfig struct {
+	// MaxParallelSteps limits the maximum number of steps that can run in parallel.
+	MaxParallelSteps int
+	// StepTimeout is the maximum time a single step can take.
+	StepTimeout time.Duration
+	// StepTimeout is the maximum time a single step can take.
+	EnableParallelExecution bool
 }
 
 type SagaDefinition struct {
@@ -166,9 +183,32 @@ func (s *SagaOrchestrator) compensate(ctx context.Context, definition *SagaDefin
 
 		if err := step.Compensate(ctx, payload); err != nil {
 			s.logger.Error().Err(err).Int64("instance_id", instanceID).Int("step", i).Str("step_name", step.Name).Msg("Compensation failed")
-			// Log but continue with other compensations
+			// Record failed compensation in dead letter queue for manual retry
+			if dlqErr := s.recordCompensationDLQ(ctx, instanceID, step.Name, err.Error(), payload); dlqErr != nil {
+				s.logger.Error().Err(dlqErr).Int64("instance_id", instanceID).Str("step", step.Name).Msg("Failed to record compensation DLQ")
+			}
+			// Continue with other compensations
 		}
 	}
+	return nil
+}
+
+func (s *SagaOrchestrator) recordCompensationDLQ(ctx context.Context, instanceID int64, stepName string, errMsg string, payload map[string]interface{}) error {
+	if s.db == nil {
+		return nil
+	}
+	payloadBytes, _ := json.Marshal(payload)
+	query := `
+		INSERT INTO dead_letter_events (event_type, aggregate_type, aggregate_id, payload, last_error, retry_count, source, status, created_at, requeued_at)
+		VALUES ('saga_compensation_failed', 'saga_instance', $1, $2, $3, 0, 'saga_orchestrator', 'PENDING', NOW(), NULL)
+		RETURNING id
+	`
+	var dlqID int64
+	err := s.db.QueryRow(ctx, query, instanceID, string(payloadBytes), errMsg).Scan(&dlqID)
+	if err != nil {
+		return fmt.Errorf("insert compensation DLQ: %w", err)
+	}
+	s.logger.Warn().Int64("dlq_id", dlqID).Int64("instance_id", instanceID).Str("step", stepName).Msg("Compensation failure recorded in DLQ")
 	return nil
 }
 
@@ -368,4 +408,139 @@ func (s *SagaOrchestrator) GetSagaInstance(ctx context.Context, instanceID int64
 	}
 	json.Unmarshal(payloadBytes, &instance.Payload)
 	return &instance, nil
+}
+// ExecuteSagaDAG executes a saga with DAG-based parallel step execution.
+// Steps with no dependencies (or whose dependencies are all complete) run in parallel.
+// Steps that depend on other steps wait for their dependencies to complete.
+func (s *SagaOrchestrator) ExecuteSagaDAG(ctx context.Context, sagaType string, initialPayload map[string]interface{}, config SagaDAGConfig) (map[string]interface{}, error) {
+	definition, ok := s.getSagaDefinition(sagaType)
+	if !ok {
+		return nil, fmt.Errorf("unknown saga type: %s", sagaType)
+	}
+
+	if config.MaxParallelSteps <= 0 {
+		config.MaxParallelSteps = 10
+	}
+	if config.StepTimeout <= 0 {
+		config.StepTimeout = 30 * time.Second
+	}
+
+	// Create saga instance
+	instance, err := s.createSagaInstance(ctx, sagaType, initialPayload)
+	if err != nil {
+		return nil, fmt.Errorf("create saga instance: %w", err)
+	}
+
+	s.logger.Info().Str("saga_type", sagaType).Int64("instance_id", instance.ID).Msg("Starting DAG saga execution")
+
+	// Local payload that gets updated as steps complete
+	payload := make(map[string]interface{})
+	for k, v := range initialPayload {
+		payload[k] = v
+	}
+
+	// Build dependency graph
+	stepMap := make(map[string]*SagaStep, len(definition.Steps))
+	for i := range definition.Steps {
+		stepMap[definition.Steps[i].Name] = &definition.Steps[i]
+	}
+
+	// Track step completion
+	completedSteps := make(map[string]bool)
+	var completedMu sync.RWMutex
+
+	// Check if all dependencies of a step are complete
+	allDepsComplete := func(stepName string) bool {
+		step, ok := stepMap[stepName]
+		if !ok || len(step.Dependencies) == 0 {
+			return true
+		}
+		completedMu.RLock()
+		defer completedMu.RUnlock()
+		for _, dep := range step.Dependencies {
+			_, ok := completedSteps[dep]
+			if !ok {
+				return false
+			}
+		}
+		return true
+	}
+
+	remaining := len(definition.Steps)
+	activeGoroutines := make(chan struct{}, config.MaxParallelSteps)
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	var firstErr error
+	var muErr sync.Mutex
+
+	for remaining > 0 {
+		// Find all ready steps
+		var readySteps []int
+		for i, step := range definition.Steps {
+			completedMu.RLock()
+			_, alreadyDone := completedSteps[step.Name]
+			completedMu.RUnlock()
+			if alreadyDone {
+				continue
+			}
+			if allDepsComplete(step.Name) {
+				readySteps = append(readySteps, i)
+			}
+		}
+
+		if len(readySteps) == 0 {
+			// No steps ready - either all done or circular dependency
+			break
+		}
+
+		// Execute all ready steps in parallel
+		wg.Add(len(readySteps))
+		for _, i := range readySteps {
+			step := &definition.Steps[i]
+			activeGoroutines <- struct{}{}
+			go func(idx int, st *SagaStep) {
+				defer wg.Done()
+				defer func() { <-activeGoroutines }()
+
+				result, err := s.executeStepWithRetry(ctx, *st, payload, instance.ID)
+				mu.Lock()
+				if err != nil {
+					if muErr.Lock(); firstErr == nil {
+						firstErr = err
+					}
+					muErr.Unlock()
+				} else {
+					for k, v := range result {
+						payload[k] = v
+					}
+				}
+				completedMu.Lock()
+				completedSteps[st.Name] = true
+				remaining--
+				completedMu.Unlock()
+				mu.Unlock()
+			}(i, step)
+		}
+
+		wg.Wait()
+		if firstErr != nil {
+			break
+		}
+	}
+
+	if firstErr != nil {
+		s.logger.Error().Err(firstErr).Str("saga_type", sagaType).Int64("instance_id", instance.ID).Msg("DAG saga execution failed")
+		instance.Status = "FAILED"
+		s.updateSagaInstance(ctx, instance)
+		return nil, fmt.Errorf("DAG saga execution failed: %w", firstErr)
+	}
+
+	instance.Status = "COMPLETED"
+	now := time.Now()
+	instance.CompletedAt = &now
+	instance.Payload = payload
+	s.updateSagaInstance(ctx, instance)
+
+	s.logger.Info().Str("saga_type", sagaType).Int64("instance_id", instance.ID).Msg("DAG saga completed successfully")
+	return payload, nil
 }

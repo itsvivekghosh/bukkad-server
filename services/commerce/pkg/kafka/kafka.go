@@ -118,9 +118,11 @@ func NewProducer(cfg KafkaConfig) (*Producer, error) {
 		BatchBytes:   1024 * 1024,                    // 1MB max batch size
 		BatchTimeout: 5 * time.Millisecond,           // Lower latency
 		RequiredAcks: kafka.RequireAll,               // All in-sync replicas (durable)
-		Async:        true,                           // ASYNC - fire and forget for throughput
+		Async:        false,                          // SYNC - wait for acknowledgment for durability
 		Compression:  kafka.Snappy,                   // Compression for network efficiency
-		MaxAttempts:  3,
+		MaxAttempts:  3,                              // Retry on transient failures
+		ReadTimeout:  10 * time.Second,               // Read timeout
+		WriteTimeout: 10 * time.Second,               // Write timeout
 	}
 
 	// Test connection - skip for local development if using localhost

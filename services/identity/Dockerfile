@@ -1,28 +1,13 @@
-# Dockerfile for Bhukkad identity service
-FROM golang:1.23-alpine AS builder
-
+# Dockerfile for identity service (source build; context is repo root)
+FROM golang:1.27-alpine AS builder
 WORKDIR /app
-
-RUN apk add --no-cache git gcc musl-dev
-
-COPY go.mod go.sum ./
-RUN --mount=type=cache,target=/go/pkg/mod go mod download
-
+RUN apk add --no-cache git
 COPY . .
-
-RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build go build -ldflags="-s -w" -o /app/server ./cmd/api/
-
+WORKDIR /app/services/identity
+RUN CGO_ENABLED=0 GOOS=linux go build -ldflags="-s -w" -o /bin/server ./cmd/api
 FROM alpine:3.19
-
 RUN apk add --no-cache ca-certificates tzdata
-
 WORKDIR /app
-
-COPY --from=builder /app/server /app/server
-
+COPY --from=builder /bin/server /app/server
 EXPOSE 8080
-
-HEALTHCHECK --interval=30s --timeout=3s --start-period=5s --retries=3 \
-  CMD wget --no-verbose --tries=1 --spider http://localhost:8080/health/live || exit 1
-
-CMD ["/app/server"]
+ENTRYPOINT ["/app/server"]

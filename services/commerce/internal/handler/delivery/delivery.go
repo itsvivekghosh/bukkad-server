@@ -275,15 +275,52 @@ func (h *Handler) GetAgentAssignments(c *fiber.Ctx) error {
 }
 
 func (h *Handler) CreateZone(c *fiber.Ctx) error {
+	type polygon struct {
+		Type        string            `json:"type"`
+		Coordinates [][][]float64     `json:"coordinates"`
+	}
 	type ZoneRequest struct {
-		Name string `json:"name" validate:"required"`
+		Name        string   `json:"name" validate:"required"`
+		Polygon     *polygon `json:"polygon"`
+		CenterLat   *float64 `json:"center_lat"`
+		CenterLng   *float64 `json:"center_lng"`
+		RadiusKm    *float64 `json:"radius_km"`
+		DeliveryFee *float64 `json:"deliveryFee"`
+		MinOrderAmt *float64 `json:"minOrderAmount"`
+		IsActive    *bool    `json:"isActive"`
 	}
 	var req ZoneRequest
 	if err := c.BodyParser(&req); err != nil {
 		return c.Status(400).JSON(fiber.Map{"error": "Invalid request"})
 	}
 
-	zone, err := h.svc.CreateZone(c.Context(), req.Name)
+	centerLat, centerLng, radiusKm := 0.0, 0.0, 5.0
+	if req.Polygon != nil && len(req.Polygon.Coordinates) > 0 && len(req.Polygon.Coordinates[0]) > 0 {
+		pt := req.Polygon.Coordinates[0][0] // GeoJSON: [lng, lat]
+		if len(pt) >= 2 {
+			centerLng, centerLat = pt[0], pt[1]
+		}
+	} else {
+		if req.CenterLat != nil {
+			centerLat = *req.CenterLat
+		}
+		if req.CenterLng != nil {
+			centerLng = *req.CenterLng
+		}
+	}
+	if req.RadiusKm != nil {
+		radiusKm = *req.RadiusKm
+	}
+
+	// Idempotent: if a zone with the same name already exists, return it.
+	existing, _ := h.svc.ListZones(c.Context(), true)
+	for _, z := range existing {
+		if z.Name == req.Name {
+			return c.Status(201).JSON(z)
+		}
+	}
+
+	zone, err := h.svc.CreateZoneWithDetails(c.Context(), req.Name, centerLat, centerLng, radiusKm)
 	if err != nil {
 		return pmiddleware.RespondError(c, 500, err)
 	}

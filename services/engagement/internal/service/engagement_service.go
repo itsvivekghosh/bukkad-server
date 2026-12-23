@@ -926,6 +926,13 @@ func (s *EngagementService) ConvertPostToOrder(ctx context.Context, input Conver
 		return ConversionResult{}, fmt.Errorf("%w: post not found", ErrNotFound)
 	}
 
+	if post.RestaurantID == "" {
+		return ConversionResult{}, fmt.Errorf("post has no restaurant")
+	}
+	// Default the restaurant to the post's when the caller didn't specify one.
+	if input.RestaurantID == "" {
+		input.RestaurantID = post.RestaurantID
+	}
 	if post.RestaurantID != input.RestaurantID {
 		return ConversionResult{}, fmt.Errorf("post does not belong to restaurant")
 	}

@@ -83,7 +83,7 @@ type User struct {
 	Email              string     `gorm:"type:varchar(255);uniqueIndex:idx_user_email_tenant;not null" json:"email"`
 	PasswordHash       string     `gorm:"column:password_hash;type:varchar(255);not null" json:"-"`
 	FirstName          string     `gorm:"type:varchar(100);not null" json:"first_name"`
-	LastName           string     `gorm:"type:varchar(100);not null" json:"last_name"`
+	LastName          string     `gorm:"type:varchar(100);not null" json:"last_name"`
 	Phone              *string    `gorm:"type:varchar(20);uniqueIndex:idx_user_phone_tenant" json:"phone,omitempty"`
 	AvatarURL          *string    `gorm:"type:varchar(500)" json:"avatar_url,omitempty"`
 	IsActive           bool       `gorm:"default:true;not null" json:"is_active"`

@@ -125,6 +125,9 @@ case "$CMD" in
     start)
         log_info "Starting $ENV ($COMPOSE_FILE)..."
 
+        # Ensure log directory exists
+        mkdir -p /usr/local/bhukkad/logs
+
         # Build binaries on host first (fast, ~1-2 min), then start containers
         log_info "Building service binaries on host..."
         build_binaries

@@ -102,7 +102,7 @@ func (h *OperationsHandler) RunSettlements(c *fiber.Ctx) error {
 	// and process it.
 	base := os.Getenv("COMMERCE_SERVICE_URL")
 	if base == "" {
-		base = "http://commerce:8103"
+		base = "http://localhost:8083"
 	}
 	base = strings.TrimRight(base, "/")
 	runDate := time.Now().Format("2006-01-02")
@@ -167,7 +167,7 @@ func (h *OperationsHandler) GetAdminOrders(c *fiber.Ctx) error {
 func (h *OperationsHandler) TestNotification(c *fiber.Ctx) error {
 	base := os.Getenv("ENGAGEMENT_SERVICE_URL")
 	if base == "" {
-		base = "http://engagement:8104"
+		base = "http://localhost:8104"
 	}
 	body := c.Body()
 	req, err := http.NewRequestWithContext(c.Context(), http.MethodPost, strings.TrimRight(base, "/")+"/api/v1/notifications/test", bytes.NewReader(body))
@@ -198,7 +198,7 @@ func (h *OperationsHandler) TestNotification(c *fiber.Ctx) error {
 func (h *OperationsHandler) ModerateReview(c *fiber.Ctx) error {
 	base := os.Getenv("CATALOG_SERVICE_URL")
 	if base == "" {
-		base = "http://catalog-service:8080"
+		base = "http://localhost:8082"
 	}
 	path := "/api/v1/admin/reviews/" + c.Params("id") + "/moderate"
 	if q := c.Context().URI().QueryString(); len(q) > 0 {
@@ -226,7 +226,7 @@ func (h *OperationsHandler) ModerateReview(c *fiber.Ctx) error {
 func (h *OperationsHandler) ProxyCities(c *fiber.Ctx) error {
 	base := os.Getenv("IDENTITY_SERVICE_URL")
 	if base == "" {
-		base = "http://identity-service:8080"
+		base = "http://localhost:8081"
 	}
 	path := "/api/v1/platform/cities"
 	if c.Params("id") != "" {

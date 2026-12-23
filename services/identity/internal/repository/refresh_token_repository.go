@@ -47,7 +47,7 @@ func (r *RefreshTokenRepository) Revoke(ctx context.Context, tokenString string)
 	return err
 }
 
-func (r *RefreshTokenRepository) RevokeAllForUser(ctx context.Context, userID uuid.UUID) error {
+func (r *RefreshTokenRepository) RevokeAllForUser(ctx context.Context, userID int64) error {
 	_, err := r.db.Exec(ctx,
 		`UPDATE refresh_tokens SET revoked = true, updated_at = NOW() WHERE user_id = $1`, userID)
 	return err

@@ -30,8 +30,10 @@ import (
 	"github.com/gofiber/fiber/v2/middleware/limiter"
 	"github.com/gofiber/fiber/v2/middleware/recover"
 	"github.com/redis/go-redis/v9"
-	"go.uber.org/zap"
+	"github.com/bhukkad/platform/logger"
 	grpcgo "google.golang.org/grpc"
+	"go.uber.org/zap"
+	"go.uber.org/zap/zapcore"
 	"google.golang.org/grpc/health"
 	healthv1 "google.golang.org/grpc/health/grpc_health_v1"
 
@@ -39,14 +41,31 @@ import (
 )
 
 func main() {
-	// Initialize logger
-	logger, _ := zap.NewProduction()
-	defer logger.Sync()
+	// Initialize logger (platform logger for service logs)
+	log := logger.New(logger.Config{
+		Level:       logger.LevelInfo,
+		Format:      "json",
+		Output:      "file",
+		LogDir:      os.Getenv("LOG_DIR"),
+		ServiceName: "tenant-service",
+	})
+	defer log.Shutdown()
+
+	ctx := context.Background()
+
+	// Create zap logger for tenant handler (writes to same hourly rotated file)
+	logDir := os.Getenv("LOG_DIR")
+	if logDir == "" {
+		logDir = "/usr/local/bhukkad/logs"
+	}
+	hfw, _ := logger.NewHourlyFileWriter(logDir, "tenant-service")
+	zapLogger := zap.New(zapcore.NewCore(zapcore.NewJSONEncoder(zap.NewProductionEncoderConfig()), zapcore.AddSync(hfw), zap.InfoLevel))
+	defer zapLogger.Sync()
 
 	// Load configuration
 	cfg, err := config.Load()
 	if err != nil {
-		logger.Fatal("Failed to load config", zap.Error(err))
+		log.FatalContext(ctx, "Failed to load config", "error", err)
 	}
 
 	// Initialize OpenTelemetry tracer
@@ -59,25 +78,25 @@ func main() {
 		EnableStdoutExporter: cfg.Tracing.EnableStdoutExporter,
 	})
 	if err != nil {
-		logger.Fatal("Failed to initialize tracer", zap.Error(err))
+		log.FatalContext(ctx, "Failed to initialize tracer", "error", err)
 	}
 	defer tracerProvider.Shutdown(context.Background())
 
 	// Initialize database
 	db, err := database.NewPostgresDB(cfg.Database)
 	if err != nil {
-		logger.Fatal("Failed to connect to database", zap.Error(err))
+		log.FatalContext(ctx, "Failed to connect to database", "error", err)
 	}
 
 	// Run migrations
 	if err := database.RunMigrations(db); err != nil {
-		logger.Fatal("Failed to run migrations", zap.Error(err))
+		log.FatalContext(ctx, "Failed to run migrations", "error", err)
 	}
 
 	// Initialize Redis
 	redisClient, err := cache.NewRedisClient(cfg.Redis)
 	if err != nil {
-		logger.Fatal("Failed to connect to Redis", zap.Error(err))
+		log.FatalContext(ctx, "Failed to connect to Redis", "error", err)
 	}
 	defer func() {
 		if closer, ok := redisClient.(interface{ Close() error }); ok {
@@ -88,7 +107,7 @@ func main() {
 	// Initialize Kafka
 	kafkaProducer, err := messaging.NewKafkaProducer(cfg.Kafka)
 	if err != nil {
-		logger.Fatal("Failed to create Kafka producer", zap.Error(err))
+		log.FatalContext(ctx, "Failed to create Kafka producer", "error", err)
 	}
 	defer kafkaProducer.Close()
 
@@ -106,7 +125,7 @@ func main() {
 		audience = "bhukkad-api"
 	}
 	if err := auth.InitJWKSManager(jwksURL, issuer, audience); err != nil {
-		logger.Warn("Failed to initialize JWKS manager at startup; will retry lazily on first authenticated request", zap.Error(err))
+		log.Warn("Failed to initialize JWKS manager at startup; will retry lazily on first authenticated request", err)
 	}
 
 	// Initialize repositories
@@ -154,10 +173,10 @@ func main() {
 	go func() {
 		listener, err := net.Listen("tcp", ":9091")
 		if err != nil {
-			logger.Fatal("Failed to listen", zap.Error(err))
+			log.FatalContext(ctx, "Failed to listen", "error", err)
 		}
 		if err := grpcServer.Serve(listener); err != nil {
-			logger.Fatal("Failed to start gRPC server", zap.Error(err))
+			log.FatalContext(ctx, "Failed to start gRPC server", "error", err)
 		}
 	}()
 
@@ -207,13 +226,17 @@ func main() {
 		}
 		return c.SendString("OK")
 	})
+	httpApp.Get("/health/ping", func(c *fiber.Ctx) error {
+		return c.SendString("OK")
+	})
 
 	// Apply auth middleware to HTTP routes
 	httpApp.Use(auth.AuthMiddleware())
 
 	// Initialize HTTP handler and register routes
-	tenantHandler := http.NewTenantHandler(tenantService, logger)
+	tenantHandler := http.NewTenantHandler(tenantService, zapLogger)
 	tenantHandler.RegisterRoutes(httpApp)
+
 
 	// Start HTTP server
 	go func() {
@@ -223,7 +246,7 @@ func main() {
 		}
 		addr := ":" + strconv.Itoa(port)
 		if err := httpApp.Listen(addr); err != nil {
-			logger.Fatal("Failed to start HTTP server", zap.Error(err))
+			log.FatalContext(ctx, "Failed to start HTTP server", "error", err)
 		}
 	}()
 
@@ -232,14 +255,14 @@ func main() {
 	signal.Notify(quit, syscall.SIGINT, syscall.SIGTERM)
 	<-quit
 
-	logger.Info("Shutting down server...")
+	log.Info("Shutting down server...")
 
 	// Graceful stop HTTP server
 	httpCtx, httpCancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer httpCancel()
-	if err := httpApp.ShutdownWithContext(httpCtx); err != nil {
-		logger.Error("HTTP server shutdown error", zap.Error(err))
-	}
+		if err := httpApp.ShutdownWithContext(httpCtx); err != nil {
+			log.ErrorContext(httpCtx, "HTTP server shutdown error", "error", err)
+		}
 
 	// Graceful stop gRPC server with timeout
 	done := make(chan struct{})
@@ -250,21 +273,21 @@ func main() {
 	select {
 	case <-done:
 	case <-time.After(30 * time.Second):
-		logger.Warn("gRPC graceful stop timed out, forcing stop")
+		log.Warn("gRPC graceful stop timed out, forcing stop")
 		grpcServer.Stop()
 	}
 
 	// Close database connection
 	sqlDB, err := db.DB()
 	if err != nil {
-		logger.Error("Failed to get sql.DB", zap.Error(err))
+		log.ErrorContext(ctx, "Failed to get sql.DB", "error", err)
 	} else {
 		if err := sqlDB.Close(); err != nil {
-			logger.Error("Failed to close database", zap.Error(err))
+			log.ErrorContext(ctx, "Failed to close database", "error", err)
 		}
 	}
 
-	logger.Info("Server exited")
+	log.Info("Server exited")
 }
 
 func getServiceName(cfg *config.Config, fallback string) string {

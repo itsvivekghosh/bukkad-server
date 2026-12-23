@@ -142,6 +142,12 @@ func (s *Service) CreateZone(ctx context.Context, name string) (*delivery_domain
 	return s.repo.CreateZone(ctx, z)
 }
 
+// CreateZoneWithDetails creates a delivery zone with explicit center/radius.
+func (s *Service) CreateZoneWithDetails(ctx context.Context, name string, centerLat, centerLng, radiusKm float64) (*delivery_domain.DeliveryZone, error) {
+	z := &delivery_domain.DeliveryZone{Name: name, CenterLat: centerLat, CenterLng: centerLng, RadiusKm: radiusKm, IsActive: true}
+	return s.repo.CreateZone(ctx, z)
+}
+
 func (s *Service) GetZone(ctx context.Context, id int64) (*delivery_domain.DeliveryZone, error) {
 	return s.repo.GetZone(ctx, id)
 }

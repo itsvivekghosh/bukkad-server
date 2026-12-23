@@ -7,6 +7,7 @@ import (
 	"github.com/bhukkad/auth/internal/domain/service"
 	"github.com/bhukkad/platform/audit"
 	platformauth "github.com/bhukkad/platform/auth"
+	platformsecurity "github.com/bhukkad/platform/security"
 	platformvalidation "github.com/bhukkad/platform/validation"
 	"github.com/gofiber/fiber/v2"
 	"github.com/google/uuid"
@@ -107,6 +108,11 @@ func (h *AuthHandler) Register(c *fiber.Ctx) error {
 
 	if err := validateRequest(&req); err != nil {
 		return c.Status(400).JSON(fiber.Map{"error": "VALIDATION_FAILED", "message": err.Error()})
+	}
+
+	// Password complexity enforcement
+	if err := platformsecurity.ValidatePassword(req.Password); err != nil {
+		return c.Status(400).JSON(fiber.Map{"error": "PASSWORD_TOO_WEAK", "message": err.Error()})
 	}
 
 	resp, err := h.authSvc.Register(c.Context(), &service.RegisterRequest{
@@ -269,6 +275,11 @@ func (h *AuthHandler) ResetPassword(c *fiber.Ctx) error {
 		return c.Status(400).JSON(fiber.Map{"error": "VALIDATION_FAILED", "message": err.Error()})
 	}
 
+	// Password complexity enforcement
+	if err := platformsecurity.ValidatePassword(req.NewPassword); err != nil {
+		return c.Status(400).JSON(fiber.Map{"error": "PASSWORD_TOO_WEAK", "message": err.Error()})
+	}
+
 	err := h.authSvc.ResetPassword(c.Context(), req.Token, req.NewPassword)
 	if err != nil {
 		return pmiddleware.RespondError(c, 400, err)
@@ -406,6 +417,11 @@ func (h *AuthHandler) ChangePassword(c *fiber.Ctx) error {
 
 	if err := validateRequest(&req); err != nil {
 		return c.Status(400).JSON(fiber.Map{"error": "VALIDATION_FAILED", "message": err.Error()})
+	}
+
+	// Password complexity enforcement
+	if err := platformsecurity.ValidatePassword(req.NewPassword); err != nil {
+		return c.Status(400).JSON(fiber.Map{"error": "PASSWORD_TOO_WEAK", "message": err.Error()})
 	}
 
 	err := h.authSvc.ChangePassword(c.Context(), userID, req.OldPassword, req.NewPassword)

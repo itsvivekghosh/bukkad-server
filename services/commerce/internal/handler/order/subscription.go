@@ -11,16 +11,18 @@ import (
 )
 
 type SubscriptionHandler struct {
-	svc *order_service.SubscriptionService
+	svc    *order_service.SubscriptionService
+	orderSvc *order_service.Service
 }
 
-func NewSubscriptionHandler(svc *order_service.SubscriptionService) *SubscriptionHandler {
-	return &SubscriptionHandler{svc: svc}
+func NewSubscriptionHandler(svc *order_service.SubscriptionService, orderSvc *order_service.Service) *SubscriptionHandler {
+	return &SubscriptionHandler{svc: svc, orderSvc: orderSvc}
 }
 
 func (h *SubscriptionHandler) RegisterRoutes(router fiber.Router) {
 	subscriptions := router.Group("/subscriptions")
 	router.Post("/subscriptions", h.CreatePlan)
+	subscriptions.Get("", h.ListPlans)
 	subscriptions.Post("/plans", h.CreatePlan)
 	subscriptions.Get("/plans", h.ListPlans)
 	subscriptions.Get("/plans/:id", h.GetPlan)
@@ -93,12 +95,21 @@ func (h *SubscriptionHandler) CreatePlan(c *fiber.Ctx) error {
 }
 
 func (h *SubscriptionHandler) ListPlans(c *fiber.Ctx) error {
-	userID := c.QueryInt("user_id")
+	userID := int64(c.QueryInt("user_id"))
+	if userID == 0 {
+		// Resolve the authenticated customer from the JWT when not provided.
+		sub, _ := c.Locals("user_id").(string)
+		if h.orderSvc != nil {
+			if resolved, err := h.orderSvc.ResolveCustomerID(c.Context(), sub); err == nil {
+				userID = resolved
+			}
+		}
+	}
 	if userID == 0 {
 		return c.Status(400).JSON(fiber.Map{"error": "user_id query parameter is required"})
 	}
 
-	plans, err := h.svc.ListPlans(c.Context(), int64(userID))
+	plans, err := h.svc.ListPlans(c.Context(), userID)
 	if err != nil {
 		return pmiddleware.RespondError(c, 500, err)
 	}

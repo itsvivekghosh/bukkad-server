@@ -254,15 +254,18 @@ func (r *UserRepository) IsFavorite(ctx context.Context, userID, restaurantID uu
 func (r *UserRepository) CreateDeviceToken(ctx context.Context, dt *model.DeviceToken) error {
 	_, err := r.db.Exec(ctx,
 		`INSERT INTO device_tokens (id, user_id, token, platform, is_active, created_at, updated_at)
-		 VALUES ($1, $2, $3, $4, $5, NOW(), NOW())`,
+		 VALUES ($1, (SELECT id FROM users WHERE id_uuid = $2), $3, $4, $5, NOW(), NOW())`,
 		dt.ID, dt.UserID, dt.Token, dt.Platform, dt.IsActive)
 	return err
 }
 
 func (r *UserRepository) GetDeviceTokens(ctx context.Context, userID uuid.UUID) ([]*model.DeviceToken, error) {
 	rows, err := r.db.Query(ctx,
-		`SELECT id, user_id, token, platform, is_active, created_at, updated_at, last_used_at
-		 FROM device_tokens WHERE user_id = $1 AND is_active = true ORDER BY created_at DESC`, userID)
+		`SELECT dt.id, u.id_uuid, dt.token, dt.platform, dt.is_active, dt.created_at, dt.updated_at, dt.last_used_at
+		 FROM device_tokens dt
+		 JOIN users u ON u.id = dt.user_id
+		 WHERE dt.user_id = (SELECT id FROM users WHERE id_uuid = $1) AND dt.is_active = true
+		 ORDER BY dt.created_at DESC`, userID)
 	if err != nil {
 		return nil, err
 	}
@@ -281,18 +284,21 @@ func (r *UserRepository) GetDeviceTokens(ctx context.Context, userID uuid.UUID) 
 
 func (r *UserRepository) DeactivateDeviceToken(ctx context.Context, userID uuid.UUID, token string) error {
 	_, err := r.db.Exec(ctx,
-		`UPDATE device_tokens SET is_active = false, updated_at = NOW() WHERE user_id = $1 AND token = $2`, userID, token)
+		`UPDATE device_tokens SET is_active = false, updated_at = NOW()
+		 WHERE user_id = (SELECT id FROM users WHERE id_uuid = $1) AND token = $2`, userID, token)
 	return err
 }
 
 func (r *UserRepository) UpdateDeviceTokenLastUsed(ctx context.Context, userID uuid.UUID, token string) error {
 	_, err := r.db.Exec(ctx,
-		`UPDATE device_tokens SET last_used_at = NOW(), updated_at = NOW() WHERE user_id = $1 AND token = $2`, userID, token)
+		`UPDATE device_tokens SET last_used_at = NOW(), updated_at = NOW()
+		 WHERE user_id = (SELECT id FROM users WHERE id_uuid = $1) AND token = $2`, userID, token)
 	return err
 }
 
 func (r *UserRepository) DeleteDeviceToken(ctx context.Context, userID uuid.UUID, token string) error {
-	_, err := r.db.Exec(ctx, `DELETE FROM device_tokens WHERE user_id = $1 AND token = $2`, userID, token)
+	_, err := r.db.Exec(ctx, `DELETE FROM device_tokens
+		 WHERE user_id = (SELECT id FROM users WHERE id_uuid = $1) AND token = $2`, userID, token)
 	return err
 }
 

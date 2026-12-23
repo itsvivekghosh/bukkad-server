@@ -2,7 +2,6 @@ package security
 
 import (
 	"crypto/hmac"
-	"crypto/sha1"
 	"crypto/sha256"
 	"encoding/hex"
 	"net/http/httptest"
@@ -33,18 +32,6 @@ func TestVerifyHMAC(t *testing.T) {
 	
 	// Test wrong algorithm prefix
 	require.False(t, VerifyHMAC([]byte(`{}`), "sha1=abc", "test-secret"))
-}
-
-func TestVerifyHMACSHA1(t *testing.T) {
-	secret := "test-secret"
-	payload := []byte(`{"event":"test"}`)
-	
-	mac := hmac.New(sha1.New, []byte(secret))
-	mac.Write(payload)
-	signature := "sha1=" + hex.EncodeToString(mac.Sum(nil))
-	
-	require.True(t, VerifyHMACSHA1(payload, signature, secret))
-	require.False(t, VerifyHMACSHA1(payload, "sha1=invalid", secret))
 }
 
 func TestVerifyWebhookMiddleware(t *testing.T) {

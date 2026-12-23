@@ -4,6 +4,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/redis/go-redis/v9"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -30,7 +31,7 @@ func TestSessionManager_Interface(t *testing.T) {
 }
 
 func TestNewSessionManager_NilDB(t *testing.T) {
-	sm := NewSessionManager(nil, 15*time.Minute, 7*24*time.Hour)
+	sm := NewSessionManager(nil, &redis.Client{}, 15*time.Minute, 7*24*time.Hour)
 	require.NotNil(t, sm)
 	assert.Implements(t, (*SessionManager)(nil), sm)
 }

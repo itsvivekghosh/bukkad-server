@@ -108,6 +108,7 @@ type CartItem struct {
 	ID                  int64                   `json:"id" db:"id"`
 	CartID              int64                   `json:"cart_id" db:"cart_id"`
 	MenuItemID          int64                   `json:"menu_item_id" db:"menu_item_id"`
+	MenuUUID            uuid.UUID              `json:"menu_item_uuid" db:"menu_item_uuid"`
 	ItemName            string                  `json:"item_name" db:"item_name"`
 	UnitPrice           float64                 `json:"unit_price" db:"unit_price"`
 	Quantity            int                     `json:"quantity" db:"quantity"`
@@ -328,33 +329,33 @@ type Dispute struct {
 }
 
 type OrderCreateRequest struct {
-	CustomerID          int64              `json:"customer_id" validate:"required"`
-	RestaurantID        int64              `json:"restaurant_id" validate:"required"`
-	RestaurantUUID      string             `json:"restaurant_uuid"`
-	Items               []OrderItemRequest `json:"items" validate:"required,min=1"`
-	DeliveryAddressID   *int64             `json:"delivery_address_id"`
-	SpecialInstructions string             `json:"special_instructions"`
-	ScheduledAt         *time.Time         `json:"scheduled_at"`
-	FulfillmentType     FulfillmentType    `json:"fulfillment_type"`
-	CouponCode          string             `json:"coupon_code"`
-	WalletAmountUsed    float64            `json:"wallet_amount_used"`
-	TipAmount           float64            `json:"tip_amount"`
-	DeviceID            string             `json:"device_id"`
-	GuestPhone          string             `json:"guest_phone"`
-	GiftMessage         string             `json:"gift_message"`
-	RecipientName       string             `json:"recipient_name"`
-	RecipientPhone      string             `json:"recipient_phone"`
-	IdempotencyKey      string             `json:"idempotency_key" validate:"required"`
+	CustomerID          int64              `json:"customer_id" validate:"required" form:"customer_id" query:"customer_id"`
+	RestaurantID        int64              `json:"restaurant_id" validate:"required" form:"restaurant_id" query:"restaurant_id"`
+	RestaurantUUID      string             `json:"restaurant_uuid" form:"restaurant_uuid" query:"restaurant_uuid"`
+	Items               []OrderItemRequest `json:"items" validate:"required,min=1" form:"items" query:"items"`
+	DeliveryAddressID   *int64             `json:"delivery_address_id" form:"delivery_address_id" query:"delivery_address_id"`
+	SpecialInstructions string             `json:"special_instructions" form:"special_instructions" query:"special_instructions"`
+	ScheduledAt         *time.Time         `json:"scheduled_at" form:"scheduled_at" query:"scheduled_at"`
+	FulfillmentType     FulfillmentType    `json:"fulfillment_type" form:"fulfillment_type" query:"fulfillment_type"`
+	CouponCode          string             `json:"coupon_code" form:"coupon_code" query:"coupon_code"`
+	WalletAmountUsed    float64            `json:"wallet_amount_used" form:"wallet_amount_used" query:"wallet_amount_used"`
+	TipAmount           float64            `json:"tip_amount" form:"tip_amount" query:"tip_amount"`
+	DeviceID            string             `json:"device_id" form:"device_id" query:"device_id"`
+	GuestPhone          string             `json:"guest_phone" form:"guest_phone" query:"guest_phone"`
+	GiftMessage         string             `json:"gift_message" form:"gift_message" query:"gift_message"`
+	RecipientName       string             `json:"recipient_name" form:"recipient_name" query:"recipient_name"`
+	RecipientPhone      string             `json:"recipient_phone" form:"recipient_phone" query:"recipient_phone"`
+	IdempotencyKey      string             `json:"idempotency_key" validate:"required" form:"idempotency_key" query:"idempotency_key"`
 }
 
 type OrderItemRequest struct {
-	MenuItemID          int64                  `json:"menu_item_id"`
-	MenuItemUUID        string                 `json:"menu_item_uuid"`
-	ItemName            string                 `json:"item_name" validate:"required"`
-	UnitPrice           float64                `json:"unit_price" validate:"required"`
-	Quantity            int                    `json:"quantity" validate:"required,min=1"`
-	SpecialInstructions string                 `json:"special_instructions"`
-	Customizations      []CustomizationRequest `json:"customizations"`
+	MenuItemID          int64                  `json:"menu_item_id" form:"menu_item_id" query:"menu_item_id"`
+	MenuItemUUID        string                 `json:"menu_item_uuid" form:"menu_item_uuid" query:"menu_item_uuid"`
+	ItemName            string                 `json:"item_name" validate:"required" form:"item_name" query:"item_name"`
+	UnitPrice           float64                `json:"unit_price" validate:"required" form:"unit_price" query:"unit_price"`
+	Quantity            int                    `json:"quantity" validate:"required,min=1" form:"quantity" query:"quantity"`
+	SpecialInstructions string                 `json:"special_instructions" form:"special_instructions" query:"special_instructions"`
+	Customizations      []CustomizationRequest `json:"customizations" form:"customizations" query:"customizations"`
 }
 
 type CustomizationRequest struct {
@@ -442,6 +443,7 @@ type CouponFilter struct {
 	Code         *string
 	Limit        int
 	Offset       int
+	CursorID     int64 // Cursor-based pagination: coupons with id < cursorID
 }
 
 // OrderFilter represents filters for querying orders
@@ -451,6 +453,7 @@ type OrderFilter struct {
 	Status       *string
 	Limit        int
 	Offset       int
+	CursorID     int64 // Cursor-based pagination: orders with id < cursorID
 }
 
 // RestaurantSettlement represents a restaurant settlement

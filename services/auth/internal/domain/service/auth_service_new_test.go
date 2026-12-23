@@ -288,7 +288,7 @@ func TestAuthService_RefreshToken_Success(t *testing.T) {
 	session := &entity.Session{
 		BaseModel:    gormx.BaseModel{ID: uuid.New()},
 		UserID:       userID,
-		TenantID:     tenantID,
+		TenantID:     &tenantID,
 		AccessToken:  "old-access-token",
 		RefreshToken: "valid-refresh-token",
 		ExpiresAt:    time.Now().Add(1 * time.Hour),

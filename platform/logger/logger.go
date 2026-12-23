@@ -51,11 +51,12 @@ type Config struct {
 	ServerIP    string `json:"server_ip" mapstructure:"server_ip"`
 
 	// File output configuration (used when Output=file)
-	FilePath   string `json:"file_path" mapstructure:"file_path"`
-	MaxSizeMB  int    `json:"max_size_mb" mapstructure:"max_size_mb"`   // Max size before rotation
-	MaxBackups int    `json:"max_backups" mapstructure:"max_backups"`   // Max number of old log files
-	MaxAgeDays int    `json:"max_age_days" mapstructure:"max_age_days"` // Max age in days
-	Compress   bool   `json:"compress" mapstructure:"compress"`         // Compress rotated files
+	LogDir      string `json:"log_dir" mapstructure:"log_dir"`   // Log directory (default: /usr/local/bhukkad/logs)
+	FilePath    string `json:"file_path" mapstructure:"file_path"` // Full path to log file (overrides LogDir+ServiceName)
+	MaxSizeMB   int    `json:"max_size_mb" mapstructure:"max_size_mb"`   // Max size before rotation (fallback for lumberjack)
+	MaxBackups  int    `json:"max_backups" mapstructure:"max_backups"`   // Max number of old log files
+	MaxAgeDays  int    `json:"max_age_days" mapstructure:"max_age_days"` // Max age in days
+	Compress    bool   `json:"compress" mapstructure:"compress"`         // Compress rotated files
 
 	// Fallback sink configuration
 	FallbackOutputs  []string `json:"fallback_outputs" mapstructure:"fallback_outputs"` // e.g., ["file", "stdout"]
@@ -718,11 +719,11 @@ func defaultConfig() Config {
 		StackTraceSamplingRate: 0.1, // 10% of errors get stack traces
 		RetentionPolicy: RetentionPolicy{
 			Enabled:             true,
-			MaxAgeDays:          30,
+			MaxAgeDays:          90,
 			MaxSizeGB:           10,
 			MaxFiles:            100,
 			CompressOldFiles:    true,
-			DeleteAfterDays:     30,
+			DeleteAfterDays:     90,
 			ArchiveBeforeDelete: false,
 			ArchivePath:         "",
 		},
@@ -836,12 +837,22 @@ func createOutput(outputType string, cfg Config) io.Writer {
 	case "stderr":
 		return os.Stderr
 	case "file":
+		logDir := cfg.LogDir
+		if logDir == "" {
+			logDir = "/usr/local/bhukkad/logs"
+		}
 		filePath := cfg.FilePath
 		if outputType != cfg.Output && cfg.FallbackFilePath != "" {
 			filePath = cfg.FallbackFilePath
 		}
 		if filePath == "" {
-			filePath = filepath.Join(os.TempDir(), cfg.ServiceName+".log")
+			// Hourly rotated file: <service>_<DD-MM-YYYY-HH>.log
+			hfw, err := NewHourlyFileWriter(logDir, cfg.ServiceName)
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "LOGGER: failed to create hourly file writer: %v\n", err)
+				return os.Stdout
+			}
+			return hfw
 		}
 		// Ensure directory exists
 		os.MkdirAll(filepath.Dir(filePath), 0755)
@@ -862,6 +873,76 @@ func createOutput(outputType string, cfg Config) io.Writer {
 	default:
 		return os.Stdout
 	}
+}
+
+// NewHourlyFileWriter creates a new hourly rotating file writer.
+// File format: <service>_<DD-MM-YYYY-HH>.log
+func NewHourlyFileWriter(dir, service string) (*hourlyFileWriter, error) {
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		return nil, err
+	}
+	h := &hourlyFileWriter{
+		dir:   dir,
+		service: service,
+	}
+	if err := h.rotateFile(); err != nil {
+		return nil, err
+	}
+	return h, nil
+}
+
+// hourlyFileWriter writes log entries to hourly rotated files.
+// File format: <service>_<DD-MM-YYYY-HH>.log
+type hourlyFileWriter struct {
+	mu        sync.Mutex
+	dir       string
+	service   string
+	file      *os.File
+	currentHR string // current hour string "DD-MM-YYYY-HH"
+}
+
+func (h *hourlyFileWriter) rotateFile() error {
+	now := time.Now()
+	hourStr := now.Format("02-01-2006-15") // DD-MM-YYYY-HH
+	filename := fmt.Sprintf("%s_%s.log", h.service, hourStr)
+	filePath := filepath.Join(h.dir, filename)
+
+	f, err := os.OpenFile(filePath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0644)
+	if err != nil {
+		return err
+	}
+
+	if h.file != nil {
+		h.file.Close()
+	}
+	h.file = f
+	h.currentHR = hourStr
+	return nil
+}
+
+func (h *hourlyFileWriter) Write(p []byte) (int, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	// Check if we need to rotate (new hour)
+	now := time.Now()
+	hourStr := now.Format("02-01-2006-15")
+	if hourStr != h.currentHR {
+		if err := h.rotateFile(); err != nil {
+			return 0, err
+		}
+	}
+
+	return h.file.Write(p)
+}
+
+func (h *hourlyFileWriter) Close() error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.file != nil {
+		return h.file.Close()
+	}
+	return nil
 }
 
 // enhancedHandler wraps slog.Handler to inject metadata automatically

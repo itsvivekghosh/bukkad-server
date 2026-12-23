@@ -149,16 +149,17 @@ func (h *Handler) CreatePayment(c *fiber.Ctx) error {
 	}
 	resp, err := h.svc.CreatePayment(c.Context(), paymentReq)
 	if err != nil {
+		// Sanitize error messages: never leak raw error details to clients
 		msg := err.Error()
 		switch {
 		case strings.Contains(msg, "must be greater than zero") || strings.Contains(msg, "unsupported currency") || strings.Contains(msg, "unsupported payment method") || strings.Contains(msg, "order not found"):
 			return c.Status(400).JSON(fiber.Map{"error": msg})
 		case strings.Contains(msg, "duplicate key"):
-			return c.Status(409).JSON(fiber.Map{"error": msg})
+			return c.Status(409).JSON(fiber.Map{"error": "duplicate payment request"})
 		case strings.Contains(msg, "violates foreign key"):
-			return c.Status(400).JSON(fiber.Map{"error": msg})
+			return c.Status(400).JSON(fiber.Map{"error": "invalid order reference"})
 		default:
-			return c.Status(500).JSON(fiber.Map{"error": msg})
+			return c.Status(500).JSON(fiber.Map{"error": "internal server error"})
 		}
 	}
 

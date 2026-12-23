@@ -12,6 +12,8 @@ import (
 	"github.com/bhukkad/platform/logger"
 	"github.com/bhukkad/platform/middleware"
 	"github.com/bhukkad/platform/observability/metrics"
+	"github.com/bhukkad/platform/resilience"
+	"github.com/bhukkad/platform/security"
 	"github.com/prometheus/client_golang/prometheus"
 	"go.opentelemetry.io/otel/propagation"
 )
@@ -24,13 +26,17 @@ type HTTPClientFactory struct {
 
 // ClientOptions configures the HTTP client
 type ClientOptions struct {
-	ServiceName    string
-	Timeout        time.Duration
-	BaseURL        string
+	ServiceName   string
+	Timeout       time.Duration
+	BaseURL       string
+	SigningConfig *security.SigningConfig
+	MTLSConfig    *security.MTLSConfig
 	CircuitBreaker *middleware.CircuitBreakerConfig
-	EnableTracing  bool
-	EnableMetrics  bool
-	Headers        map[string]string
+	EnableTracing bool
+	EnableMetrics bool
+	EnableRetry   bool
+	RetryConfig   *resilience.RetryConfig
+	Headers       map[string]string
 }
 
 // DefaultClientOptions returns default options for a service
@@ -53,10 +59,25 @@ func NewHTTPClientFactory() *HTTPClientFactory {
 
 // CreateClient creates an HTTP client with circuit breaker, tracing, and metrics
 func (f *HTTPClientFactory) CreateClient(opts ClientOptions) *http.Client {
+	// Build base transport: mTLS if configured, otherwise shared transport
+	var baseRT http.RoundTripper
+	if opts.MTLSConfig != nil {
+		mtlsTransport, err := security.NewMTLSTransport(*opts.MTLSConfig)
+		if err != nil {
+			// Log and fall back to shared transport (fail closed would break all calls)
+			// In production, this should be treated as a configuration error
+			baseRT = platformhttp.GetSharedTransport()
+		} else {
+			baseRT = mtlsTransport
+		}
+	} else {
+		baseRT = platformhttp.GetSharedTransport()
+	}
+
 	// Create base client with timeout
 	baseClient := &http.Client{
 		Timeout:   opts.Timeout,
-		Transport: platformhttp.GetSharedTransport(),
+		Transport: baseRT,
 	}
 
 	// Wrap with circuit breaker if configured
@@ -95,7 +116,7 @@ func (f *HTTPClientFactory) CreateClient(opts ClientOptions) *http.Client {
 		}
 	}
 
-	// Add default headers if provided
+	// Add default headers if provided (signing runs after headers so it captures them)
 	if len(opts.Headers) > 0 {
 		baseClient = &http.Client{
 			Timeout: opts.Timeout,
@@ -103,6 +124,31 @@ func (f *HTTPClientFactory) CreateClient(opts ClientOptions) *http.Client {
 				baseRT:  baseClient.Transport,
 				headers: opts.Headers,
 			},
+		}
+	}
+
+	// Wrap with request signing if configured
+	if opts.SigningConfig != nil && opts.SigningConfig.Secret != "" {
+		baseClient = &http.Client{
+			Timeout: opts.Timeout,
+			Transport: security.NewSigningSigner(baseClient.Transport, *opts.SigningConfig),
+		}
+	}
+
+	// Wrap with retry for transient failures
+	if opts.EnableRetry {
+		retryCfg := resilience.RetryConfig{
+			MaxRetries:   3,
+			BaseDelay:    100 * time.Millisecond,
+			MaxDelay:     5 * time.Second,
+			Jitter:       true,
+		}
+		if opts.RetryConfig != nil {
+			retryCfg = *opts.RetryConfig
+		}
+		baseClient = &http.Client{
+			Timeout: opts.Timeout,
+			Transport: NewRetryableHTTPRoundTripper(baseClient.Transport, retryCfg),
 		}
 	}
 

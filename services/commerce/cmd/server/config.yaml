@@ -1,9 +1,9 @@
 server:
-  port: "8082"
+  port: "8103"
   host: "0.0.0.0"
 
 database:
-  host: "localhost"
+  host: "postgres"
   port: 5432
   user: "bhukkad"
   password: "bhukkad_pass"
@@ -15,13 +15,13 @@ database:
   migration_path: "migrations"
 
 redis:
-  host: "localhost"
+  host: "redis"
   port: 6379
   password: ""
   db: 0
 
 kafka:
-  brokers: ["localhost:9092"]
+  brokers: ["kafka:9092"]
   topic: "commerce-events"
 
-log_level: "debug"
+log_level: "info"

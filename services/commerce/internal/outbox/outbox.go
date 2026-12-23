@@ -14,17 +14,19 @@ import (
 )
 
 type OutboxProcessor struct {
-	db            *database.Pool
-	kafkaProducer *kafka.Producer
-	metrics       *observability.Metrics
-	logger        zerolog.Logger
-	pollInterval  time.Duration
-	batchSize     int
-	maxRetries    int
-	dlqTopic      string
-	running       bool
-	stopCh        chan struct{}
-	mu            sync.RWMutex
+	db              *database.Pool
+	kafkaProducer   *kafka.Producer
+	metrics         *observability.Metrics
+	logger          zerolog.Logger
+	pollInterval    time.Duration
+	minPollInterval time.Duration
+	maxPollInterval time.Duration
+	batchSize       int
+	maxRetries      int
+	dlqTopic        string
+	running         bool
+	stopCh          chan struct{}
+	mu              sync.RWMutex
 }
 
 type OutboxEvent struct {
@@ -42,15 +44,23 @@ type OutboxEvent struct {
 }
 
 type OutboxConfig struct {
-	PollInterval time.Duration
-	BatchSize    int
-	MaxRetries   int
-	DLQTopic     string
+	PollInterval     time.Duration
+	MinPollInterval  time.Duration
+	MaxPollInterval  time.Duration
+	BatchSize        int
+	MaxRetries       int
+	DLQTopic         string
 }
 
 func NewOutboxProcessor(db *database.Pool, kafkaProducer *kafka.Producer, metrics *observability.Metrics, cfg OutboxConfig) *OutboxProcessor {
 	if cfg.PollInterval == 0 {
 		cfg.PollInterval = 5 * time.Second
+	}
+	if cfg.MinPollInterval == 0 {
+		cfg.MinPollInterval = 1 * time.Second
+	}
+	if cfg.MaxPollInterval == 0 {
+		cfg.MaxPollInterval = 30 * time.Second
 	}
 	if cfg.BatchSize == 0 {
 		cfg.BatchSize = 100
@@ -65,15 +75,17 @@ func NewOutboxProcessor(db *database.Pool, kafkaProducer *kafka.Producer, metric
 	logger := zerolog.New(zerolog.ConsoleWriter{Out: &noopWriter{}}).With().Str("component", "outbox_processor").Logger()
 
 	return &OutboxProcessor{
-		db:            db,
-		kafkaProducer: kafkaProducer,
-		metrics:       metrics,
-		logger:        logger,
-		pollInterval:  cfg.PollInterval,
-		batchSize:     cfg.BatchSize,
-		maxRetries:    cfg.MaxRetries,
-		dlqTopic:      cfg.DLQTopic,
-		stopCh:        make(chan struct{}),
+		db:              db,
+		kafkaProducer:   kafkaProducer,
+		metrics:         metrics,
+		logger:          logger,
+		pollInterval:    cfg.PollInterval,
+		minPollInterval: cfg.MinPollInterval,
+		maxPollInterval: cfg.MaxPollInterval,
+		batchSize:       cfg.BatchSize,
+		maxRetries:      cfg.MaxRetries,
+		dlqTopic:        cfg.DLQTopic,
+		stopCh:          make(chan struct{}),
 	}
 }
 
@@ -125,21 +137,49 @@ func (p *OutboxProcessor) run(ctx context.Context) {
 			p.logger.Info().Msg("Stop signal received, stopping outbox processor")
 			return
 		case <-ticker.C:
-			if err := p.processBatch(ctx); err != nil {
+			eventCount, err := p.processBatch(ctx)
+			if err != nil {
 				p.logger.Error().Err(err).Msg("Failed to process outbox batch")
 			}
+			// Adaptive polling: speed up when there are events, slow down when idle
+			p.adjustPollInterval(eventCount > 0)
+			// Recreate ticker with new interval
+			ticker.Stop()
+			ticker = time.NewTicker(p.pollInterval)
 		}
 	}
 }
 
-func (p *OutboxProcessor) processBatch(ctx context.Context) error {
+// adjustPollInterval adaptively changes the poll interval based on queue depth.
+// When events are found, the interval decreases toward minPollInterval.
+// When idle, the interval increases toward maxPollInterval.
+func (p *OutboxProcessor) adjustPollInterval(hasEvents bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	if hasEvents {
+		// Decrease interval (poll faster), but not below minPollInterval
+		p.pollInterval = p.pollInterval / 2
+		if p.pollInterval < p.minPollInterval {
+			p.pollInterval = p.minPollInterval
+		}
+	} else {
+		// Increase interval (poll slower), but not above maxPollInterval
+		p.pollInterval = p.pollInterval * 2
+		if p.pollInterval > p.maxPollInterval {
+			p.pollInterval = p.maxPollInterval
+		}
+	}
+}
+
+func (p *OutboxProcessor) processBatch(ctx context.Context) (int, error) {
 	events, err := p.fetchPendingEvents(ctx)
 	if err != nil {
-		return fmt.Errorf("fetch pending events: %w", err)
+		return 0, fmt.Errorf("fetch pending events: %w", err)
 	}
 
 	if len(events) == 0 {
-		return nil
+		return 0, nil
 	}
 
 	p.logger.Debug().Int("count", len(events)).Msg("Processing outbox events")
@@ -163,7 +203,7 @@ func (p *OutboxProcessor) processBatch(ctx context.Context) error {
 	}
 	wg.Wait()
 
-	return nil
+	return len(events), nil
 }
 
 func (p *OutboxProcessor) fetchPendingEvents(ctx context.Context) ([]*OutboxEvent, error) {

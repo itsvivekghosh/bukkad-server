@@ -46,7 +46,8 @@ func main() {
 	log := logger.New(logger.Config{
 		Level:       logger.LevelInfo,
 		Format:      "json",
-		Output:      "stdout",
+		Output:      "file",
+		LogDir:      os.Getenv("LOG_DIR"),
 		ServiceName: "identity-service",
 	})
 	defer log.Shutdown()
@@ -166,13 +167,13 @@ func main() {
 	log.InfoContext(ctx, "repositories initialized")
 
 	// Initialize services
-	userService := service.NewUserService(userRepo)
+	userService := service.NewUserService(userRepo, db)
 	identityService := service.NewIdentityService(userRepo, refreshTokenRepo, affiliateRepo, outboxClient, db)
 	refreshTokenService := service.NewRefreshTokenService(refreshTokenRepo, multiLevelCache, db)
 	affiliateService := service.NewAffiliateService(affiliateRepo)
 	complianceService := service.NewComplianceService(complianceRepo)
 	jwtService := service.NewJWTService(jwtRepo)
-	platformService := service.NewPlatformService(platformRepo, tenantRepo)
+	platformService := service.NewPlatformService(platformRepo, tenantRepo, db)
 	referralService := service.NewReferralService(affiliateRepo)
 	totpService := service.NewTotpService(userRepo, db)
 	identityService.SetJWTService(jwtService)
@@ -230,6 +231,15 @@ func main() {
 			}
 		}
 		return c.JSON(fiber.Map{"status": "ready"})
+	})
+	app.Get("/health/ping", func(c *fiber.Ctx) error {
+		return c.JSON(fiber.Map{"status": "ok"})
+	})
+	app.Post("/health/ping", func(c *fiber.Ctx) error {
+		return c.JSON(fiber.Map{"status": "ok"})
+	})
+	app.Put("/health/ping", func(c *fiber.Ctx) error {
+		return c.JSON(fiber.Map{"status": "ok"})
 	})
 
 	// Run dev admin bootstrap (only in development)
@@ -303,6 +313,7 @@ func main() {
 	membershipHandler.RegisterRoutes(router)
 	router.Post("/customers/membership/subscribe", auth.AuthMiddleware(), membershipHandler.SubscribeMembership)
 	handler.NewAuthHandler(identityService, userService, refreshTokenService).RegisterRoutes(router)
+
 
 	log.InfoContext(ctx, "routes registered")
 

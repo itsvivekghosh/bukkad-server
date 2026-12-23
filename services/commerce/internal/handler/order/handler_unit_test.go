@@ -21,6 +21,7 @@ import (
 	"github.com/bhukkad/commerce/pkg/kafka"
 	cred "github.com/bhukkad/commerce/pkg/redis"
 	"github.com/gofiber/fiber/v2"
+	"github.com/jackc/pgx/v5"
 	"github.com/redis/go-redis/v9"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
@@ -204,6 +205,30 @@ func (f *fakeRepo) CreateOrderInvoice(ctx context.Context, i *order_domain.Order
 	return i, nil
 }
 
+func (f *fakeRepo) Transaction(ctx context.Context, fn func(ctx context.Context, tx pgx.Tx) error) error {
+	return fn(ctx, nil)
+}
+
+func (f *fakeRepo) GetCartTx(tx pgx.Tx, ctx context.Context, customerID int64) (*order_domain.Cart, error) {
+	return f.GetCart(ctx, customerID)
+}
+
+func (f *fakeRepo) CreateCartTx(tx pgx.Tx, ctx context.Context, c *order_domain.Cart) (*order_domain.Cart, error) {
+	return f.CreateCart(ctx, c)
+}
+
+func (f *fakeRepo) DeleteCartTx(tx pgx.Tx, ctx context.Context, cartID int64) error {
+	return f.DeleteCart(ctx, cartID)
+}
+
+func (f *fakeRepo) CreateCartItemTx(tx pgx.Tx, ctx context.Context, item *order_domain.CartItem) (*order_domain.CartItem, error) {
+	return f.CreateCartItem(ctx, item)
+}
+
+func (f *fakeRepo) GetCartItemsTx(tx pgx.Tx, ctx context.Context, cartID int64) ([]*order_domain.CartItem, error) {
+	return f.GetCartItems(ctx, cartID)
+}
+
 func setupOrderApp() (*fiber.App, *fakeRepo, *order_service.Service) {
 	// Set test env for payment service webhook secret
 	os.Setenv("APP_ENV", "test")
@@ -214,7 +239,7 @@ func setupOrderApp() (*fiber.App, *fakeRepo, *order_service.Service) {
 	k := &kafka.MockProducer{}
 	k.On("Write", mock.Anything, mock.Anything, mock.Anything).Return(nil).Maybe()
 	svc := order_service.NewService(repo, k, r)
-	paySvc := payment_service.NewService(nil, nil, nil)
+	paySvc := payment_service.NewService(nil, nil, nil, nil)
 	app := fiber.New()
 	New(svc).RegisterRoutes(app)
 	NewExtendedHandler(svc).RegisterRoutes(app)
@@ -271,8 +296,8 @@ func TestOrderHandler_CreateGetListStatus(t *testing.T) {
 	assert.Equal(t, 400, code)
 
 	code, body := doReq(t, app, "POST", "/orders/", map[string]interface{}{
-		"customer_id": 1, "restaurant_id": 2, "idempotency_key": "h1",
-		"items": []interface{}{map[string]interface{}{"menu_item_id": 10, "item_name": "Pizza", "unit_price": 100, "quantity": 1}},
+		"customerId": 1, "restaurantId": 2, "idempotency_key": "h1",
+		"items": []interface{}{map[string]interface{}{"menuItemId": 10, "itemName": "Pizza", "unitPrice": 100, "quantity": 1}},
 	}, nil)
 	require.Equal(t, 201, code, string(body))
 	var created map[string]interface{}
@@ -493,7 +518,7 @@ func TestGroupAndSubscriptionHandler_Validation(t *testing.T) {
 	app := fiber.New()
 	// nil-repo concrete services: validation paths return before repo
 	NewGroupOrderHandler(order_service.NewGroupOrderService(nil, nil, nil)).RegisterRoutes(app)
-	NewSubscriptionHandler(order_service.NewSubscriptionService(nil, nil, nil)).RegisterRoutes(app)
+	NewSubscriptionHandler(order_service.NewSubscriptionService(nil, nil, nil), nil).RegisterRoutes(app)
 
 	code, _ := doReq(t, app, "POST", "/group-orders/", map[string]interface{}{"host_user_id": 1, "restaurant_id": 2, "title": "T", "expires_at": "bad", "idempotency_key": "k"}, nil)
 	assert.Equal(t, 400, code)

@@ -287,8 +287,8 @@ func (m *MockSessionManager) CreateSession(ctx context.Context, userID, tenantID
 	return args.Get(0).(*session.Session), args.Error(1)
 }
 
-func (m *MockSessionManager) ValidateSession(ctx context.Context, token string) (*session.Session, error) {
-	args := m.Called(ctx, token)
+func (m *MockSessionManager) ValidateSession(ctx context.Context, token string, ipAddress string, userAgent string) (*session.Session, error) {
+	args := m.Called(ctx, token, ipAddress, userAgent)
 	if args.Get(0) == nil {
 		return nil, args.Error(1)
 	}

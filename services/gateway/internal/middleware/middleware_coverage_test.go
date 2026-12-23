@@ -277,7 +277,7 @@ func TestDefaultConfigs(t *testing.T) {
 
 	rl := DefaultRateLimitConfig(dead)
 	assert.True(t, rl.PerTenant && rl.PerUser && rl.PerIP)
-	assert.Equal(t, 1000, rl.RequestsPerWindow)
+	assert.Equal(t, 10000, rl.RequestsPerWindow)
 	assert.NotNil(t, rl.RateLimitConfig.KeyGenerator)
 	assert.NotNil(t, rl.RateLimitConfig.RedisClient)
 

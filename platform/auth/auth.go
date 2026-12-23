@@ -176,7 +176,7 @@ type TokenService interface {
 
 type SessionManager interface {
 	CreateSession(ctx context.Context, userID, tenantID uuid.UUID, userAgent, ipAddress string) (*Session, error)
-	ValidateSession(ctx context.Context, token string) (*Session, error)
+	ValidateSession(ctx context.Context, token string, ipAddress string, userAgent string) (*Session, error)
 	RefreshSession(ctx context.Context, refreshToken string) (*Session, error)
 	RevokeSession(ctx context.Context, token string) error
 	RevokeAllUserSessions(ctx context.Context, userID uuid.UUID) error

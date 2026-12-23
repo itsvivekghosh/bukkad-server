@@ -1,0 +1,25 @@
+# Per-Dockerfile ignore file for services/catalog/Dockerfile (takes precedence over root .dockerignore).
+# Mirrors root .dockerignore and adds large build artifacts.
+
+.git
+**/target
+**/node_modules
+.idea
+.vscode
+*.iml
+.DS_Store
+docs
+loadtest
+wallet-old.bak
+.trash-rootowned
+.jqwik-database
+dump.rdb
+
+.build-binaries
+/api
+/server
+platform/test_fiber
+scripts/e2e_go/e2e
+services/*/api
+services/*/server
+services/admin/main

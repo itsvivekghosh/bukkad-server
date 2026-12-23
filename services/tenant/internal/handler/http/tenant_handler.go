@@ -106,9 +106,18 @@ func (h *TenantHandler) GetTenant(c *fiber.Ctx) error {
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "Tenant ID required"})
 	}
 
+	// Validate UUID format early
+	if _, err := uuid.Parse(id); err != nil {
+		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "Invalid tenant ID format"})
+	}
+
 	resp, err := h.tenantService.GetTenant(c.Context(), id)
 	if err != nil {
 		return h.handleError(c, err)
+	}
+
+	if resp == nil {
+		return c.Status(fiber.StatusNotFound).JSON(fiber.Map{"error": "Tenant not found"})
 	}
 
 	return c.JSON(resp)

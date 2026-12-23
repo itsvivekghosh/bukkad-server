@@ -55,17 +55,18 @@ type UserServiceInterface interface {
 	GetUserDataForExport(ctx context.Context, userID uuid.UUID) (map[string]interface{}, error)
 	EraseUserData(ctx context.Context, userID uuid.UUID) error
 	UpdateUserProfile(ctx context.Context, userID uuid.UUID, firstName, lastName, phone string) error
+	GetUserBigIntID(ctx context.Context, userID uuid.UUID) (int64, error)
 }
 
 // RefreshTokenServiceInterface defines the interface for RefreshTokenService
 type RefreshTokenServiceInterface interface {
-	CreateRefreshToken(ctx context.Context, userID uuid.UUID) (string, error)
+	CreateRefreshToken(ctx context.Context, userID int64) (string, error)
 	ValidateRefreshToken(ctx context.Context, tokenString string) (*model.RefreshToken, error)
 	RevokeRefreshToken(ctx context.Context, tokenString string) error
-	RevokeAllForUser(ctx context.Context, userID uuid.UUID) error
-	GetAccessEpoch(ctx context.Context, userID uuid.UUID) (int64, error)
+	RevokeAllForUser(ctx context.Context, userID int64) error
+	GetAccessEpoch(ctx context.Context, userID int64) (int64, error)
 	CleanupExpiredTokens(ctx context.Context) (int64, error)
-	RotateRefreshToken(ctx context.Context, userID uuid.UUID, newToken string) error
+	RotateRefreshToken(ctx context.Context, userID int64, newToken string) error
 }
 
 // JWTServiceInterface defines the interface for JWTService

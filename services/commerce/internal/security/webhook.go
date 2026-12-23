@@ -2,12 +2,10 @@ package security
 
 import (
 	"crypto/hmac"
-	"crypto/sha1"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"hash"
 	"strings"
 
 	"github.com/gofiber/fiber/v2"
@@ -42,33 +40,13 @@ func VerifyHMAC(payload []byte, signature, secret string) bool {
 	return hmac.Equal([]byte(sig), []byte(expected))
 }
 
-// VerifyHMACSHA1 verifies an HMAC-SHA1 signature (for legacy webhooks)
-func VerifyHMACSHA1(payload []byte, signature, secret string) bool {
-	const prefix = "sha1="
-	if !strings.HasPrefix(signature, prefix) {
-		return false
-	}
-
-	sig := signature[len(prefix):]
-	if sig == "" {
-		return false
-	}
-
-	mac := hmac.New(func() hash.Hash { return sha1.New() }, []byte(secret))
-	mac.Write(payload)
-	expected := hex.EncodeToString(mac.Sum(nil))
-
-	return hmac.Equal([]byte(sig), []byte(expected))
-}
-
 // WebhookConfig holds webhook verification configuration
 type WebhookConfig struct {
-	Secret          string
-	HeaderName      string
-	Algorithm       string // "sha256" or "sha1"
-	StrictMode      bool   // Reject requests without signature
-	AllowedEvents   []string
-	SkipPaths       []string
+	Secret         string
+	HeaderName     string
+	StrictMode     bool   // Reject requests without signature
+	AllowedEvents  []string
+	SkipPaths      []string
 }
 
 // DefaultWebhookConfig returns default webhook configuration
@@ -76,7 +54,6 @@ func DefaultWebhookConfig(secret string) WebhookConfig {
 	return WebhookConfig{
 		Secret:      secret,
 		HeaderName:  "X-Signature",
-		Algorithm:   "sha256",
 		StrictMode:  true,
 		AllowedEvents: []string{},
 		SkipPaths:   []string{"/health", "/health/live", "/health/ready", "/metrics"},
@@ -91,10 +68,6 @@ func VerifyWebhookMiddleware(config WebhookConfig) fiber.Handler {
 
 	if config.HeaderName == "" {
 		config.HeaderName = HMACHeaderName
-	}
-
-	if config.Algorithm == "" {
-		config.Algorithm = "sha256"
 	}
 
 	// Pre-compute skip paths for faster lookup
@@ -136,19 +109,8 @@ func VerifyWebhookMiddleware(config WebhookConfig) fiber.Handler {
 			})
 		}
 
-		// Verify signature based on algorithm
-		var valid bool
-		switch config.Algorithm {
-		case "sha256":
-			valid = VerifyHMAC(c.Body(), c.Get(config.HeaderName), config.Secret)
-		case "sha1":
-			valid = VerifyHMACSHA1(c.Body(), c.Get(config.HeaderName), config.Secret)
-		default:
-			return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{
-				"error":   "invalid_algorithm",
-				"message": fmt.Sprintf("Unsupported HMAC algorithm: %s", config.Algorithm),
-			})
-		}
+		// Verify HMAC-SHA256 signature
+		valid := VerifyHMAC(c.Body(), c.Get(config.HeaderName), config.Secret)
 
 		if !valid {
 			return c.Status(fiber.StatusUnauthorized).JSON(fiber.Map{
@@ -232,19 +194,8 @@ func (wh *WebhookHandler) Middleware() fiber.Handler {
 			})
 		}
 
-		// Verify signature based on algorithm
-		var valid bool
-		switch wh.Config.Algorithm {
-		case "sha256":
-			valid = VerifyHMAC(body, signature, wh.Config.Secret)
-		case "sha1":
-			valid = VerifyHMACSHA1(body, signature, wh.Config.Secret)
-		default:
-			return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{
-				"error":   "invalid_algorithm",
-				"message": fmt.Sprintf("Unsupported HMAC algorithm: %s", wh.Config.Algorithm),
-			})
-		}
+		// Verify HMAC-SHA256 signature
+		valid := VerifyHMAC(body, signature, wh.Config.Secret)
 
 		if !valid {
 			return c.Status(fiber.StatusUnauthorized).JSON(fiber.Map{

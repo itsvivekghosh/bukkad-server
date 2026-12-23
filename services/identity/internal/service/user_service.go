@@ -10,14 +10,16 @@ import (
 	"github.com/bhukkad/identity/internal/model"
 	"github.com/bhukkad/identity/internal/repository"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 type UserService struct {
 	userRepo *repository.UserRepository
+	db       *pgxpool.Pool
 }
 
-func NewUserService(userRepo *repository.UserRepository) *UserService {
-	return &UserService{userRepo: userRepo}
+func NewUserService(userRepo *repository.UserRepository, db *pgxpool.Pool) *UserService {
+	return &UserService{userRepo: userRepo, db: db}
 }
 
 func (s *UserService) ListUsers(ctx context.Context, offset, limit int) ([]*model.User, int, error) {
@@ -48,6 +50,15 @@ func (s *UserService) DeactivateUser(ctx context.Context, id string) error {
 
 func (s *UserService) EraseUser(ctx context.Context, id string) error {
 	return s.userRepo.EraseUser(ctx, id)
+}
+
+func (s *UserService) GetUserBigIntID(ctx context.Context, userID uuid.UUID) (int64, error) {
+	var bigIntID int64
+	err := s.db.QueryRow(ctx, "SELECT id FROM users WHERE id_uuid = $1", userID).Scan(&bigIntID)
+	if err != nil {
+		return 0, err
+	}
+	return bigIntID, nil
 }
 
 // Address methods
