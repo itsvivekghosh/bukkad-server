@@ -141,9 +141,9 @@ server
 .env.bak.*
 .env.*.bak
 
-# Generated documentation
-docs/
-PRODUCTION_READINESS.md
+# Generated migration files (consolidated migrations are generated, not hand-written)
+migrations/001_consolidated.sql
+services/*/migrations/001_consolidated.sql
 
 # Generated migration files
 migrations/001_consolidated.sql
