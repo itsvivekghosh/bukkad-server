@@ -166,3 +166,7 @@ reports/
 local-stack.pids
 
 # =============================================================================
+
+# Large binaries - not suitable for git
+services/catalog/api
+services/notification/server
