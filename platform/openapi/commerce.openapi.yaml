@@ -1,0 +1,660 @@
+openapi: 3.0.3
+info:
+  title: Bhukkad Commerce API
+  version: 1.0.0
+  description: |
+    Commerce service API for order management, payments, carts, and delivery.
+    
+    ## Authentication
+    All endpoints require a valid JWT Bearer token. The token is issued by the
+    Identity service and contains user claims including user_id, email, roles,
+    and tenant_id.
+    
+    ## Rate Limiting
+    API requests are subject to rate limits per client IP and user ID.
+    Exceeding limits returns HTTP 429.
+    
+    ## Error Responses
+    All errors follow RFC 7807 Problem Details format:
+    ```json
+    {
+      "type": "https://api.bhukkad.com/problems/{error-type}",
+      "title": "Error title",
+      "status": 400,
+      "detail": "Human-readable error message",
+      "instance": "/api/v1/orders",
+      "trace_id": "unique-trace-id"
+    }
+    ```
+servers:
+  - url: http://localhost:8103
+    description: Local development
+  - url: https://api.bhukkad.com/commerce
+    description: Production
+tags:
+  - name: orders
+    description: Order management operations
+  - name: carts
+    description: Shopping cart management
+  - name: payments
+    description: Payment processing
+  - name: restaurants
+    description: Restaurant and catalog queries
+  - name: coupons
+    description: Coupon management
+paths:
+  /orders:
+    post:
+      summary: Create a new order
+      tags: [orders]
+      operationId: createOrder
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateOrderRequest'
+        description: Order creation payload
+      responses:
+        '201':
+          description: Order created successfully
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OrderResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+  '/orders/{order_id}':
+    get:
+      summary: Get order by ID
+      tags: [orders]
+      operationId: getOrder
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: order_id
+          in: path
+          required: true
+          schema:
+            type: integer
+            format: int64
+      responses:
+        '200':
+          description: Order details
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OrderResponse'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+    patch:
+      summary: Update order fields
+      tags: [orders]
+      operationId: updateOrder
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: order_id
+          in: path
+          required: true
+          schema:
+            type: integer
+            format: int64
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OrderUpdateRequest'
+      responses:
+        '200':
+          description: Order updated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OrderResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+  '/orders/{order_id}/status':
+    post:
+      summary: Update order status
+      tags: [orders]
+      operationId: updateOrderStatus
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: order_id
+          in: path
+          required: true
+          schema:
+            type: integer
+            format: int64
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OrderStatusUpdateRequest'
+      responses:
+        '200':
+          description: Order status updated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OrderResponse'
+        '400':
+          description: Invalid status transition
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /carts:
+    post:
+      summary: Create or get cart
+      tags: [carts]
+      operationId: createOrGetCart
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CartRequest'
+      responses:
+        '201':
+          description: Cart created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CartResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+  '/carts/{cart_id}':
+    get:
+      summary: Get cart by ID
+      tags: [carts]
+      operationId: getCart
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: cart_id
+          in: path
+          required: true
+          schema:
+            type: integer
+            format: int64
+      responses:
+        '200':
+          description: Cart details
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CartResponse'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+  /payments:
+    post:
+      summary: Create payment
+      tags: [payments]
+      operationId: createPayment
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PaymentRequest'
+      responses:
+        '201':
+          description: Payment created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaymentResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '402':
+          description: Payment failed
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /restaurants:
+    get:
+      summary: List restaurants
+      tags: [restaurants]
+      operationId: listRestaurants
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 20
+        - name: offset
+          in: query
+          schema:
+            type: integer
+            minimum: 0
+            default: 0
+      responses:
+        '200':
+          description: List of restaurants
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  restaurants:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Restaurant'
+                  total:
+                    type: integer
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+  /coupons:
+    post:
+      summary: Create coupon
+      tags: [coupons]
+      operationId: createCoupon
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CouponRequest'
+      responses:
+        '201':
+          description: Coupon created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CouponResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: |
+        JWT access token issued by Identity service.
+        Obtain via POST /api/v1/auth/login on Identity service.
+  schemas:
+    CreateOrderRequest:
+      type: object
+      required:
+        - customer_id
+        - restaurant_id
+        - items
+      properties:
+        customer_id:
+          type: integer
+          format: int64
+          description: ID of the customer placing the order
+        restaurant_id:
+          type: integer
+          format: int64
+          description: ID of the restaurant
+        items:
+          type: array
+          minItems: 1
+          items:
+            $ref: '#/components/schemas/OrderItemRequest'
+        coupon_code:
+          type: string
+          description: Optional coupon code
+        idempotency_key:
+          type: string
+          description: Idempotency key to prevent duplicate orders
+        delivery_address_id:
+          type: integer
+          format: int64
+        special_instructions:
+          type: string
+          maxLength: 500
+    OrderItemRequest:
+      type: object
+      required:
+        - menu_item_id
+        - name
+        - unit_price
+        - quantity
+      properties:
+        menu_item_id:
+          type: integer
+          format: int64
+        name:
+          type: string
+        unit_price:
+          type: number
+          format: double
+          minimum: 0
+        quantity:
+          type: integer
+          minimum: 1
+          default: 1
+        special_instructions:
+          type: string
+    OrderResponse:
+      type: object
+      properties:
+        id:
+          type: integer
+          format: int64
+        order_number:
+          type: string
+        customer_id:
+          type: integer
+          format: int64
+        restaurant_id:
+          type: integer
+          format: int64
+        status:
+          type: string
+          enum: [CREATED, CONFIRMED, PREPARING, READY, PICKED_UP, DELIVERED, CANCELLED, REFUNDED, SCHEDULED]
+        total_amount:
+          type: number
+          format: double
+        subtotal:
+          type: number
+          format: double
+        delivery_fee:
+          type: number
+          format: double
+        tax_amount:
+          type: number
+          format: double
+        discount_amount:
+          type: number
+          format: double
+        tip_amount:
+          type: number
+          format: double
+        wallet_amount_used:
+          type: number
+          format: double
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+        order_items:
+          type: array
+          items:
+            $ref: '#/components/schemas/OrderItemResponse'
+    OrderItemResponse:
+      type: object
+      properties:
+        id:
+          type: integer
+          format: int64
+        menu_item_id:
+          type: integer
+          format: int64
+        item_name:
+          type: string
+        unit_price:
+          type: number
+          format: double
+        quantity:
+          type: integer
+        unit_price:
+          type: number
+          format: double
+    OrderUpdateRequest:
+      type: object
+      properties:
+        status:
+          type: string
+          enum: [CREATED, CONFIRMED, PREPARING, READY, PICKED_UP, DELIVERED, CANCELLED, REFUNDED, SCHEDULED]
+        special_instructions:
+          type: string
+        total_amount:
+          type: number
+          format: double
+    OrderStatusUpdateRequest:
+      type: object
+      required:
+        - status
+      properties:
+        status:
+          type: string
+          enum: [CREATED, CONFIRMED, PREPARING, READY, PICKED_UP, DELIVERED, CANCELLED, REFUNDED, SCHEDULED]
+    CartRequest:
+      type: object
+      required:
+        - customer_id
+      properties:
+        customer_id:
+          type: integer
+          format: int64
+        restaurant_id:
+          type: integer
+          format: int64
+        coupon_code:
+          type: string
+    CartResponse:
+      type: object
+      properties:
+        id:
+          type: integer
+          format: int64
+        customer_id:
+          type: integer
+          format: int64
+        restaurant_id:
+          type: integer
+          format: int64
+        status:
+          type: string
+        coupon_code:
+          type: string
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+    PaymentRequest:
+      type: object
+      required:
+        - order_id
+        - amount
+        - payment_method
+      properties:
+        order_id:
+          type: integer
+          format: int64
+        amount:
+          type: number
+          format: double
+          minimum: 0
+        payment_method:
+          type: string
+          enum: [upi, card, wallet, cod]
+        payment_provider:
+          type: string
+    PaymentResponse:
+      type: object
+      properties:
+        id:
+          type: integer
+          format: int64
+        order_id:
+          type: integer
+          format: int64
+        amount:
+          type: number
+          format: double
+        status:
+          type: string
+        transaction_id:
+          type: string
+        created_at:
+          type: string
+          format: date-time
+    Restaurant:
+      type: object
+      properties:
+        id:
+          type: integer
+          format: int64
+        name:
+          type: string
+        description:
+          type: string
+        address:
+          type: string
+        phone:
+          type: string
+        is_active:
+          type: boolean
+        avg_rating:
+          type: number
+          format: double
+        rating:
+          type: number
+          format: double
+        opening_time:
+          type: string
+        closing_time:
+          type: string
+        is_open:
+          type: boolean
+        total_reviews:
+          type: integer
+    CouponRequest:
+      type: object
+      required:
+        - code
+        - discount_type
+        - discount_value
+      properties:
+        code:
+          type: string
+          maxLength: 50
+        description:
+          type: string
+        discount_type:
+          type: string
+          enum: [PERCENTAGE, FIXED]
+        discount_value:
+          type: number
+          format: double
+          minimum: 0
+        minimum_order_amount:
+          type: number
+          format: double
+          minimum: 0
+        maximum_discount_amount:
+          type: number
+          format: double
+          minimum: 0
+        valid_from:
+          type: string
+          format: date-time
+        valid_until:
+          type: string
+          format: date-time
+    CouponResponse:
+      type: object
+      properties:
+        id:
+          type: integer
+          format: int64
+        code:
+          type: string
+        is_active:
+          type: boolean
+        created_at:
+          type: string
+          format: date-time
+  responses:
+    BadRequest:
+      description: Invalid request
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    Unauthorized:
+      description: Missing or invalid authentication
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    NotFound:
+      description: Resource not found
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    TooManyRequests:
+      description: Rate limit exceeded
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    InternalServerError:
+      description: Internal server error
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    ErrorResponse:
+      type: object
+      properties:
+        type:
+          type: string
+          example: "https://api.bhukkad.com/problems/validation_error"
+        title:
+          type: string
+          example: "Validation Error"
+        status:
+          type: integer
+          example: 400
+        detail:
+          type: string
+          example: "customer_id is required"
+        instance:
+          type: string
+          example: "/api/v1/orders"
+        trace_id:
+          type: string
+          example: "abc123-def456"

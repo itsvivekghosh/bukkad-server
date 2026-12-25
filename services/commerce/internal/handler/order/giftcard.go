@@ -9,6 +9,7 @@ import (
 	order_domain "github.com/bhukkad/commerce/internal/domain/order"
 	order_service "github.com/bhukkad/commerce/internal/service/order"
 	"github.com/gofiber/fiber/v2"
+	"github.com/shopspring/decimal"
 )
 
 type GiftCardHandler struct {
@@ -58,9 +59,9 @@ func (h *GiftCardHandler) CreateGiftCard(c *fiber.Ctx) error {
 
 	gc := &order_domain.GiftCard{
 		Code:           "", // Will be generated
-		Balance:        amount,
+		Balance:        decimal.NewFromFloat(amount),
 		Status:         "ACTIVE",
-		Amount:         amount,
+		Amount:         decimal.NewFromFloat(amount),
 		RecipientEmail: req.RecipientEmail,
 		RecipientName:  req.RecipientName,
 		Message:        req.Message,

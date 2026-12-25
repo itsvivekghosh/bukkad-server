@@ -2,6 +2,7 @@ package middleware
 
 import (
 	"errors"
+	"fmt"
 	"net/http"
 	"strconv"
 	"sync/atomic"
@@ -211,8 +212,9 @@ func (c *CircuitBreakerHTTPClient) emitMetrics() {
 
 // CircuitBreakerMiddleware provides circuit breaker as Fiber middleware for inbound requests
 type CircuitBreakerMiddleware struct {
-	breaker *gobreaker.CircuitBreaker
-	config  CircuitBreakerConfig
+	breaker   *gobreaker.CircuitBreaker
+	config    CircuitBreakerConfig
+	fallback  fiber.Handler
 }
 
 // NewCircuitBreakerMiddleware creates a new circuit breaker middleware
@@ -238,6 +240,13 @@ func NewCircuitBreakerMiddleware(cfg CircuitBreakerConfig) *CircuitBreakerMiddle
 	}
 }
 
+// SetFallback sets a fallback handler to call when the circuit is open.
+// The fallback handler should return a graceful degraded response instead of
+// a 503 Service Unavailable.
+func (m *CircuitBreakerMiddleware) SetFallback(fallback fiber.Handler) {
+	m.fallback = fallback
+}
+
 // Middleware returns the Fiber middleware handler
 func (m *CircuitBreakerMiddleware) Middleware() fiber.Handler {
 	return func(c *fiber.Ctx) error {
@@ -252,9 +261,14 @@ func (m *CircuitBreakerMiddleware) Middleware() fiber.Handler {
 
 		if err != nil {
 			if errors.Is(err, gobreaker.ErrOpenState) {
-				// Return 503 Service Unavailable when circuit is open
+				// Circuit is open - use fallback handler if available,
+				// otherwise return 503 Service Unavailable
+				if m.fallback != nil {
+					return m.fallback(c)
+				}
 				return c.Status(http.StatusServiceUnavailable).JSON(fiber.Map{
-					"error": "service temporarily unavailable",
+					"error":   "service_temporarily_unavailable",
+					"message": "Circuit breaker is open, service is temporarily unavailable",
 				})
 			}
 			return err
@@ -390,4 +404,29 @@ func (cb *AtomicCircuitBreaker) State() string {
 // GetFailures returns current failure count.
 func (cb *AtomicCircuitBreaker) GetFailures() int32 {
 	return cb.failures.Load()
+}
+
+// FallbackServiceUnavailable returns a fiber.Handler that returns a 503
+// with a "service temporarily unavailable" message. Use this as a circuit
+// breaker fallback for non-critical downstream dependencies.
+func FallbackServiceUnavailable(serviceName string) fiber.Handler {
+	return func(c *fiber.Ctx) error {
+		return c.Status(http.StatusServiceUnavailable).JSON(fiber.Map{
+			"error":   "service_temporarily_unavailable",
+			"service": serviceName,
+			"message": fmt.Sprintf("%s is temporarily unavailable, please try again later", serviceName),
+		})
+	}
+}
+
+// FallbackDegradedResponse returns a fiber.Handler that returns a 200 with
+// a degraded response message. Use this when the service can operate in
+// degraded mode without the downstream dependency.
+func FallbackDegradedResponse(message string) fiber.Handler {
+	return func(c *fiber.Ctx) error {
+		return c.Status(http.StatusOK).JSON(fiber.Map{
+			"error":   "degraded_mode",
+			"message": message,
+		})
+	}
 }

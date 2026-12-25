@@ -9,6 +9,7 @@ import (
 	order_repo "github.com/bhukkad/commerce/internal/repository/order"
 	"github.com/bhukkad/commerce/pkg/kafka"
 	"github.com/bhukkad/commerce/pkg/redis"
+	"github.com/shopspring/decimal"
 )
 
 type GiftCardService struct {
@@ -36,7 +37,7 @@ func (s *GiftCardService) RedeemGiftCard(ctx context.Context, code string, custo
 	return s.repo.RedeemGiftCard(ctx, code, customerID)
 }
 
-func (s *GiftCardService) GetBalance(ctx context.Context, code string) (*float64, error) {
+func (s *GiftCardService) GetBalance(ctx context.Context, code string) (*decimal.Decimal, error) {
 	gc, err := s.repo.GetGiftCardByCode(ctx, code)
 	if err != nil {
 		return nil, err

@@ -20,6 +20,7 @@ import (
 	payment_service "github.com/bhukkad/commerce/internal/service/payment"
 	"github.com/bhukkad/commerce/pkg/kafka"
 	cred "github.com/bhukkad/commerce/pkg/redis"
+	"github.com/shopspring/decimal"
 	"github.com/gofiber/fiber/v2"
 	"github.com/jackc/pgx/v5"
 	"github.com/redis/go-redis/v9"
@@ -280,7 +281,7 @@ func seedOrder(t *testing.T, svc *order_service.Service) *order_domain.OrderResp
 	t.Helper()
 	resp, err := svc.CreateOrder(context.Background(), &order_domain.OrderCreateRequest{
 		CustomerID: 1, RestaurantID: 2,
-		Items: []order_domain.OrderItemRequest{{MenuItemID: 10, ItemName: "Pizza", UnitPrice: 100, Quantity: 1}},
+		Items: []order_domain.OrderItemRequest{{MenuItemID: 10, ItemName: "Pizza", UnitPrice: decimal.NewFromInt(100), Quantity: 1}},
 	})
 	require.NoError(t, err)
 	return resp
@@ -339,7 +340,7 @@ func TestOrderHandler_CartCouponExtendedCustomer(t *testing.T) {
 	app, repo, svc := setupOrderApp()
 	seed := seedOrder(t, svc)
 	ctx := context.Background()
-	_, _ = repo.CreateCoupon(ctx, &order_domain.Coupon{ID: 1, Code: "SAVE", Active: true, DiscountType: "FIXED", DiscountValue: 10, ValidFrom: time.Now().Add(-time.Hour), ValidUntil: time.Now().Add(time.Hour)})
+	_, _ = repo.CreateCoupon(ctx, &order_domain.Coupon{ID: 1, Code: "SAVE", Active: true, DiscountType: "FIXED", DiscountValue: decimal.NewFromInt(10), ValidFrom: time.Now().Add(-time.Hour), ValidUntil: time.Now().Add(time.Hour)})
 
 	// carts (Handler)
 	code, _ := doReq(t, app, "POST", "/carts/", map[string]interface{}{"customer_id": "da672cee-3793-4b5c-a005-a6a5f31a2bfa"}, nil)
@@ -416,7 +417,12 @@ func TestOrderHandler_ExtraEndpoints(t *testing.T) {
 	assert.Equal(t, 400, code)
 	code, _ = doReq(t, app, "GET", fmt.Sprintf("/orders/%d/timeline", seed.ID), nil, nil)
 	assert.Equal(t, 200, code)
-	code, _ = doReq(t, app, "POST", fmt.Sprintf("/orders/%d/status/CONFIRMED", seed.ID), nil, nil)
+	// Create a fresh order for CONFIRMED transition test (seed is already DELIVERED)
+	confirmResp, _ := svc.CreateOrder(context.Background(), &order_domain.OrderCreateRequest{
+		CustomerID: 1, RestaurantID: 2,
+		Items: []order_domain.OrderItemRequest{{MenuItemID: 10, ItemName: "Pizza", UnitPrice: decimal.NewFromInt(100), Quantity: 1}},
+	})
+	code, _ = doReq(t, app, "POST", fmt.Sprintf("/orders/%d/status/CONFIRMED", confirmResp.ID), nil, nil)
 	assert.Equal(t, 200, code)
 	code, _ = doReq(t, app, "POST", "/orders/stream/customer/1/tracking-token", nil, nil)
 	// fake GetOrderWithItems now errors for missing only; seed exists

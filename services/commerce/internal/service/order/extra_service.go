@@ -14,6 +14,7 @@ import (
 	"time"
 
 	order_domain "github.com/bhukkad/commerce/internal/domain/order"
+	"github.com/shopspring/decimal"
 )
 
 type ItemFrequency struct {
@@ -73,8 +74,8 @@ func (s *Service) ListGiftCards(ctx context.Context, customerID int64) ([]*order
 }
 
 // IssueGiftCard mints and persists a gift card for a purchaser.
-func (s *Service) IssueGiftCard(ctx context.Context, purchaserID int64, amount float64, recipientEmail, recipientName, message string) (*order_domain.GiftCard, error) {
-	if amount <= 0 {
+func (s *Service) IssueGiftCard(ctx context.Context, purchaserID int64, amount decimal.Decimal, recipientEmail, recipientName, message string) (*order_domain.GiftCard, error) {
+	if amount.LessThanOrEqual(decimal.Zero) {
 		return nil, fmt.Errorf("amount is required and must be positive")
 	}
 	buf := make([]byte, 12)

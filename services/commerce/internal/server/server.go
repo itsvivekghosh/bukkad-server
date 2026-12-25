@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"fmt"
+	"net/http"
 	"strings"
 
 	"github.com/gofiber/fiber/v2/middleware/compress"
@@ -61,6 +62,7 @@ func New(cfg *config.Config, db *database.Pool, redisClient *redis.Client, kafka
 		ReadTimeout:  30 * time.Second,
 		WriteTimeout: 30 * time.Second,
 		IdleTimeout:  60 * time.Second,
+		Concurrency:  256 * 1024,
 		ErrorHandler: customErrorHandler,
 	})
 
@@ -216,7 +218,15 @@ func (s *Server) setupMiddleware() {
 		return c.JSON(fiber.Map{"status": "ok"})
 	})
 	s.app.Get("/health/ready", func(c *fiber.Ctx) error {
-		return c.JSON(fiber.Map{"status": "ready"})
+		ctx := c.Context()
+		response := s.healthChecker.Check(ctx)
+
+		statusCode := http.StatusOK
+		if response.Status != "healthy" {
+			statusCode = http.StatusServiceUnavailable
+		}
+
+		return c.Status(statusCode).JSON(response)
 	})
 	s.app.Get("/metrics", s.metrics.PrometheusHandler())
 
@@ -280,6 +290,7 @@ func (s *Server) setupRoutes() {
 
 	// API routes
 	api := s.app.Group("/api/v1")
+	api.Use(pmw.TenantMiddleware())
 
 	// OpenAPI / Swagger UI (inline to avoid extra deps)
 	doc := fiber.Map{

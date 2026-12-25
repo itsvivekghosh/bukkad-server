@@ -9,6 +9,7 @@ import (
 	order_repo "github.com/bhukkad/commerce/internal/repository/order"
 	"github.com/bhukkad/commerce/pkg/kafka"
 	"github.com/bhukkad/commerce/pkg/redis"
+	"github.com/shopspring/decimal"
 )
 
 type CouponService struct {
@@ -50,7 +51,7 @@ func (s *CouponService) ListCoupons(ctx context.Context, filter order_domain.Cou
 	return coupons, err
 }
 
-func (s *CouponService) ValidateCoupon(ctx context.Context, code string, subtotal float64, customerID int64) (*order_domain.Coupon, error) {
+func (s *CouponService) ValidateCoupon(ctx context.Context, code string, subtotal decimal.Decimal, customerID int64) (*order_domain.Coupon, error) {
 	coupon, err := s.repo.GetCouponByCode(ctx, code)
 	if err != nil {
 		return nil, err
@@ -68,7 +69,7 @@ func (s *CouponService) ValidateCoupon(ctx context.Context, code string, subtota
 		return nil, fmt.Errorf("coupon has expired or not yet valid")
 	}
 
-	if coupon.MinimumOrderAmount != nil && subtotal < *coupon.MinimumOrderAmount {
+	if coupon.MinimumOrderAmount != nil && subtotal.LessThan(*coupon.MinimumOrderAmount) {
 		return nil, fmt.Errorf("minimum order amount not met")
 	}
 
@@ -116,16 +117,16 @@ func (s *CouponService) GetCouponUsageCount(ctx context.Context, couponID int64)
 	return len(usages), nil
 }
 
-func (s *CouponService) CalculateDiscount(coupon *order_domain.Coupon, subtotal float64) float64 {
+func (s *CouponService) CalculateDiscount(coupon *order_domain.Coupon, subtotal decimal.Decimal) decimal.Decimal {
 	switch coupon.DiscountType {
 	case "PERCENTAGE":
-		return subtotal * coupon.DiscountValue / 100
+		return subtotal.Mul(coupon.DiscountValue).Div(decimal.NewFromInt(100))
 	case "FIXED":
-		if coupon.DiscountValue > subtotal {
+		if coupon.DiscountValue.GreaterThan(subtotal) {
 			return subtotal
 		}
 		return coupon.DiscountValue
 	default:
-		return 0
+		return decimal.Decimal{}
 	}
 }

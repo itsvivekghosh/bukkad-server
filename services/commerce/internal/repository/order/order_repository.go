@@ -264,7 +264,7 @@ func (r *Repository) GetMenuItemPricesByUUIDs(ctx context.Context, ids []string)
 		if err := rows.Scan(&mp.ID, &mp.Name, &price, &mp.RestaurantID); err != nil {
 			return nil, fmt.Errorf("scan menu item price: %w", err)
 		}
-		mp.Price, _ = price.Float64()
+		mp.Price = price
 		out[mp.ID] = mp
 	}
 	return out, rows.Err()
@@ -342,7 +342,7 @@ func (r *Repository) GetOrderWithItems(ctx context.Context, id int64) (*order_do
 		var itemOrderID sql.NullInt64
 		var menuItemID sql.NullInt64
 		var itemName sql.NullString
-		var unitPrice sql.NullFloat64
+		var unitPriceStr sql.NullString
 		var quantity sql.NullInt64
 		var itemSpecial sql.NullString
 		var itemCreatedAt sql.NullTime
@@ -355,7 +355,7 @@ func (r *Repository) GetOrderWithItems(ctx context.Context, id int64) (*order_do
 			&o.ScheduledAt, &o.LiveETAMinutes, &o.LiveETAAt, &o.WalletAmountUsed,
 			&o.FulfillmentType, &o.DeviceID, &o.GuestPhone, &o.GiftMessage,
 			&o.RecipientName, &o.RecipientPhone, &o.CouponID, &o.Version,
-			&itemID, &itemOrderID, &menuItemID, &itemName, &unitPrice, &quantity,
+			&itemID, &itemOrderID, &menuItemID, &itemName, &unitPriceStr, &quantity,
 			&itemSpecial, &itemCreatedAt,
 		); err != nil {
 			return nil, nil, err
@@ -367,12 +367,20 @@ func (r *Repository) GetOrderWithItems(ctx context.Context, id int64) (*order_do
 
 		if itemID.Valid && itemID.Int64 != 0 && !seen[itemID.Int64] {
 			seen[itemID.Int64] = true
+			var itemUnitPrice decimal.Decimal
+			if unitPriceStr.Valid {
+				var err error
+				itemUnitPrice, err = decimal.NewFromString(unitPriceStr.String)
+				if err != nil {
+					return nil, nil, fmt.Errorf("parse unit price: %w", err)
+				}
+			}
 			items = append(items, &order_domain.OrderItem{
 				ID:                  itemID.Int64,
 				OrderID:             id,
 				MenuItemID:          menuItemID.Int64,
 				ItemName:            itemName.String,
-				UnitPrice:           unitPrice.Float64,
+				UnitPrice:           itemUnitPrice,
 				Quantity:            int(quantity.Int64),
 				SpecialInstructions: itemSpecial.String,
 				CreatedAt:           itemCreatedAt.Time,

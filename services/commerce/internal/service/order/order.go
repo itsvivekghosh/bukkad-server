@@ -10,7 +10,7 @@ import (
 	json "github.com/goccy/go-json"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
-	"math"
+	"github.com/shopspring/decimal"
 	"sync"
 	"time"
 
@@ -96,6 +96,7 @@ type Service struct {
 	redisBulkhead *Bulkhead
 	dbBulkhead    *Bulkhead
 	responsePool  *sync.Pool
+	stateMachine  *order_domain.StateMachine
 }
 
 func NewService(repo order_repo.RepositoryInterface, kafkaProducer kafka.ProducerInterface, redisClient redis.ClientInterface) *Service {
@@ -110,6 +111,7 @@ func NewService(repo order_repo.RepositoryInterface, kafkaProducer kafka.Produce
 		kafkaBulkhead: NewBulkhead(50, 500),
 		redisBulkhead: NewBulkhead(100, 1000),
 		dbBulkhead:    NewBulkhead(150, 1500),
+		stateMachine:  order_domain.NewStateMachine(),
 	}
 	s.responsePool = &sync.Pool{
 		New: func() interface{} {
@@ -152,7 +154,7 @@ func (s *Service) CreateOrder(ctx context.Context, req *order_domain.OrderCreate
 		if item.Quantity <= 0 {
 			return nil, fmt.Errorf("%w: item quantity must be positive", ErrInvalidOrderRequest)
 		}
-		if item.UnitPrice < 0 {
+		if item.UnitPrice.LessThan(decimal.Zero) {
 			return nil, fmt.Errorf("%w: item unit_price must not be negative", ErrInvalidOrderRequest)
 		}
 		if item.MenuItemID <= 0 && item.MenuItemUUID == "" {
@@ -259,13 +261,13 @@ func (s *Service) CreateOrder(ctx context.Context, req *order_domain.OrderCreate
 	}
 
 	// Calculate totals
-	var subtotal float64
+	var subtotal decimal.Decimal
 	for _, item := range req.Items {
-		subtotal += item.UnitPrice * float64(item.Quantity)
+		subtotal = subtotal.Add(item.UnitPrice.Mul(decimal.NewFromInt(int64(item.Quantity))))
 	}
 
 	// Apply coupon if provided
-	var discountAmount float64
+	var discountAmount decimal.Decimal
 	var couponID *int64
 	if req.CouponCode != "" {
 		coupon, err := s.getCoupon(ctx, req.CouponCode)
@@ -279,13 +281,13 @@ func (s *Service) CreateOrder(ctx context.Context, req *order_domain.OrderCreate
 	}
 
 	// Calculate delivery fee (simplified)
-	deliveryFee := float64(0)
-	if subtotal < 299 {
-		deliveryFee = 30.0
+	deliveryFee := decimal.Zero
+	if subtotal.LessThan(decimal.NewFromInt(299)) {
+		deliveryFee = decimal.NewFromInt(30)
 	}
 
-	taxAmount := subtotal * 0.18 // 18% GST
-	totalAmount := subtotal + deliveryFee + taxAmount - discountAmount - req.WalletAmountUsed + req.TipAmount
+	taxAmount := subtotal.Mul(decimal.NewFromFloat(0.18)) // 18% GST
+	totalAmount := subtotal.Add(deliveryFee).Add(taxAmount).Sub(discountAmount).Sub(req.WalletAmountUsed).Add(req.TipAmount)
 
 	// Create order
 	o := &order_domain.Order{
@@ -346,7 +348,7 @@ func (s *Service) CreateOrder(ctx context.Context, req *order_domain.OrderCreate
 	if !s.dbCB.Allow() {
 		return nil, fmt.Errorf("database circuit breaker is open")
 	}
-	createdOrder, err := s.repo.CreateOrderWithItems(ctx, o, items, couponID, req.CustomerID, inventoryReserves, req.WalletAmountUsed, subtotal, "order.created", func(created *order_domain.Order) interface{} {
+	createdOrder, err := s.repo.CreateOrderWithItems(ctx, o, items, couponID, req.CustomerID, inventoryReserves, req.WalletAmountUsed.InexactFloat64(), subtotal.InexactFloat64(), "order.created", func(created *order_domain.Order) interface{} {
 		return OrderCreatedEvent{
 			OrderID:         created.ID,
 			CustomerID:      req.CustomerID,
@@ -393,7 +395,7 @@ func (s *Service) CreateOrder(ctx context.Context, req *order_domain.OrderCreate
 		}
 	}
 
-	log.Info().Int64("order_id", createdOrder.ID).Str("order_number", orderNumber).Str("customer_id", fmt.Sprintf("%d", req.CustomerID)).Str("restaurant_id", fmt.Sprintf("%d", req.RestaurantID)).Float64("total_amount", totalAmount).Msg("order created successfully")
+	log.Info().Int64("order_id", createdOrder.ID).Str("order_number", orderNumber).Str("customer_id", fmt.Sprintf("%d", req.CustomerID)).Str("restaurant_id", fmt.Sprintf("%d", req.RestaurantID)).Str("total_amount", totalAmount.String()).Msg("order created successfully")
 
 	return resp, nil
 }
@@ -471,7 +473,7 @@ func (s *Service) validateCreateRequest(req *order_domain.OrderCreateRequest) er
 		if item.Quantity <= 0 {
 			return fmt.Errorf("%w: item quantity must be positive", ErrInvalidOrderRequest)
 		}
-		if item.UnitPrice < 0 {
+		if item.UnitPrice.LessThan(decimal.Zero) {
 			return fmt.Errorf("%w: item unit_price must not be negative", ErrInvalidOrderRequest)
 		}
 		if item.MenuItemID <= 0 {
@@ -543,12 +545,14 @@ func (s *Service) validateItemsParallel(ctx context.Context, req *order_domain.O
 }
 
 // calculateTotals computes order totals.
-func (s *Service) calculateTotals(req *order_domain.OrderCreateRequest, prices map[string]order_repo.MenuItemPrice) (subtotal, discountAmount, deliveryFee, taxAmount, totalAmount float64, couponID *int64) {
-	var st float64
+func (s *Service) calculateTotals(req *order_domain.OrderCreateRequest, prices map[string]order_repo.MenuItemPrice) (decimal.Decimal, decimal.Decimal, decimal.Decimal, decimal.Decimal, decimal.Decimal, *int64) {
+	var st decimal.Decimal
 	for _, item := range req.Items {
-		st += item.UnitPrice * float64(item.Quantity)
+		st = st.Add(item.UnitPrice.Mul(decimal.NewFromInt(int64(item.Quantity))))
 	}
-	subtotal = st
+	subtotal := st
+	var couponID *int64
+	var discountAmount, deliveryFee, taxAmount, totalAmount decimal.Decimal
 
 	if req.CouponCode != "" {
 		coupon, err := s.getCoupon(context.Background(), req.CouponCode)
@@ -558,17 +562,17 @@ func (s *Service) calculateTotals(req *order_domain.OrderCreateRequest, prices m
 		}
 	}
 
-	if subtotal < 299 {
-		deliveryFee = 30.0
+	if subtotal.LessThan(decimal.NewFromInt(299)) {
+		deliveryFee = decimal.NewFromInt(30)
 	}
-	taxAmount = subtotal * 0.18
-	totalAmount = subtotal + deliveryFee + taxAmount - discountAmount - req.WalletAmountUsed + req.TipAmount
+	taxAmount = subtotal.Mul(decimal.NewFromFloat(0.18))
+	totalAmount = subtotal.Add(deliveryFee).Add(taxAmount).Sub(discountAmount).Sub(req.WalletAmountUsed).Add(req.TipAmount)
 
-	return
+	return subtotal, discountAmount, deliveryFee, taxAmount, totalAmount, couponID
 }
 
 // createOrderAsync performs the actual order creation in background.
-func (s *Service) createOrderAsync(ctx context.Context, req *order_domain.OrderCreateRequest, prices map[string]order_repo.MenuItemPrice, reserves []order_repo.InventoryReserve, subtotal, discountAmount, deliveryFee, taxAmount, totalAmount float64, couponID *int64) {
+func (s *Service) createOrderAsync(ctx context.Context, req *order_domain.OrderCreateRequest, prices map[string]order_repo.MenuItemPrice, reserves []order_repo.InventoryReserve, subtotal, discountAmount, deliveryFee, taxAmount, totalAmount decimal.Decimal, couponID *int64) {
 	// Generate order number
 	orderNumber := fmt.Sprintf("ORD-%d-%s", time.Now().Unix(), uuid.New().String()[:8])
 
@@ -632,7 +636,7 @@ func (s *Service) createOrderAsync(ctx context.Context, req *order_domain.OrderC
 	}
 
 	// Single transaction: order + items + coupon + inventory + outbox
-	createdOrder, err := s.repo.CreateOrderWithItems(ctx, o, items, couponID, req.CustomerID, reserves, req.WalletAmountUsed, subtotal, "order.created", func(created *order_domain.Order) interface{} {
+	createdOrder, err := s.repo.CreateOrderWithItems(ctx, o, items, couponID, req.CustomerID, reserves, req.WalletAmountUsed.InexactFloat64(), subtotal.InexactFloat64(), "order.created", func(created *order_domain.Order) interface{} {
 		return OrderCreatedEvent{
 			OrderID:         created.ID,
 			CustomerID:      req.CustomerID,
@@ -825,7 +829,22 @@ func (s *Service) publishOrderBrokerEvent(order *order_domain.Order, status stri
 }
 
 func (s *Service) UpdateOrderStatus(ctx context.Context, id int64, status order_domain.OrderStatus) error {
-	existing, _ := s.repo.GetOrderByID(ctx, id)
+	existing, err := s.repo.GetOrderByID(ctx, id)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) || errors.Is(err, sql.ErrNoRows) {
+			return fmt.Errorf("%w", ErrOrderNotFound)
+		}
+		return err
+	}
+	if existing == nil {
+		return fmt.Errorf("%w", ErrOrderNotFound)
+	}
+
+	// Validate state transition
+	if err := s.stateMachine.CanTransition(existing.Status, status); err != nil {
+		return fmt.Errorf("invalid order status transition: %w", err)
+	}
+
 	consume := status == order_domain.OrderStatusDelivered
 	if consume {
 		if err := s.repo.UpdateOrderStatusWithInventory(ctx, id, status, true); err != nil {
@@ -834,7 +853,18 @@ func (s *Service) UpdateOrderStatus(ctx context.Context, id int64, status order_
 	} else if err := s.repo.UpdateOrderStatus(ctx, id, status); err != nil {
 		return err
 	}
-	if existing != nil {
+
+	// Record transition history
+	if existing.Status != status {
+		transition := order_domain.OrderStatusTransition{
+			OrderID:    id,
+			FromStatus: existing.Status,
+			ToStatus:   status,
+			ChangedAt:  time.Now(),
+		}
+		if existing.TransitionHistory != nil {
+			existing.TransitionHistory.Add(transition)
+		}
 		existing.Status = status
 		s.publishOrderBrokerEvent(existing, string(status))
 	}
@@ -946,7 +976,7 @@ func (s *Service) getCoupon(ctx context.Context, code string) (*order_domain.Cou
 	return s.repo.GetCouponByCode(ctx, code)
 }
 
-func (s *Service) isCouponValid(coupon *order_domain.Coupon, subtotal float64) bool {
+func (s *Service) isCouponValid(coupon *order_domain.Coupon, subtotal decimal.Decimal) bool {
 	if !coupon.Active {
 		return false
 	}
@@ -956,20 +986,23 @@ func (s *Service) isCouponValid(coupon *order_domain.Coupon, subtotal float64) b
 	if coupon.UsageLimit != nil && coupon.UsedCount >= *coupon.UsageLimit {
 		return false
 	}
-	if coupon.MinimumOrderAmount != nil && subtotal < *coupon.MinimumOrderAmount {
+	if coupon.MinimumOrderAmount != nil && subtotal.LessThan(*coupon.MinimumOrderAmount) {
 		return false
 	}
 	return true
 }
 
-func (s *Service) calculateDiscount(coupon *order_domain.Coupon, subtotal float64) float64 {
+func (s *Service) calculateDiscount(coupon *order_domain.Coupon, subtotal decimal.Decimal) decimal.Decimal {
 	switch coupon.DiscountType {
 	case "PERCENTAGE":
-		return subtotal * coupon.DiscountValue / 100
+		return subtotal.Mul(coupon.DiscountValue).Div(decimal.NewFromInt(100))
 	case "FIXED":
-		return float64(math.Min(coupon.DiscountValue, subtotal))
+		if coupon.DiscountValue.LessThan(subtotal) {
+			return coupon.DiscountValue
+		}
+		return subtotal
 	default:
-		return 0
+		return decimal.Zero
 	}
 }
 
@@ -993,7 +1026,7 @@ type OrderCreatedEvent struct {
 	OrderID         int64                           `json:"order_id"`
 	CustomerID      int64                           `json:"customer_id"`
 	RestaurantID    int64                           `json:"restaurant_id"`
-	TotalAmount     float64                         `json:"total_amount"`
+	TotalAmount     decimal.Decimal                 `json:"total_amount"`
 	OrderNumber     string                          `json:"order_number"`
 	Items           []order_domain.OrderItemRequest `json:"items"`
 	ScheduledAt     *time.Time                      `json:"scheduled_at,omitempty"`
@@ -1001,12 +1034,12 @@ type OrderCreatedEvent struct {
 }
 
 type OrderCancelledEvent struct {
-	OrderID      int64   `json:"order_id"`
-	CustomerID   int64   `json:"customer_id"`
-	RestaurantID int64   `json:"restaurant_id"`
-	Reason       string  `json:"reason"`
-	CancelledBy  string  `json:"cancelled_by"`
-	RefundAmount float64 `json:"refund_amount"`
+	OrderID      int64             `json:"order_id"`
+	CustomerID   int64             `json:"customer_id"`
+	RestaurantID int64             `json:"restaurant_id"`
+	Reason       string            `json:"reason"`
+	CancelledBy  string            `json:"cancelled_by"`
+	RefundAmount decimal.Decimal   `json:"refund_amount"`
 }
 
 type OrderStatusChangedEvent struct {
@@ -1042,8 +1075,8 @@ func (s *Service) Reorder(ctx context.Context, customerID int64, pastOrderID int
 		ScheduledAt:         pastOrder.ScheduledAt,
 		FulfillmentType:     pastOrder.FulfillmentType,
 		CouponCode:          "",
-		WalletAmountUsed:    0,
-		TipAmount:           0,
+		WalletAmountUsed:    decimal.Zero,
+		TipAmount:           decimal.Zero,
 		DeviceID:            pastOrder.DeviceID,
 		GuestPhone:          pastOrder.GuestPhone,
 		GiftMessage:         pastOrder.GiftMessage,

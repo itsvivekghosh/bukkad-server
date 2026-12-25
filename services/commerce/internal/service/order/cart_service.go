@@ -13,6 +13,7 @@ import (
 	"github.com/bhukkad/commerce/pkg/kafka"
 	"github.com/bhukkad/commerce/pkg/redis"
 	"github.com/jackc/pgx/v5"
+	"github.com/shopspring/decimal"
 )
 
 type CartService struct {
@@ -205,12 +206,12 @@ func (s *CartService) ApplyCoupon(ctx context.Context, customerID int64, couponC
 		return err
 	}
 
-	var subtotal float64
+	var subtotal decimal.Decimal
 	for _, item := range items {
-		subtotal = subtotal + item.UnitPrice*float64(item.Quantity)
+		subtotal = subtotal.Add(item.UnitPrice.Mul(decimal.NewFromInt(int64(item.Quantity))))
 	}
 
-	if coupon.MinimumOrderAmount != nil && subtotal < *coupon.MinimumOrderAmount {
+	if coupon.MinimumOrderAmount != nil && subtotal.LessThan(*coupon.MinimumOrderAmount) {
 		return fmt.Errorf("minimum order amount not met")
 	}
 
@@ -254,20 +255,20 @@ func (s *CartService) GetCartWithItems(ctx context.Context, customerID int64) (*
 	return cart, items, nil
 }
 
-func (s *CartService) GetCartSubtotal(ctx context.Context, customerID int64) (float64, error) {
+func (s *CartService) GetCartSubtotal(ctx context.Context, customerID int64) (decimal.Decimal, error) {
 	cart, err := s.repo.GetCart(ctx, customerID)
 	if err != nil || cart == nil {
-		return 0, order_domain.ErrCartNotFound
+		return decimal.Zero, order_domain.ErrCartNotFound
 	}
 
 	items, err := s.repo.GetCartItems(ctx, cart.ID)
 	if err != nil {
-		return 0, err
+		return decimal.Zero, err
 	}
 
-	var subtotal float64
+	var subtotal decimal.Decimal
 	for _, item := range items {
-		subtotal = subtotal + item.UnitPrice*float64(item.Quantity)
+		subtotal = subtotal.Add(item.UnitPrice.Mul(decimal.NewFromInt(int64(item.Quantity))))
 	}
 
 	return subtotal, nil

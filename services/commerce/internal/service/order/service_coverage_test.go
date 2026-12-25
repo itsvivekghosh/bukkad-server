@@ -13,6 +13,7 @@ import (
 	"github.com/bhukkad/commerce/pkg/kafka"
 	cred "github.com/bhukkad/commerce/pkg/redis"
 	"github.com/jackc/pgx/v5"
+	"github.com/shopspring/decimal"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/redis/go-redis/v9"
 	"github.com/stretchr/testify/assert"
@@ -349,7 +350,7 @@ func TestCreateOrderRollbackOnInventoryFailure(t *testing.T) {
 		CustomerID:     1,
 		RestaurantID:   1,
 		Items: []order_domain.OrderItemRequest{
-			{MenuItemID: 1, ItemName: "Test Item", UnitPrice: 10.0, Quantity: 1},
+			{MenuItemID: 1, ItemName: "Test Item", UnitPrice: decimal.NewFromFloat(10.0), Quantity: 1},
 		},
 		IdempotencyKey: "test-rollback-inventory-001",
 	}
@@ -410,7 +411,7 @@ func TestCartMergeIsTransactional(t *testing.T) {
 		CartID:      guestCart.ID,
 		MenuItemID:  1,
 		ItemName:    "Guest Item",
-		UnitPrice:   15.0,
+		UnitPrice:   decimal.NewFromFloat(15.0),
 		Quantity:    2,
 	})
 	require.NoError(t, err)
@@ -436,8 +437,8 @@ func TestCreateOrderWithItemsTransaction(t *testing.T) {
 		CustomerID:     1,
 		RestaurantID:   1,
 		Items: []order_domain.OrderItemRequest{
-			{MenuItemID: 1, ItemName: "Item A", UnitPrice: 10.0, Quantity: 2},
-			{MenuItemID: 2, ItemName: "Item B", UnitPrice: 20.0, Quantity: 1},
+			{MenuItemID: 1, ItemName: "Item A", UnitPrice: decimal.NewFromFloat(10.0), Quantity: 2},
+			{MenuItemID: 2, ItemName: "Item B", UnitPrice: decimal.NewFromFloat(20.0), Quantity: 1},
 		},
 		IdempotencyKey: "test-order-tx-001",
 	}
@@ -469,7 +470,7 @@ func TestOrderCancellationReleasesInventoryAtomically(t *testing.T) {
 		CustomerID:     1,
 		RestaurantID:   1,
 		Items: []order_domain.OrderItemRequest{
-			{MenuItemID: 1, ItemName: "Cancellable Item", UnitPrice: 10.0, Quantity: 1},
+			{MenuItemID: 1, ItemName: "Cancellable Item", UnitPrice: decimal.NewFromFloat(10.0), Quantity: 1},
 		},
 		IdempotencyKey: "test-cancel-tx-001",
 	}
@@ -567,7 +568,7 @@ func TestWalletTransactionAtomicity(t *testing.T) {
 func validReq() *order_domain.OrderCreateRequest {
 	return &order_domain.OrderCreateRequest{
 		CustomerID: 1, RestaurantID: 2,
-		Items: []order_domain.OrderItemRequest{{MenuItemID: 10, ItemName: "Pizza", UnitPrice: 100, Quantity: 2}},
+		Items: []order_domain.OrderItemRequest{{MenuItemID: 10, ItemName: "Pizza", UnitPrice: decimal.NewFromInt(100), Quantity: 2}},
 	}
 }
 
@@ -576,49 +577,49 @@ func TestService_CreateOrder_HappyAndTotals(t *testing.T) {
 	ctx := context.Background()
 	resp, err := svc.CreateOrder(ctx, validReq())
 	require.NoError(t, err)
-	assert.Equal(t, float64(200), resp.Subtotal)
-	assert.Equal(t, 30.0, resp.DeliveryFee) // <299
-	assert.InDelta(t, 36, resp.TaxAmount, 0.001)
+	assert.Equal(t, decimal.NewFromInt(200), resp.Subtotal)
+	assert.Equal(t, decimal.NewFromInt(30), resp.DeliveryFee) // <299
+	assert.True(t, resp.TaxAmount.GreaterThan(decimal.NewFromInt(35)) && resp.TaxAmount.LessThan(decimal.NewFromInt(37)))
 	assert.NotEmpty(t, resp.OrderNumber)
 	items, _ := repo.GetOrderItems(ctx, resp.ID)
 	assert.Len(t, items, 1)
 
 	// free delivery >=299, tip/wallet
 	req := validReq()
-	req.Items[0].UnitPrice = 300
-	req.TipAmount = 20
+	req.Items[0].UnitPrice = decimal.NewFromInt(300)
+	req.TipAmount = decimal.NewFromInt(20)
 	resp2, err := svc.CreateOrder(ctx, req)
 	require.NoError(t, err)
-	assert.Equal(t, 0.0, resp2.DeliveryFee)
+	assert.Equal(t, decimal.Decimal{}, resp2.DeliveryFee)
 }
 
 func TestService_CreateOrder_CouponValidInvalidExpired(t *testing.T) {
 	svc, repo, _, _ := newTestService()
 	ctx := context.Background()
-	pct := &order_domain.Coupon{ID: 5, Code: "PCT10", DiscountType: "PERCENTAGE", DiscountValue: 10, Active: true, ValidFrom: time.Now().Add(-time.Hour), ValidUntil: time.Now().Add(time.Hour)}
+	pct := &order_domain.Coupon{ID: 5, Code: "PCT10", DiscountType: "PERCENTAGE", DiscountValue: decimal.NewFromInt(10), Active: true, ValidFrom: time.Now().Add(-time.Hour), ValidUntil: time.Now().Add(time.Hour)}
 	_, _ = repo.CreateCoupon(ctx, pct)
 	req := validReq()
 	req.CouponCode = "PCT10"
 	resp, err := svc.CreateOrder(ctx, req)
 	require.NoError(t, err)
-	assert.Equal(t, 20.0, resp.DiscountAmount)
+	assert.Equal(t, "20", resp.DiscountAmount.String())
 
-	fixed := &order_domain.Coupon{ID: 6, Code: "FIX", DiscountType: "FIXED", DiscountValue: 9999, Active: true, ValidFrom: time.Now().Add(-time.Hour), ValidUntil: time.Now().Add(time.Hour)}
+	fixed := &order_domain.Coupon{ID: 6, Code: "FIX", DiscountType: "FIXED", DiscountValue: decimal.NewFromInt(9999), Active: true, ValidFrom: time.Now().Add(-time.Hour), ValidUntil: time.Now().Add(time.Hour)}
 	_, _ = repo.CreateCoupon(ctx, fixed)
 	req2 := validReq()
 	req2.CouponCode = "FIX"
 	resp2, err := svc.CreateOrder(ctx, req2)
 	require.NoError(t, err)
-	assert.Equal(t, 200.0, resp2.DiscountAmount) // capped at subtotal
+	assert.Equal(t, "200", resp2.DiscountAmount.String()) // capped at subtotal
 
 	// expired coupon -> no discount, still creates
-	exp := &order_domain.Coupon{ID: 7, Code: "OLD", DiscountType: "PERCENTAGE", DiscountValue: 50, Active: false, ValidFrom: time.Now().Add(-48 * time.Hour), ValidUntil: time.Now().Add(-time.Hour)}
+	exp := &order_domain.Coupon{ID: 7, Code: "OLD", DiscountType: "PERCENTAGE", DiscountValue: decimal.NewFromInt(50), Active: false, ValidFrom: time.Now().Add(-48 * time.Hour), ValidUntil: time.Now().Add(-time.Hour)}
 	_, _ = repo.CreateCoupon(ctx, exp)
 	req3 := validReq()
 	req3.CouponCode = "OLD"
 	resp3, err := svc.CreateOrder(ctx, req3)
 	require.NoError(t, err)
-	assert.Equal(t, 0.0, resp3.DiscountAmount)
+	assert.Equal(t, decimal.Decimal{}, resp3.DiscountAmount)
 
 	// unknown coupon -> getCoupon error path (InMemory returns nil,nil so no discount)
 	req4 := validReq()
@@ -627,13 +628,13 @@ func TestService_CreateOrder_CouponValidInvalidExpired(t *testing.T) {
 	assert.NoError(t, err)
 
 	// direct helpers
-	assert.False(t, svc.isCouponValid(&order_domain.Coupon{Active: true, ValidFrom: time.Now().Add(time.Hour), ValidUntil: time.Now().Add(2 * time.Hour)}, 100))
+	assert.False(t, svc.isCouponValid(&order_domain.Coupon{Active: true, ValidFrom: time.Now().Add(time.Hour), ValidUntil: time.Now().Add(2 * time.Hour)}, decimal.NewFromInt(100)))
 	lim := 1
 	used := 1
-	assert.False(t, svc.isCouponValid(&order_domain.Coupon{Active: true, ValidFrom: time.Now().Add(-time.Hour), ValidUntil: time.Now().Add(time.Hour), UsageLimit: &lim, UsedCount: used}, 100))
-	min := 1000.0
-	assert.False(t, svc.isCouponValid(&order_domain.Coupon{Active: true, ValidFrom: time.Now().Add(-time.Hour), ValidUntil: time.Now().Add(time.Hour), MinimumOrderAmount: &min}, 100))
-	assert.Equal(t, 0.0, svc.calculateDiscount(&order_domain.Coupon{DiscountType: "OTHER"}, 100))
+	assert.False(t, svc.isCouponValid(&order_domain.Coupon{Active: true, ValidFrom: time.Now().Add(-time.Hour), ValidUntil: time.Now().Add(time.Hour), UsageLimit: &lim, UsedCount: used}, decimal.NewFromInt(100)))
+	minDec := decimal.NewFromInt(1000)
+	assert.False(t, svc.isCouponValid(&order_domain.Coupon{Active: true, ValidFrom: time.Now().Add(-time.Hour), ValidUntil: time.Now().Add(time.Hour), MinimumOrderAmount: &minDec}, decimal.NewFromInt(100)))
+	assert.Equal(t, decimal.Decimal{}, svc.calculateDiscount(&order_domain.Coupon{DiscountType: "OTHER"}, decimal.NewFromInt(100)))
 }
 
 func TestService_CreateOrder_IdempotencyRedisHitAndDBUnique(t *testing.T) {
@@ -673,15 +674,15 @@ func TestService_CreateOrder_UUIDPricing(t *testing.T) {
 	ctx := context.Background()
 	restUUID := "6b77b5ff-2e00-4914-ae0f-eec4123f96fb"
 	itemUUID := "11111111-2222-3333-4444-555555555555"
-	repo.prices[itemUUID] = order_repo.MenuItemPrice{ID: itemUUID, Name: "Catalog Pizza", Price: 150, RestaurantID: restUUID}
-	req := &order_domain.OrderCreateRequest{CustomerID: 1, RestaurantUUID: restUUID, Items: []order_domain.OrderItemRequest{{MenuItemID: 10, MenuItemUUID: itemUUID, Quantity: 1, UnitPrice: 1}}}
+	repo.prices[itemUUID] = order_repo.MenuItemPrice{ID: itemUUID, Name: "Catalog Pizza", Price: decimal.NewFromInt(150), RestaurantID: restUUID}
+	req := &order_domain.OrderCreateRequest{CustomerID: 1, RestaurantUUID: restUUID, Items: []order_domain.OrderItemRequest{{MenuItemID: 10, MenuItemUUID: itemUUID, Quantity: 1, UnitPrice: decimal.NewFromInt(1)}}}
 	resp, err := svc.CreateOrder(ctx, req)
 	require.NoError(t, err)
-	assert.Equal(t, 150.0, resp.Subtotal) // catalog price overrides client
+	assert.Equal(t, decimal.NewFromInt(150), resp.Subtotal) // catalog price overrides client
 
 	// wrong restaurant
 	req2 := &order_domain.OrderCreateRequest{CustomerID: 1, RestaurantUUID: restUUID, Items: []order_domain.OrderItemRequest{{MenuItemID: 10, MenuItemUUID: itemUUID, Quantity: 1}}}
-	repo.prices[itemUUID] = order_repo.MenuItemPrice{ID: itemUUID, Name: "X", Price: 10, RestaurantID: "other"}
+	repo.prices[itemUUID] = order_repo.MenuItemPrice{ID: itemUUID, Name: "X", Price: decimal.NewFromInt(10), RestaurantID: "other"}
 	_, err = svc.CreateOrder(ctx, req2)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "does not belong")
@@ -698,7 +699,7 @@ func TestService_CreateOrder_UUIDPricing(t *testing.T) {
 	require.Error(t, err)
 
 	// invalid restaurant uuid
-	_, err = svc.CreateOrder(ctx, &order_domain.OrderCreateRequest{CustomerID: 1, RestaurantUUID: "not-a-uuid", Items: []order_domain.OrderItemRequest{{MenuItemID: 10, Quantity: 1, UnitPrice: 10}}})
+	_, err = svc.CreateOrder(ctx, &order_domain.OrderCreateRequest{CustomerID: 1, RestaurantUUID: "not-a-uuid", Items: []order_domain.OrderItemRequest{{MenuItemID: 10, Quantity: 1, UnitPrice: decimal.NewFromInt(10)}}})
 	require.Error(t, err)
 }
 
@@ -754,13 +755,21 @@ func TestService_GetListCancelStatus(t *testing.T) {
 	assert.Empty(t, sched)
 
 	// update status (delivered -> inventory path)
-	require.NoError(t, svc.UpdateOrderStatus(ctx, resp.ID, order_domain.OrderStatusDelivered))
+	advanceOrderToStatus(t, svc, resp.ID, order_domain.OrderStatusDelivered)
 	o, _ := repo.GetOrderByID(ctx, resp.ID)
 	assert.Equal(t, order_domain.OrderStatusDelivered, o.Status)
-	require.NoError(t, svc.UpdateOrderStatus(ctx, resp.ID, order_domain.OrderStatusPreparing))
 
-	// cancel not cancellable now (PREPARING)
+	// cancel not cancellable from DELIVERED
 	err = svc.CancelOrder(ctx, resp.ID, "x", "customer")
+	assert.ErrorIs(t, err, ErrOrderNotCancellable)
+
+	// create new order, advance to PREPARING, cancel not cancellable
+	resp2, _ := svc.CreateOrder(context.Background(), &order_domain.OrderCreateRequest{
+		CustomerID: 1, RestaurantID: 2,
+		Items: []order_domain.OrderItemRequest{{MenuItemID: 10, ItemName: "Pizza", UnitPrice: decimal.NewFromInt(100), Quantity: 1}},
+	})
+	advanceOrderToStatus(t, svc, resp2.ID, order_domain.OrderStatusPreparing)
+	err = svc.CancelOrder(ctx, resp2.ID, "y", "customer")
 	assert.ErrorIs(t, err, ErrOrderNotCancellable)
 
 	// reset to CREATED then cancel ok
@@ -840,7 +849,7 @@ func TestService_ReorderAndCartAndCouponDelegates(t *testing.T) {
 	// cart via Service
 	cart, err := svc.CreateCart(ctx, &order_domain.Cart{CustomerID: 9, Status: "ACTIVE"})
 	require.NoError(t, err)
-	item, err := svc.AddToCart(ctx, 9, &order_domain.CartItem{MenuItemID: 1, Quantity: 1, UnitPrice: 10})
+	item, err := svc.AddToCart(ctx, 9, &order_domain.CartItem{MenuItemID: 1, Quantity: 1, UnitPrice: decimal.NewFromInt(10)})
 	require.NoError(t, err)
 	assert.Equal(t, cart.ID, item.CartID)
 	items, _ := svc.GetCartItems(ctx, cart.ID)
@@ -870,7 +879,7 @@ func TestService_ReorderAndCartAndCouponDelegates(t *testing.T) {
 	_ = list
 
 	// giftcard/group delegates via Service
-	g, err := svc.CreateGiftCard(ctx, &order_domain.GiftCard{Code: "GC1", Balance: 50})
+	g, err := svc.CreateGiftCard(ctx, &order_domain.GiftCard{Code: "GC1", Balance: decimal.NewFromInt(50)})
 	require.NoError(t, err)
 	assert.Equal(t, "GC1", g.Code)
 	goResp, err := svc.CreateGroupOrder(ctx, &order_domain.GroupOrder{HostUserID: 1, RestaurantID: 2, Status: "OPEN"})
@@ -897,10 +906,10 @@ func TestService_ExtraServiceOTPAndTracking(t *testing.T) {
 	_ = err
 
 	// gift card issue / list
-	card, err := svc.IssueGiftCard(ctx, 1, 100, "a@b.c", "Ann", "hi")
+	card, err := svc.IssueGiftCard(ctx, 1, decimal.NewFromInt(100), "a@b.c", "Ann", "hi")
 	require.NoError(t, err)
 	assert.True(t, strings.HasPrefix(card.Code, "GC-"))
-	_, err = svc.IssueGiftCard(ctx, 1, 0, "", "", "")
+	_, err = svc.IssueGiftCard(ctx, 1, decimal.Decimal{}, "", "", "")
 	require.Error(t, err)
 	cards, err := svc.ListGiftCards(ctx, 1)
 	require.NoError(t, err)

@@ -9,6 +9,7 @@ import (
 	"github.com/bhukkad/commerce/pkg/database"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/shopspring/decimal"
 )
 
 const defaultQueryTimeout = 5 * time.Second
@@ -38,7 +39,7 @@ type InventoryReserve struct {
 type MenuItemPrice struct {
 	ID           string
 	Name         string
-	Price        float64
+	Price        decimal.Decimal
 	RestaurantID string
 }
 

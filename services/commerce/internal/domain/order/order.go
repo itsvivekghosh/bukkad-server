@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/shopspring/decimal"
 )
 
 // ErrCartNotFound is returned when an operation targets a cart that does
@@ -38,26 +39,26 @@ type Order struct {
 	RestaurantID          int64           `json:"restaurant_id" db:"restaurant_id"`
 	RestaurantUUID        *string         `json:"restaurant_uuid,omitempty" db:"restaurant_uuid"`
 	Status                OrderStatus     `json:"status" db:"status"`
-	TotalAmount           float64         `json:"total_amount" db:"total_amount"`
+	TotalAmount           decimal.Decimal `json:"total_amount" db:"total_amount"`
 	Currency              string          `json:"currency" db:"currency"`
 	CreatedAt             time.Time       `json:"created_at" db:"created_at"`
 	UpdatedAt             time.Time       `json:"updated_at" db:"updated_at"`
 	OrderNumber           string          `json:"order_number" db:"order_number"`
 	DeliveredAt           *time.Time      `json:"delivered_at,omitempty" db:"delivered_at"`
 	EstimatedDeliveryAt   *time.Time      `json:"estimated_delivery_at,omitempty" db:"estimated_delivery_at"`
-	Subtotal              float64         `json:"subtotal" db:"subtotal"`
-	DeliveryFee           float64         `json:"delivery_fee" db:"delivery_fee"`
-	TaxAmount             float64         `json:"tax_amount" db:"tax_amount"`
-	DiscountAmount        float64         `json:"discount_amount" db:"discount_amount"`
+	Subtotal              decimal.Decimal `json:"subtotal" db:"subtotal"`
+	DeliveryFee           decimal.Decimal `json:"delivery_fee" db:"delivery_fee"`
+	TaxAmount             decimal.Decimal `json:"tax_amount" db:"tax_amount"`
+	DiscountAmount        decimal.Decimal `json:"discount_amount" db:"discount_amount"`
 	LoyaltyPointsRedeemed int             `json:"loyalty_points_redeemed" db:"loyalty_points_redeemed"`
-	TipAmount             float64         `json:"tip_amount" db:"tip_amount"`
+	TipAmount             decimal.Decimal `json:"tip_amount" db:"tip_amount"`
 	DeliveryAddressID     *int64          `json:"delivery_address_id,omitempty" db:"delivery_address_id"`
 	SpecialInstructions   string          `json:"special_instructions" db:"special_instructions"`
 	EstimatedDeliveryTime *int            `json:"estimated_delivery_time,omitempty" db:"estimated_delivery_time"`
 	ScheduledAt           *time.Time      `json:"scheduled_at,omitempty" db:"scheduled_at"`
 	LiveETAMinutes        *int            `json:"live_eta_minutes,omitempty" db:"live_eta_minutes"`
 	LiveETAAt             *time.Time      `json:"live_eta_at,omitempty" db:"live_eta_at"`
-	WalletAmountUsed      float64         `json:"wallet_amount_used" db:"wallet_amount_used"`
+	WalletAmountUsed      decimal.Decimal `json:"wallet_amount_used" db:"wallet_amount_used"`
 	FulfillmentType       FulfillmentType `json:"fulfillment_type" db:"fulfillment_type"`
 	DeviceID              string          `json:"device_id" db:"device_id"`
 	GuestPhone            string          `json:"guest_phone" db:"guest_phone"`
@@ -67,8 +68,9 @@ type Order struct {
 	CancellationReason    string          `json:"cancellation_reason" db:"cancellation_reason"`
 	CancelledBy           string          `json:"cancelled_by" db:"cancelled_by"`
 	CouponID              *int64          `json:"coupon_id,omitempty" db:"coupon_id"`
-	Version               int64           `json:"version" db:"version"`
-	IdempotencyKey        *string         `json:"idempotency_key,omitempty" db:"idempotency_key"`
+	Version               int64                     `json:"version" db:"version"`
+	TransitionHistory     *OrderTransitionHistory   `json:"transition_history,omitempty" db:"-"`
+	IdempotencyKey        *string                   `json:"idempotency_key,omitempty" db:"idempotency_key"`
 }
 
 func (o *Order) CanCancel() bool {
@@ -80,18 +82,18 @@ type OrderItem struct {
 	OrderID             int64     `json:"order_id" db:"order_id"`
 	MenuItemID          int64     `json:"menu_item_id" db:"menu_item_id"`
 	MenuItemUUID        *string   `json:"menu_item_uuid,omitempty" db:"menu_item_uuid"`
-	ItemName            string    `json:"item_name" db:"item_name"`
-	UnitPrice           float64   `json:"unit_price" db:"unit_price"`
-	Quantity            int       `json:"quantity" db:"quantity"`
+	ItemName            string             `json:"item_name" db:"item_name"`
+	UnitPrice           decimal.Decimal  `json:"unit_price" db:"unit_price"`
+	Quantity            int              `json:"quantity" db:"quantity"`
 	CreatedAt           time.Time `json:"created_at" db:"created_at"`
 	SpecialInstructions string    `json:"special_instructions" db:"special_instructions"`
 }
 
 type OrderItemCustomization struct {
-	ID                    int64   `json:"id" db:"id"`
-	OrderItemID           int64   `json:"order_item_id" db:"order_item_id"`
-	CustomizationChoiceID int64   `json:"customization_choice_id" db:"customization_choice_id"`
-	AdditionalPrice       float64 `json:"additional_price" db:"additional_price"`
+	ID                    int64              `json:"id" db:"id"`
+	OrderItemID           int64              `json:"order_item_id" db:"order_item_id"`
+	CustomizationChoiceID int64              `json:"customization_choice_id" db:"customization_choice_id"`
+	AdditionalPrice       decimal.Decimal    `json:"additional_price" db:"additional_price"`
 }
 
 type Cart struct {
@@ -110,7 +112,7 @@ type CartItem struct {
 	MenuItemID          int64                   `json:"menu_item_id" db:"menu_item_id"`
 	MenuUUID            uuid.UUID              `json:"menu_item_uuid" db:"menu_item_uuid"`
 	ItemName            string                  `json:"item_name" db:"item_name"`
-	UnitPrice           float64                 `json:"unit_price" db:"unit_price"`
+	UnitPrice           decimal.Decimal         `json:"unit_price" db:"unit_price"`
 	Quantity            int                     `json:"quantity" db:"quantity"`
 	CreatedAt           time.Time               `json:"created_at" db:"created_at"`
 	SpecialInstructions string                  `json:"special_instructions" db:"special_instructions"`
@@ -118,20 +120,20 @@ type CartItem struct {
 }
 
 type CartItemCustomization struct {
-	ID                    int64   `json:"id" db:"id"`
-	CartItemID            int64   `json:"cart_item_id" db:"cart_item_id"`
-	CustomizationChoiceID int64   `json:"customization_choice_id" db:"customization_choice_id"`
-	AdditionalPrice       float64 `json:"additional_price" db:"additional_price"`
+	ID                    int64              `json:"id" db:"id"`
+	CartItemID            int64              `json:"cart_item_id" db:"cart_item_id"`
+	CustomizationChoiceID int64              `json:"customization_choice_id" db:"customization_choice_id"`
+	AdditionalPrice       decimal.Decimal    `json:"additional_price" db:"additional_price"`
 }
 
 type Coupon struct {
 	ID                    int64     `json:"id" db:"id"`
 	Code                  string    `json:"code" db:"code"`
 	Description           string    `json:"description" db:"description"`
-	DiscountType          string    `json:"discount_type" db:"discount_type"`
-	DiscountValue         float64   `json:"discount_value" db:"discount_value"`
-	MinimumOrderAmount    *float64  `json:"minimum_order_amount,omitempty" db:"minimum_order_amount"`
-	MaximumDiscountAmount *float64  `json:"maximum_discount_amount,omitempty" db:"maximum_discount_amount"`
+	DiscountType          string            `json:"discount_type" db:"discount_type"`
+	DiscountValue         decimal.Decimal `json:"discount_value" db:"discount_value"`
+	MinimumOrderAmount    *decimal.Decimal `json:"minimum_order_amount,omitempty" db:"minimum_order_amount"`
+	MaximumDiscountAmount *decimal.Decimal `json:"maximum_discount_amount,omitempty" db:"maximum_discount_amount"`
 	ValidFrom             time.Time `json:"valid_from" db:"valid_from"`
 	ValidUntil            time.Time `json:"valid_until" db:"valid_until"`
 	UsageLimit            *int      `json:"usage_limit,omitempty" db:"usage_limit"`
@@ -175,15 +177,15 @@ type SubscriptionDelivery struct {
 }
 
 type GiftCard struct {
-	ID             int64      `json:"id" db:"id"`
-	Code           string     `json:"code" db:"code"`
-	Balance        float64    `json:"balance" db:"balance"`
-	Status         string     `json:"status" db:"status"`
-	CreatedAt      time.Time  `json:"created_at" db:"created_at"`
-	UpdatedAt      time.Time  `json:"updated_at" db:"updated_at"`
-	ExpiresAt      *time.Time `json:"expires_at,omitempty" db:"expires_at"`
-	Amount         float64    `json:"amount" db:"amount"`
-	PurchasedBy    *int64     `json:"purchased_by,omitempty" db:"purchased_by"`
+	ID             int64             `json:"id" db:"id"`
+	Code           string            `json:"code" db:"code"`
+	Balance        decimal.Decimal   `json:"balance" db:"balance"`
+	Status         string            `json:"status" db:"status"`
+	CreatedAt      time.Time         `json:"created_at" db:"created_at"`
+	UpdatedAt      time.Time         `json:"updated_at" db:"updated_at"`
+	ExpiresAt      *time.Time        `json:"expires_at,omitempty" db:"expires_at"`
+	Amount         decimal.Decimal   `json:"amount" db:"amount"`
+	PurchasedBy    *int64            `json:"purchased_by,omitempty" db:"purchased_by"`
 	RecipientEmail string     `json:"recipient_email" db:"recipient_email"`
 	RecipientName  string     `json:"recipient_name" db:"recipient_name"`
 	Message        string     `json:"message" db:"message"`
@@ -221,7 +223,7 @@ type GroupOrderMember struct {
 	Status             string     `json:"status" db:"status"`
 	CreatedAt          time.Time  `json:"created_at" db:"created_at"`
 	InvitePhone        string     `json:"invite_phone" db:"invite_phone"`
-	AmountContribution *float64   `json:"amount_contribution,omitempty" db:"amount_contribution"`
+	AmountContribution *decimal.Decimal `json:"amount_contribution,omitempty" db:"amount_contribution"`
 	Paid               bool       `json:"paid" db:"paid"`
 	JoinedAt           *time.Time `json:"joined_at,omitempty" db:"joined_at"`
 }
@@ -267,8 +269,8 @@ type OrderETASnapshot struct {
 	ETAAt                 *time.Time `json:"eta_at,omitempty" db:"eta_at"`
 	ConfidenceLowMinutes  *int       `json:"confidence_low_minutes,omitempty" db:"confidence_low_minutes"`
 	ConfidenceHighMinutes *int       `json:"confidence_high_minutes,omitempty" db:"confidence_high_minutes"`
-	TrafficFactor         *float64   `json:"traffic_factor,omitempty" db:"traffic_factor"`
-	SurgeMultiplier       *float64   `json:"surge_multiplier,omitempty" db:"surge_multiplier"`
+	TrafficFactor         *decimal.Decimal `json:"traffic_factor,omitempty" db:"traffic_factor"`
+	SurgeMultiplier       *decimal.Decimal `json:"surge_multiplier,omitempty" db:"surge_multiplier"`
 	FactorsSummary        string     `json:"factors_summary" db:"factors_summary"`
 }
 
@@ -280,17 +282,17 @@ type OrderInvoice struct {
 	Currency        string     `json:"currency" db:"currency"`
 	CustomerID      int64      `json:"customer_id" db:"customer_id"`
 	RestaurantID    int64      `json:"restaurant_id" db:"restaurant_id"`
-	GSTAmount       float64    `json:"gst_amount" db:"gst_amount"`
-	Total           float64    `json:"total" db:"total"`
-	CreatedAt       time.Time  `json:"created_at" db:"created_at"`
-	UpdatedAt       time.Time  `json:"updated_at" db:"updated_at"`
-	Subtotal        float64    `json:"subtotal" db:"subtotal"`
-	DeliveryFee     float64    `json:"delivery_fee" db:"delivery_fee"`
-	TaxAmount       float64    `json:"tax_amount" db:"tax_amount"`
-	CGSTAmount      float64    `json:"cgst_amount" db:"cgst_amount"`
-	SGSTAmount      float64    `json:"sgst_amount" db:"sgst_amount"`
-	DiscountAmount  float64    `json:"discount_amount" db:"discount_amount"`
-	TotalAmount     float64    `json:"total_amount" db:"total_amount"`
+	GSTAmount       decimal.Decimal `json:"gst_amount" db:"gst_amount"`
+	Total           decimal.Decimal `json:"total" db:"total"`
+	CreatedAt       time.Time       `json:"created_at" db:"created_at"`
+	UpdatedAt       time.Time       `json:"updated_at" db:"updated_at"`
+	Subtotal        decimal.Decimal `json:"subtotal" db:"subtotal"`
+	DeliveryFee     decimal.Decimal `json:"delivery_fee" db:"delivery_fee"`
+	TaxAmount       decimal.Decimal `json:"tax_amount" db:"tax_amount"`
+	CGSTAmount      decimal.Decimal `json:"cgst_amount" db:"cgst_amount"`
+	SGSTAmount      decimal.Decimal `json:"sgst_amount" db:"sgst_amount"`
+	DiscountAmount  decimal.Decimal `json:"discount_amount" db:"discount_amount"`
+	TotalAmount     decimal.Decimal `json:"total_amount" db:"total_amount"`
 	RestaurantGSTIN string     `json:"restaurant_gstin" db:"restaurant_gstin"`
 	IssuedAt        time.Time  `json:"issued_at" db:"issued_at"`
 	PDFStorageKey   string     `json:"pdf_storage_key" db:"pdf_storage_key"`
@@ -303,9 +305,9 @@ type OrderInvoice struct {
 type Payment struct {
 	ID            int64      `json:"id" db:"id"`
 	OrderID       int64      `json:"order_id" db:"order_id"`
-	CustomerID    int64      `json:"customer_id" db:"customer_id"`
-	Amount        float64    `json:"amount" db:"amount"`
-	Currency      string     `json:"currency" db:"currency"`
+	CustomerID    int64             `json:"customer_id" db:"customer_id"`
+	Amount        decimal.Decimal   `json:"amount" db:"amount"`
+	Currency      string            `json:"currency" db:"currency"`
 	Method        string     `json:"method" db:"method"`
 	Status        string     `json:"status" db:"status"`
 	TransactionID string     `json:"transaction_id" db:"transaction_id"`
@@ -320,10 +322,10 @@ type Dispute struct {
 	PaymentID  int64     `json:"payment_id" db:"payment_id"`
 	CustomerID int64     `json:"customer_id" db:"customer_id"`
 	OrderID    int64     `json:"order_id" db:"order_id"`
-	Reason     string    `json:"reason" db:"reason"`
-	Status     string    `json:"status" db:"status"`
-	Amount     float64   `json:"amount" db:"amount"`
-	Resolution string    `json:"resolution" db:"resolution"`
+	Reason     string          `json:"reason" db:"reason"`
+	Status     string          `json:"status" db:"status"`
+	Amount     decimal.Decimal `json:"amount" db:"amount"`
+	Resolution string          `json:"resolution" db:"resolution"`
 	CreatedAt  time.Time `json:"created_at" db:"created_at"`
 	UpdatedAt  time.Time `json:"updated_at" db:"updated_at"`
 }
@@ -338,8 +340,8 @@ type OrderCreateRequest struct {
 	ScheduledAt         *time.Time         `json:"scheduled_at" form:"scheduled_at" query:"scheduled_at"`
 	FulfillmentType     FulfillmentType    `json:"fulfillment_type" form:"fulfillment_type" query:"fulfillment_type"`
 	CouponCode          string             `json:"coupon_code" form:"coupon_code" query:"coupon_code"`
-	WalletAmountUsed    float64            `json:"wallet_amount_used" form:"wallet_amount_used" query:"wallet_amount_used"`
-	TipAmount           float64            `json:"tip_amount" form:"tip_amount" query:"tip_amount"`
+	WalletAmountUsed    decimal.Decimal `json:"wallet_amount_used" form:"wallet_amount_used" query:"wallet_amount_used"`
+	TipAmount           decimal.Decimal `json:"tip_amount" form:"tip_amount" query:"tip_amount"`
 	DeviceID            string             `json:"device_id" form:"device_id" query:"device_id"`
 	GuestPhone          string             `json:"guest_phone" form:"guest_phone" query:"guest_phone"`
 	GiftMessage         string             `json:"gift_message" form:"gift_message" query:"gift_message"`
@@ -352,15 +354,15 @@ type OrderItemRequest struct {
 	MenuItemID          int64                  `json:"menu_item_id" form:"menu_item_id" query:"menu_item_id"`
 	MenuItemUUID        string                 `json:"menu_item_uuid" form:"menu_item_uuid" query:"menu_item_uuid"`
 	ItemName            string                 `json:"item_name" validate:"required" form:"item_name" query:"item_name"`
-	UnitPrice           float64                `json:"unit_price" validate:"required" form:"unit_price" query:"unit_price"`
-	Quantity            int                    `json:"quantity" validate:"required,min=1" form:"quantity" query:"quantity"`
+	UnitPrice           decimal.Decimal      `json:"unit_price" validate:"required" form:"unit_price" query:"unit_price"`
+	Quantity            int                  `json:"quantity" validate:"required,min=1" form:"quantity" query:"quantity"`
 	SpecialInstructions string                 `json:"special_instructions" form:"special_instructions" query:"special_instructions"`
 	Customizations      []CustomizationRequest `json:"customizations" form:"customizations" query:"customizations"`
 }
 
 type CustomizationRequest struct {
-	CustomizationChoiceID int64   `json:"customization_choice_id" validate:"required"`
-	AdditionalPrice       float64 `json:"additional_price"`
+	CustomizationChoiceID int64              `json:"customization_choice_id" validate:"required"`
+	AdditionalPrice       decimal.Decimal    `json:"additional_price"`
 }
 
 type SubscriptionItemRequest struct {
@@ -409,13 +411,13 @@ type Invoice struct {
 	ID              uuid.UUID `json:"id" db:"id"`
 	OrderID         int64     `json:"order_id" db:"order_id"`
 	InvoiceNumber   string    `json:"invoice_number" db:"invoice_number"`
-	Subtotal        float64   `json:"subtotal" db:"subtotal"`
-	DeliveryFee     float64   `json:"delivery_fee" db:"delivery_fee"`
-	TaxAmount       float64   `json:"tax_amount" db:"tax_amount"`
-	CGSTAmount      float64   `json:"cgst_amount" db:"cgst_amount"`
-	SGSTAmount      float64   `json:"sgst_amount" db:"sgst_amount"`
-	DiscountAmount  float64   `json:"discount_amount" db:"discount_amount"`
-	TotalAmount     float64   `json:"total_amount" db:"total_amount"`
+	Subtotal        decimal.Decimal `json:"subtotal" db:"subtotal"`
+	DeliveryFee     decimal.Decimal `json:"delivery_fee" db:"delivery_fee"`
+	TaxAmount       decimal.Decimal `json:"tax_amount" db:"tax_amount"`
+	CGSTAmount      decimal.Decimal `json:"cgst_amount" db:"cgst_amount"`
+	SGSTAmount      decimal.Decimal `json:"sgst_amount" db:"sgst_amount"`
+	DiscountAmount  decimal.Decimal `json:"discount_amount" db:"discount_amount"`
+	TotalAmount     decimal.Decimal `json:"total_amount" db:"total_amount"`
 	RestaurantGSTIN string    `json:"restaurant_gstin" db:"restaurant_gstin"`
 	IssuedAt        time.Time `json:"issued_at" db:"issued_at"`
 	CreatedAt       time.Time `json:"created_at" db:"created_at"`
@@ -462,11 +464,11 @@ type RestaurantSettlement struct {
 	RestaurantID   int64      `json:"restaurant_id" db:"restaurant_id"`
 	PeriodStart    time.Time  `json:"period_start" db:"period_start"`
 	PeriodEnd      time.Time  `json:"period_end" db:"period_end"`
-	TotalOrders    int        `json:"total_orders" db:"total_orders"`
-	TotalRevenue   float64    `json:"total_revenue" db:"total_revenue"`
-	CommissionRate float64    `json:"commission_rate" db:"commission_rate"`
-	CommissionAmt  float64    `json:"commission_amount" db:"commission_amount"`
-	NetAmount      float64    `json:"net_amount" db:"net_amount"`
+	TotalOrders    int             `json:"total_orders" db:"total_orders"`
+	TotalRevenue   decimal.Decimal `json:"total_revenue" db:"total_revenue"`
+	CommissionRate decimal.Decimal `json:"commission_rate" db:"commission_rate"`
+	CommissionAmt  decimal.Decimal `json:"commission_amount" db:"commission_amount"`
+	NetAmount      decimal.Decimal `json:"net_amount" db:"net_amount"`
 	Status         string     `json:"status" db:"status"`
 	CreatedAt      time.Time  `json:"created_at" db:"created_at"`
 	UpdatedAt      time.Time  `json:"updated_at" db:"updated_at"`
@@ -488,8 +490,8 @@ type RestaurantCommission struct {
 	ID             int64     `json:"id" db:"id"`
 	RestaurantID   int64     `json:"restaurant_id" db:"restaurant_id"`
 	OrderID        int64     `json:"order_id" db:"order_id"`
-	CommissionRate float64   `json:"commission_rate" db:"commission_rate"`
-	CommissionAmt  float64   `json:"commission_amount" db:"commission_amount"`
+	CommissionRate decimal.Decimal `json:"commission_rate" db:"commission_rate"`
+	CommissionAmt  decimal.Decimal `json:"commission_amount" db:"commission_amount"`
 	Status         string    `json:"status" db:"status"`
 	CreatedAt      time.Time `json:"created_at" db:"created_at"`
 	UpdatedAt      time.Time `json:"updated_at" db:"updated_at"`
@@ -525,7 +527,7 @@ type OrderUpdateRequest struct {
 	CustomerID          *int64           `json:"customer_id"`
 	RestaurantID        *int64           `json:"restaurant_id"`
 	Status              *OrderStatus     `json:"status"`
-	TotalAmount         *float64         `json:"total_amount"`
+	TotalAmount         *decimal.Decimal   `json:"total_amount"`
 	DeliveryAddressID   *int64           `json:"delivery_address_id"`
 	SpecialInstructions *string          `json:"special_instructions"`
 	FulfillmentType     *FulfillmentType `json:"fulfillment_type"`

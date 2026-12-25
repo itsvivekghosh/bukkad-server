@@ -6,6 +6,7 @@ import (
 	"time"
 
 	order_domain "github.com/bhukkad/commerce/internal/domain/order"
+	"github.com/shopspring/decimal"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -13,13 +14,47 @@ import (
 func seedOrderForExtra(t *testing.T, svc *Service, status order_domain.OrderStatus) int64 {
 	resp, err := svc.CreateOrder(context.Background(), &order_domain.OrderCreateRequest{
 		CustomerID: 1, RestaurantID: 2,
-		Items: []order_domain.OrderItemRequest{{MenuItemID: 10, ItemName: "Pizza", UnitPrice: 100, Quantity: 1}},
+		Items: []order_domain.OrderItemRequest{{MenuItemID: 10, ItemName: "Pizza", UnitPrice: decimal.NewFromInt(100), Quantity: 1}},
 	})
 	require.NoError(t, err)
 	if status != "" {
-		svc.UpdateOrderStatus(context.Background(), resp.ID, status)
+		// Transition through valid states to reach target status
+		validPath := []order_domain.OrderStatus{
+			order_domain.OrderStatusConfirmed,
+			order_domain.OrderStatusPreparing,
+			order_domain.OrderStatusReady,
+			order_domain.OrderStatusPickedUp,
+			order_domain.OrderStatusDelivered,
+		}
+		for _, s := range validPath {
+			if s == status {
+				break
+			}
+			require.NoError(t, svc.UpdateOrderStatus(context.Background(), resp.ID, s))
+		}
+		require.NoError(t, svc.UpdateOrderStatus(context.Background(), resp.ID, status))
 	}
 	return resp.ID
+}
+
+// advanceOrderToStatus transitions an order through all valid intermediate states
+// to reach the target status, respecting the order state machine.
+func advanceOrderToStatus(t *testing.T, svc *Service, orderID int64, target order_domain.OrderStatus) {
+	t.Helper()
+	path := []order_domain.OrderStatus{
+		order_domain.OrderStatusConfirmed,
+		order_domain.OrderStatusPreparing,
+		order_domain.OrderStatusReady,
+		order_domain.OrderStatusPickedUp,
+		order_domain.OrderStatusDelivered,
+	}
+	for _, s := range path {
+		if s == target {
+			break
+		}
+		require.NoError(t, svc.UpdateOrderStatus(context.Background(), orderID, s))
+	}
+	require.NoError(t, svc.UpdateOrderStatus(context.Background(), orderID, target))
 }
 
 func TestExtraService_GenerateTrackingToken(t *testing.T) {
@@ -158,10 +193,10 @@ func TestExtraService_ItemFrequencies(t *testing.T) {
 	for i := 0; i < 3; i++ {
 		resp, err := svc.CreateOrder(context.Background(), &order_domain.OrderCreateRequest{
 			CustomerID: customerID, RestaurantID: 2,
-			Items: []order_domain.OrderItemRequest{{MenuItemID: int64(10 + i), ItemName: "Item", UnitPrice: 100, Quantity: 1}},
+			Items: []order_domain.OrderItemRequest{{MenuItemID: int64(10 + i), ItemName: "Item", UnitPrice: decimal.NewFromInt(100), Quantity: 1}},
 		})
 		require.NoError(t, err)
-		svc.UpdateOrderStatus(context.Background(), resp.ID, order_domain.OrderStatusDelivered)
+		advanceOrderToStatus(t, svc, resp.ID, order_domain.OrderStatusDelivered)
 	}
 
 	freqs, err := svc.ItemFrequencies(context.Background(), customerID, 10)
@@ -180,15 +215,15 @@ func TestExtraService_RestaurantAffinities(t *testing.T) {
 	// create delivered orders
 	resp1, _ := svc.CreateOrder(context.Background(), &order_domain.OrderCreateRequest{
 		CustomerID: customerID, RestaurantID: 10,
-		Items: []order_domain.OrderItemRequest{{MenuItemID: 10, ItemName: "Item", UnitPrice: 100, Quantity: 1}},
+		Items: []order_domain.OrderItemRequest{{MenuItemID: 10, ItemName: "Item", UnitPrice: decimal.NewFromInt(100), Quantity: 1}},
 	})
-	svc.UpdateOrderStatus(context.Background(), resp1.ID, order_domain.OrderStatusDelivered)
+	advanceOrderToStatus(t, svc, resp1.ID, order_domain.OrderStatusDelivered)
 
 	resp2, _ := svc.CreateOrder(context.Background(), &order_domain.OrderCreateRequest{
 		CustomerID: customerID, RestaurantID: 10,
-		Items: []order_domain.OrderItemRequest{{MenuItemID: 11, ItemName: "Item", UnitPrice: 100, Quantity: 1}},
+		Items: []order_domain.OrderItemRequest{{MenuItemID: 11, ItemName: "Item", UnitPrice: decimal.NewFromInt(100), Quantity: 1}},
 	})
-	svc.UpdateOrderStatus(context.Background(), resp2.ID, order_domain.OrderStatusDelivered)
+	advanceOrderToStatus(t, svc, resp2.ID, order_domain.OrderStatusDelivered)
 
 	affinities, err := svc.RestaurantAffinities(context.Background(), customerID, 10)
 	require.NoError(t, err)
@@ -205,20 +240,20 @@ func TestExtraService_CoOrdered(t *testing.T) {
 	resp1, _ := svc.CreateOrder(context.Background(), &order_domain.OrderCreateRequest{
 		CustomerID: 999, RestaurantID: 10,
 		Items: []order_domain.OrderItemRequest{
-			{MenuItemID: 10, ItemName: "A", UnitPrice: 100, Quantity: 1},
-			{MenuItemID: 11, ItemName: "B", UnitPrice: 100, Quantity: 1},
+			{MenuItemID: 10, ItemName: "A", UnitPrice: decimal.NewFromInt(100), Quantity: 1},
+			{MenuItemID: 11, ItemName: "B", UnitPrice: decimal.NewFromInt(100), Quantity: 1},
 		},
 	})
-	svc.UpdateOrderStatus(context.Background(), resp1.ID, order_domain.OrderStatusDelivered)
+	advanceOrderToStatus(t, svc, resp1.ID, order_domain.OrderStatusDelivered)
 
 	// customer 300 orders item 10
 	resp2, _ := svc.CreateOrder(context.Background(), &order_domain.OrderCreateRequest{
 		CustomerID: customerID, RestaurantID: 10,
 		Items: []order_domain.OrderItemRequest{
-			{MenuItemID: 10, ItemName: "A", UnitPrice: 100, Quantity: 1},
+			{MenuItemID: 10, ItemName: "A", UnitPrice: decimal.NewFromInt(100), Quantity: 1},
 		},
 	})
-	svc.UpdateOrderStatus(context.Background(), resp2.ID, order_domain.OrderStatusDelivered)
+	advanceOrderToStatus(t, svc, resp2.ID, order_domain.OrderStatusDelivered)
 
 	co, err := svc.CoOrdered(context.Background(), customerID, []int64{10}, 10)
 	require.NoError(t, err)

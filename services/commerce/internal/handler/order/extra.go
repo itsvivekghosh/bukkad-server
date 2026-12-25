@@ -157,7 +157,7 @@ func toItemReqs(items []orderItemReq) []order_domain.OrderItemRequest {
 	out := make([]order_domain.OrderItemRequest, 0, len(items))
 	for _, it := range items {
 		price, _ := strconv.ParseFloat(it.UnitPrice, 64)
-		out = append(out, order_domain.OrderItemRequest{MenuItemID: it.MenuItemID, ItemName: it.ItemName, UnitPrice: price, Quantity: it.Quantity, SpecialInstructions: it.SpecialInstructions})
+		out = append(out, order_domain.OrderItemRequest{MenuItemID: it.MenuItemID, ItemName: it.ItemName, UnitPrice: decimal.NewFromFloat(price), Quantity: it.Quantity, SpecialInstructions: it.SpecialInstructions})
 	}
 	return out
 }
@@ -498,7 +498,7 @@ func (h *ExtraHandler) CreateOrderWithPayment(c *fiber.Ctx) error {
 			MenuItemID:          item.MenuItemID,
 			MenuItemUUID:        item.MenuItemUUID,
 			ItemName:            item.ItemName,
-			UnitPrice:           item.UnitPrice,
+			UnitPrice:           decimal.NewFromFloat(item.UnitPrice),
 			Quantity:            item.Quantity,
 			SpecialInstructions: item.SpecialInstructions,
 		}
@@ -513,8 +513,8 @@ func (h *ExtraHandler) CreateOrderWithPayment(c *fiber.Ctx) error {
 		SpecialInstructions: req.SpecialInstructions,
 		FulfillmentType:     order_domain.FulfillmentType(req.FulfillmentType),
 		CouponCode:          req.CouponCode,
-		WalletAmountUsed:    req.WalletAmountUsed,
-		TipAmount:           req.TipAmount,
+		WalletAmountUsed:    decimal.NewFromFloat(req.WalletAmountUsed),
+		TipAmount:           decimal.NewFromFloat(req.TipAmount),
 		DeviceID:            req.DeviceID,
 		GuestPhone:          req.GuestPhone,
 		GiftMessage:         req.GiftMessage,
@@ -766,7 +766,7 @@ func (h *ExtraHandler) PurchaseGiftCard(c *fiber.Ctx) error {
 		return pmiddleware.RespondError(c, 400, err)
 	}
 	amt, _ := strconv.ParseFloat(req.Amount, 64)
-	out, err := h.svc.IssueGiftCard(c.Context(), req.CustomerID, amt, req.RecipientEmail, req.RecipientName, req.Message)
+	out, err := h.svc.IssueGiftCard(c.Context(), req.CustomerID, decimal.NewFromFloat(amt), req.RecipientEmail, req.RecipientName, req.Message)
 	if err != nil {
 		return pmiddleware.RespondError(c, 400, err)
 	}
@@ -1124,13 +1124,13 @@ func (h *ExtraHandler) GetCartSubtotal(c *fiber.Ctx) error {
 	if items == nil {
 		items = []*order_domain.CartItem{}
 	}
-	var subtotal float64
+	var subtotal decimal.Decimal
 	for _, item := range items {
 		if item != nil {
-			subtotal += item.UnitPrice * float64(item.Quantity)
+			subtotal = subtotal.Add(item.UnitPrice.Mul(decimal.NewFromInt(int64(item.Quantity))))
 		}
 	}
-	return c.JSON(fiber.Map{"customer_id": customerID, "cart_id": cart.ID, "subtotal": subtotal, "items": items})
+	return c.JSON(fiber.Map{"customer_id": customerID, "cart_id": cart.ID, "subtotal": subtotal.String(), "items": items})
 }
 
 // CancelScheduledOrder handles PUT /orders/customer/scheduled-orders/:id/cancel.

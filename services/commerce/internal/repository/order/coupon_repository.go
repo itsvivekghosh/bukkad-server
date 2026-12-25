@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	order_domain "github.com/bhukkad/commerce/internal/domain/order"
+	"github.com/shopspring/decimal"
 )
 
 // CouponRepositoryInterface defines coupon repository operations.
@@ -28,11 +29,11 @@ func (r *Repository) CreateCoupon(ctx context.Context, c *order_domain.Coupon) (
 	ctx, cancel := r.withTimeout(ctx)
 	defer cancel()
 	if c.MinimumOrderAmount == nil {
-		v := 0.0
+		v := decimal.Zero
 		c.MinimumOrderAmount = &v
 	}
 	if c.MaximumDiscountAmount == nil {
-		v := 0.0
+		v := decimal.Zero
 		c.MaximumDiscountAmount = &v
 	}
 	if c.UsageLimit == nil {
@@ -118,11 +119,11 @@ func (r *Repository) UpdateCoupon(ctx context.Context, c *order_domain.Coupon) e
 	ctx, cancel := r.withTimeout(ctx)
 	defer cancel()
 	if c.MinimumOrderAmount == nil {
-		v := 0.0
+		v := decimal.Zero
 		c.MinimumOrderAmount = &v
 	}
 	if c.MaximumDiscountAmount == nil {
-		v := 0.0
+		v := decimal.Zero
 		c.MaximumDiscountAmount = &v
 	}
 	if c.UsageLimit == nil {

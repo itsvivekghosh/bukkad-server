@@ -9,6 +9,7 @@ import (
 	order_repo "github.com/bhukkad/commerce/internal/repository/order"
 	"github.com/bhukkad/commerce/internal/service/delivery"
 	"github.com/rs/zerolog"
+	"github.com/shopspring/decimal"
 )
 
 type ETAService struct {
@@ -21,7 +22,7 @@ type ETAService struct {
 type ETAConfig struct {
 	BasePreparationTimeMinutes  int     // Base time for restaurant to prepare
 	AverageSpeedKmh             float64 // Average delivery speed in km/h
-	TrafficBufferFactor         float64 // Buffer factor for traffic (e.g., 1.2 = 20% buffer)
+	TrafficBufferFactor         decimal.Decimal // Buffer factor for traffic (e.g., 1.2 = 20% buffer)
 	MaxETAMinutes               int     // Maximum ETA in minutes
 	MinETAMinutes               int     // Minimum ETA in minutes
 	SurgeBufferMinutes          int     // Additional minutes during surge
@@ -42,15 +43,15 @@ type ETACalculationRequest struct {
 }
 
 type ETACalculationResult struct {
-	ETAMinutes            int
-	ConfidenceLowMinutes  int
-	ConfidenceHighMinutes int
-	PreparationTimeMinutes int
-	DeliveryTimeMinutes   int
-	TrafficFactor         float64
-	SurgeMultiplier       float64
-	FactorsSummary        string
-	CalculatedAt          time.Time
+	ETAMinutes            int             `json:"eta_minutes"`
+	ConfidenceLowMinutes  int             `json:"confidence_low_minutes"`
+	ConfidenceHighMinutes int             `json:"confidence_high_minutes"`
+	PreparationTimeMinutes int            `json:"preparation_time_minutes"`
+	DeliveryTimeMinutes   int             `json:"delivery_time_minutes"`
+	TrafficFactor         decimal.Decimal `json:"traffic_factor"`
+	SurgeMultiplier       decimal.Decimal `json:"surge_multiplier"`
+	FactorsSummary        string          `json:"factors_summary"`
+	CalculatedAt          time.Time       `json:"calculated_at"`
 }
 
 func NewETAService(orderRepo *order_repo.Repository, deliverySvc *delivery.Service, config ETAConfig) *ETAService {
@@ -60,8 +61,8 @@ func NewETAService(orderRepo *order_repo.Repository, deliverySvc *delivery.Servi
 	if config.AverageSpeedKmh == 0 {
 		config.AverageSpeedKmh = 25.0
 	}
-	if config.TrafficBufferFactor == 0 {
-		config.TrafficBufferFactor = 1.2
+	if config.TrafficBufferFactor.IsZero() {
+		config.TrafficBufferFactor = decimal.NewFromFloat(1.2)
 	}
 	if config.MaxETAMinutes == 0 {
 		config.MaxETAMinutes = 120
@@ -101,7 +102,7 @@ func (s *ETAService) CalculateETA(ctx context.Context, req ETACalculationRequest
 
 	// Calculate total ETA
 	baseTime := float64(prepTime + deliveryTime)
-	adjustedTime := baseTime * trafficFactor * surgeMultiplier
+	adjustedTime := baseTime * trafficFactor.InexactFloat64() * surgeMultiplier.InexactFloat64()
 
 	etaMinutes := int(math.Ceil(adjustedTime))
 
@@ -181,13 +182,13 @@ func (s *ETAService) haversineDistance(lat1, lng1, lat2, lng2 float64) float64 {
 	return earthRadiusKm * c
 }
 
-func (s *ETAService) getSurgeMultiplier(ctx context.Context, lat, lng float64, at time.Time) float64 {
+func (s *ETAService) getSurgeMultiplier(ctx context.Context, lat, lng float64, at time.Time) decimal.Decimal {
 	// In a real implementation, this would check zone surge rules
 	// For now, return 1.0 (no surge)
-	return 1.0
+	return decimal.NewFromFloat(1.0)
 }
 
-func (s *ETAService) getTrafficFactor(at time.Time, lat, lng float64) float64 {
+func (s *ETAService) getTrafficFactor(at time.Time, lat, lng float64) decimal.Decimal {
 	hour := at.Hour()
 
 	// Peak hours: 8-10 AM, 12-2 PM, 6-9 PM
@@ -199,13 +200,13 @@ func (s *ETAService) getTrafficFactor(at time.Time, lat, lng float64) float64 {
 
 	// Night hours (10 PM - 6 AM) have less traffic
 	if hour >= 22 || hour <= 6 {
-		return 0.9
+		return decimal.NewFromFloat(0.9)
 	}
 
-	return 1.0
+	return decimal.NewFromFloat(1.0)
 }
 
-func (s *ETAService) buildFactorsSummary(prepTime, deliveryTime int, trafficFactor, surgeMultiplier float64, fulfillmentType order_domain.FulfillmentType) string {
+func (s *ETAService) buildFactorsSummary(prepTime, deliveryTime int, trafficFactor, surgeMultiplier decimal.Decimal, fulfillmentType order_domain.FulfillmentType) string {
 	factors := []string{}
 
 	factors = append(factors, "preparation")
@@ -218,11 +219,11 @@ func (s *ETAService) buildFactorsSummary(prepTime, deliveryTime int, trafficFact
 		factors = append(factors, "long_distance")
 	}
 
-	if trafficFactor > 1.0 {
+	if trafficFactor.GreaterThan(decimal.NewFromInt(1)) {
 		factors = append(factors, "peak_traffic")
 	}
 
-	if surgeMultiplier > 1.0 {
+	if surgeMultiplier.GreaterThan(decimal.NewFromInt(1)) {
 		factors = append(factors, "surge_pricing")
 	}
 

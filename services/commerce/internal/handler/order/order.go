@@ -6,17 +6,19 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
-	pmiddleware "github.com/bhukkad/platform/middleware"
 	"strconv"
 	"strings"
+	"time"
 
+	// pgconn for unique-violation (23505) detection on idempotency races.
 	json "github.com/goccy/go-json"
 	"github.com/jackc/pgx/v5"
 	"github.com/google/uuid"
-	"time"
+	"github.com/shopspring/decimal"
 
 	order_domain "github.com/bhukkad/commerce/internal/domain/order"
 	order_service "github.com/bhukkad/commerce/internal/service/order"
+	pmiddleware "github.com/bhukkad/platform/middleware"
 	"github.com/gofiber/fiber/v2"
 )
 
@@ -222,7 +224,7 @@ func (h *Handler) CreateOrder(c *fiber.Ctx) error {
 			MenuItemID:          item.MenuItemID,
 			MenuItemUUID:        item.MenuItemUUID,
 			ItemName:            item.ItemName,
-			UnitPrice:           item.UnitPrice,
+			UnitPrice:           decimal.NewFromFloat(item.UnitPrice),
 			Quantity:            item.Quantity,
 			SpecialInstructions: item.SpecialInstructions,
 		}
@@ -238,8 +240,8 @@ func (h *Handler) CreateOrder(c *fiber.Ctx) error {
 		ScheduledAt:         scheduledAt,
 		FulfillmentType:     order_domain.FulfillmentType(req.FulfillmentType),
 		CouponCode:          req.CouponCode,
-		WalletAmountUsed:    walletAmount,
-		TipAmount:           tipAmount,
+		WalletAmountUsed:    decimal.NewFromFloat(walletAmount),
+		TipAmount:           decimal.NewFromFloat(tipAmount),
 		DeviceID:            req.DeviceID,
 		GuestPhone:          req.GuestPhone,
 		GiftMessage:         req.GiftMessage,
@@ -590,7 +592,7 @@ func (h *Handler) ValidateCoupon(c *fiber.Ctx) error {
 	}
 	if coupon.MinimumOrderAmount != nil {
 		subtotal := c.QueryFloat("subtotal", 0)
-		if subtotal < *coupon.MinimumOrderAmount {
+		if decimal.NewFromFloat(subtotal).LessThan(*coupon.MinimumOrderAmount) {
 			return c.Status(400).JSON(fiber.Map{"error": "minimum order amount not met"})
 		}
 	}
