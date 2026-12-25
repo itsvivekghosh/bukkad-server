@@ -32,6 +32,8 @@ type OrderRepositoryInterface interface {
 	CancelOrderWithOutbox(ctx context.Context, o *order_domain.Order, eventPayload interface{}) error
 	GetOrderByIdempotencyKey(ctx context.Context, key string) (*order_domain.Order, error)
 	GetMenuItemPricesByUUIDs(ctx context.Context, ids []string) (map[string]MenuItemPrice, error)
+	ListFailedOutboxEvents(ctx context.Context, limit int) ([]*FailedOutboxEvent, error)
+	ReplayOutboxEvent(ctx context.Context, id int64) error
 }
 
 func (r *Repository) createOrderWithQuerier(ctx context.Context, q querier, o *order_domain.Order) (*order_domain.Order, error) {
@@ -699,4 +701,67 @@ func (r *Repository) UpdateOrderStatusWithInventory(ctx context.Context, id int6
 		}
 	}
 	return tx.Commit(ctx)
+}
+
+// FailedOutboxEvent represents a failed outbox event for DLQ replay.
+type FailedOutboxEvent struct {
+	ID            int64     `json:"id"`
+	EventType     string    `json:"event_type"`
+	AggregateType string    `json:"aggregate_type"`
+	AggregateID   int64     `db:"aggregate_id" json:"aggregate_id"`
+	Payload       string    `db:"payload" json:"payload"`
+	Status        string    `db:"status" json:"status"`
+	RetryCount    int       `db:"retry_count" json:"retry_count"`
+	LastError     string    `db:"last_error" json:"last_error"`
+	CreatedAt     time.Time `db:"created_at" json:"created_at"`
+}
+
+// ListFailedOutboxEvents lists failed outbox events for DLQ replay.
+func (r *Repository) ListFailedOutboxEvents(ctx context.Context, limit int) ([]*FailedOutboxEvent, error) {
+	ctx, cancel := r.withTimeout(ctx)
+	defer cancel()
+
+	rows, err := r.db.Query(ctx, `
+		SELECT id, event_type, aggregate_type, aggregate_id, payload, status, retry_count, last_error, created_at
+		FROM outbox_events
+		WHERE status = 'FAILED'
+		ORDER BY created_at DESC
+		LIMIT $1
+	`, limit)
+	if err != nil {
+		return nil, fmt.Errorf("query failed outbox events: %w", err)
+	}
+	defer rows.Close()
+
+	var events []*FailedOutboxEvent
+	for rows.Next() {
+		var e FailedOutboxEvent
+		if err := rows.Scan(
+			&e.ID, &e.EventType, &e.AggregateType, &e.AggregateID,
+			&e.Payload, &e.Status, &e.RetryCount, &e.LastError, &e.CreatedAt,
+		); err != nil {
+			return nil, fmt.Errorf("scan failed outbox event: %w", err)
+		}
+		events = append(events, &e)
+	}
+	return events, rows.Err()
+}
+
+// ReplayOutboxEvent resets a failed outbox event to PENDING for reprocessing.
+func (r *Repository) ReplayOutboxEvent(ctx context.Context, id int64) error {
+	ctx, cancel := r.withTimeout(ctx)
+	defer cancel()
+
+	result, err := r.db.Exec(ctx, `
+		UPDATE outbox_events
+		SET status = 'PENDING', retry_count = 0, last_error = NULL, processing_started_at = NULL
+		WHERE id = $1 AND status = 'FAILED'
+	`, id)
+	if err != nil {
+		return fmt.Errorf("replay outbox event: %w", err)
+	}
+	if result.RowsAffected() == 0 {
+		return fmt.Errorf("outbox event %d not found or not in FAILED status", id)
+	}
+	return nil
 }

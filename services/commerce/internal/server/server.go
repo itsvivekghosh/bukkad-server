@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"net/http/pprof"
 	"strings"
 
 	"github.com/gofiber/fiber/v2/middleware/compress"
@@ -375,6 +376,21 @@ _ = paymentBulkhead // reserved for payment route bulkhead
 }
 
 func (s *Server) Start(ctx context.Context) error {
+	// Start pprof profiling server on port 6061 (localhost-only for security)
+	go func() {
+		mux := http.NewServeMux()
+		mux.HandleFunc("/debug/pprof/", pprof.Index)
+		mux.HandleFunc("/debug/pprof/cmdline", pprof.Cmdline)
+		mux.HandleFunc("/debug/pprof/profile", pprof.Profile)
+		mux.HandleFunc("/debug/pprof/symbol", pprof.Symbol)
+		mux.HandleFunc("/debug/pprof/trace", pprof.Trace)
+		pprofAddr := "127.0.0.1:6061"
+		log.Info().Str("addr", pprofAddr).Msg("Starting pprof server")
+		if err := http.ListenAndServe(pprofAddr, mux); err != nil {
+			log.Error().Err(err).Msg("pprof server failed")
+		}
+	}()
+
 	// Start server in goroutine
 	errCh := make(chan error, 1)
 	go func() {

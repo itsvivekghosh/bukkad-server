@@ -1,0 +1,152 @@
+groups:
+  - name: bhukkad_commerce_alerts
+    rules:
+      # --- Commerce Service Alerts ---
+
+      # High error rate (>5% over 5 minutes)
+      - alert: BhukkadCommerceHighErrorRate
+        expr: >
+          rate(http_requests_total{service="commerce",status=~"5.."}[5m]) >
+          0.05 * rate(http_requests_total{service="commerce"}[5m])
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "High error rate on commerce service"
+          description: "Error rate is {{ $value | humanizePercentage }} for commerce service over the last 5 minutes."
+
+      # High latency (p95 > 500ms over 5 minutes)
+      - alert: BhukkadCommerceHighLatency
+        expr: >
+          histogram_quantile(0.95, rate(http_request_duration_seconds_bucket{service="commerce"}[5m])) > 0.5
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "High p95 latency on commerce service"
+          description: "p95 latency is {{ $value }}s for commerce service over the last 5 minutes."
+
+      # Circuit breaker open
+      - alert: BhukkadCommerceCircuitBreakerOpen
+        expr: circuit_breaker_state{service=~"commerce.*",state="open"} == 1
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Circuit breaker open on {{ $labels.service }}"
+          description: "Circuit breaker for {{ $labels.service }} has been open for more than 2 minutes."
+
+      # Kafka consumer lag high (>1000 messages)
+      - alert: BhukkadCommerceKafkaConsumerLagHigh
+        expr: kafka_consumer_lag > 1000
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "High Kafka consumer lag on {{ $labels.topic }}"
+          description: "Consumer lag is {{ $value }} messages for topic {{ $labels.topic }} partition {{ $labels.partition }}."
+
+      # Commerce service down
+      - alert: BhukkadCommerceServiceDown
+        expr: up{service="commerce"} == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Commerce service is down"
+          description: "Commerce service has been down for more than 1 minute."
+
+      # Orders not being processed (no new orders created in 10 minutes)
+      - alert: BhukkadCommerceNoNewOrders
+        expr: rate(orders_created_total[10m]) == 0
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "No new orders being created"
+          description: "No orders have been created in the last 10 minutes on commerce service."
+
+      # Payment failures
+      - alert: BhukkadCommercePaymentFailureRateHigh
+        expr: >
+          rate(payments_total{status="failed"}[5m]) >
+          0.05 * rate(payments_total[5m])
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "High payment failure rate"
+          description: "Payment failure rate is {{ $value | humanizePercentage }} over the last 5 minutes."
+
+      # DLQ messages accumulating
+      - alert: BhukkadCommerceDLQMessagesHigh
+        expr: dlq_messages_total > 100
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "High DLQ message count"
+          description: "There are {{ $value }} messages in the dead letter queue."
+
+      # Commerce service memory usage high
+      - alert: BhukkadCommerceMemoryHigh
+        expr: >
+          process_resident_memory_bytes{service="commerce"} >
+          4 * 1024 * 1024 * 1024
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "High memory usage on commerce service"
+          description: "Commerce service is using {{ $value | humanizePercentage }} of available memory."
+
+      # Commerce service CPU usage high
+      - alert: BhukkadCommerceCPULoadHigh
+        expr: >
+          rate(process_cpu_seconds_total{service="commerce"}[5m]) > 0.8
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "High CPU usage on commerce service"
+          description: "Commerce service CPU usage is {{ $value | humanizePercentage }} over the last 10 minutes."
+
+      # Database connection pool saturation
+      - alert: BhukkadCommerceDBPoolSaturationHigh
+        expr: db_connection_pool_saturation > 0.8
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "High database connection pool saturation"
+          description: "DB connection pool saturation is {{ $value | humanizePercentage }}."
+
+      # Redis connection issues
+      - alert: BhukkadCommerceRedisDown
+        expr: redis_connected_clients{service="commerce"} == 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Redis is down for commerce service"
+          description: "Redis connection has been lost for commerce service for more than 2 minutes."
+
+      # Kafka consumer group lag
+      - alert: BhukkadCommerceKafkaConsumerGroupLag
+        expr: kafka_consumer_group_lag > 5000
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "High Kafka consumer group lag"
+          description: "Consumer group lag is {{ $value }} messages for {{ $labels.consumer_group }}."
+
+      # Outbox events stuck (not published for 10 minutes)
+      - alert: BhukkadCommerceOutboxEventsStuck
+        expr: outbox_events_pending > 100
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Outbox events stuck pending"
+          description: "There are {{ $value }} outbox events pending for more than 10 minutes."

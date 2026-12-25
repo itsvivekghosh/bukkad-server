@@ -254,3 +254,18 @@ func (r *Reader) Config() *kafka.ReaderConfig {
 	cfg := r.reader.Config()
 	return &cfg
 }
+
+// Dial connects to a Kafka broker at the given network address.
+func Dial(network, address string) (*kafka.Conn, error) {
+	return kafka.Dial(network, address)
+}
+
+// DialContext connects to a Kafka broker with context.
+func DialContext(ctx context.Context, network, address string) (*kafka.Conn, error) {
+	return kafka.DialContext(ctx, network, address)
+}
+
+// DialLeader connects to the leader of a specific topic-partition.
+func DialLeader(ctx context.Context, network, address string, topic string, partition int) (*kafka.Conn, error) {
+	return kafka.DialLeader(ctx, network, address, topic, partition)
+}

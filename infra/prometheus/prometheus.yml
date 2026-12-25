@@ -1,0 +1,93 @@
+global:
+  scrape_interval: 5s
+  evaluation_interval: 5s
+  external_labels:
+    cluster: bhukkad-prod
+    region: ap-south-1
+
+rule_files:
+  - 'rules/bhukkad_commerce.yml'
+
+scrape_configs:
+  # --- Gateway ---
+  - job_name: gateway
+    metrics_path: /metrics
+    static_configs:
+      - targets: ['gateway:8090']
+
+  # --- Catalog ---
+  - job_name: catalog
+    metrics_path: /metrics
+    static_configs:
+      - targets: ['catalog:8082']
+
+  # --- Commerce ---
+  - job_name: commerce
+    metrics_path: /metrics
+    static_configs:
+      - targets: ['commerce:8083']
+
+  # --- Identity ---
+  - job_name: identity
+    metrics_path: /metrics
+    static_configs:
+      - targets: ['identity:8081']
+
+  # --- Auth ---
+  - job_name: auth
+    metrics_path: /metrics
+    static_configs:
+      - targets: ['auth:8080']
+
+  # --- Admin ---
+  - job_name: admin
+    metrics_path: /metrics
+    static_configs:
+      - targets: ['admin:8084']
+
+  # --- Engagement ---
+  - job_name: engagement
+    metrics_path: /metrics
+    static_configs:
+      - targets: ['engagement:8104']
+
+  # --- Notification ---
+  - job_name: notification
+    metrics_path: /metrics
+    static_configs:
+      - targets: ['notification:8085']
+
+  # --- Tenant ---
+  - job_name: tenant
+    metrics_path: /metrics
+    static_configs:
+      - targets: ['tenant:8086']
+
+  # --- PgBouncer ---
+  - job_name: pgbouncer
+    metrics_path: /metrics
+    static_configs:
+      - targets: ['pgbouncer:9127']
+
+  # --- Redis ---
+  - job_name: redis
+    metrics_path: /metrics
+    static_configs:
+      - targets: ['redis:9121']
+
+  # --- Patroni PostgreSQL ---
+  - job_name: patroni
+    metrics_path: /metrics
+    static_configs:
+      - targets: ['patroni-1:8008', 'patroni-2:8008', 'patroni-3:8008']
+
+  # --- Kafka ---
+  - job_name: kafka
+    metrics_path: /metrics
+    static_configs:
+      - targets: ['kafka:9092', 'kafka-2:9092', 'kafka-3:9092']
+
+  # --- Prometheus self ---
+  - job_name: prometheus
+    static_configs:
+      - targets: ['localhost:9090']

@@ -70,7 +70,7 @@ func TestConsumer_ProcessMessageDispatch(t *testing.T) {
 
 func TestConsumer_StartStopWithoutReader(t *testing.T) {
 	// Start accesses c.reader.Config() -> nil reader would panic; construct with real reader via NewConsumer.
-	c := NewConsumer(ConsumerConfig{Brokers: []string{"localhost:9092"}, GroupID: "g", Topics: []string{"t"}, MinBytes: 1, MaxBytes: 1000}, nil, nil, nil)
+	c := NewConsumer(ConsumerConfig{Brokers: []string{"localhost:9092"}, GroupID: "g", Topics: []string{"t"}, MinBytes: 1, MaxBytes: 1000}, nil, nil, nil, nil, nil)
 	ctx, cancel := context.WithCancel(context.Background())
 	// Start spawns run loop which will try FetchMessage and fail repeatedly until ctx cancel; stop quickly.
 	require.NoError(t, c.Start(ctx))

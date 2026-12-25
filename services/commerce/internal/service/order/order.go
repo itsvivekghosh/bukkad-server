@@ -1325,3 +1325,13 @@ func (s *Service) GetCartItems(ctx context.Context, cartID int64) ([]*order_doma
 func (s *Service) AddOrderTimelineEvent(ctx context.Context, event *order_domain.OrderTimelineEvent) (*order_domain.OrderTimelineEvent, error) {
 	return s.repo.CreateOrderTimelineEvent(ctx, event)
 }
+
+// ListFailedOutboxEvents lists failed outbox events for DLQ replay.
+func (s *Service) ListFailedOutboxEvents(ctx context.Context, limit int) ([]*order_repo.FailedOutboxEvent, error) {
+	return s.repo.ListFailedOutboxEvents(ctx, limit)
+}
+
+// ReplayOutboxEvent resets a failed outbox event to PENDING for reprocessing.
+func (s *Service) ReplayOutboxEvent(ctx context.Context, id int64) error {
+	return s.repo.ReplayOutboxEvent(ctx, id)
+}

@@ -318,6 +318,14 @@ func (f *fakeRepo) CreateCartItemTx(tx pgx.Tx, ctx context.Context, item *order_
 	return f.CreateCartItem(ctx, item)
 }
 
+func (f *fakeRepo) ListFailedOutboxEvents(ctx context.Context, limit int) ([]*order_repo.FailedOutboxEvent, error) {
+	return nil, nil
+}
+
+func (f *fakeRepo) ReplayOutboxEvent(ctx context.Context, id int64) error {
+	return nil
+}
+
 func (f *fakeRepo) GetCartItemsTx(tx pgx.Tx, ctx context.Context, cartID int64) ([]*order_domain.CartItem, error) {
 	return f.GetCartItems(ctx, cartID)
 }

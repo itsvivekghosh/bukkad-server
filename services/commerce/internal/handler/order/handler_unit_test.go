@@ -230,6 +230,14 @@ func (f *fakeRepo) GetCartItemsTx(tx pgx.Tx, ctx context.Context, cartID int64) 
 	return f.GetCartItems(ctx, cartID)
 }
 
+func (f *fakeRepo) ListFailedOutboxEvents(ctx context.Context, limit int) ([]*order_repo.FailedOutboxEvent, error) {
+	return nil, nil
+}
+
+func (f *fakeRepo) ReplayOutboxEvent(ctx context.Context, id int64) error {
+	return nil
+}
+
 func setupOrderApp() (*fiber.App, *fakeRepo, *order_service.Service) {
 	// Set test env for payment service webhook secret
 	os.Setenv("APP_ENV", "test")

@@ -143,6 +143,11 @@ func (h *ExtraHandler) RegisterRoutes(router fiber.Router) {
 	groupOrders.Get("/:groupOrderId", h.GetGroupOrder)
 	groupOrders.Post("/:groupOrderId/invite", h.InviteGroupOrder)
 	groupOrders.Post("/:groupOrderId/place", h.PlaceGroupOrder)
+
+	// DLQ replay endpoints
+	dlq := router.Group("/dlq")
+	dlq.Get("", h.ListFailedOutboxEvents)
+	dlq.Post("/:id/replay", h.ReplayOutboxEvent)
 }
 
 type orderItemReq struct {
@@ -1205,4 +1210,70 @@ func (h *ExtraHandler) AddCartItemAlias(c *fiber.Ctx) error {
 	c.Context().Request.SetBodyRaw(raw)
 	c.Context().Request.Header.SetContentType("application/json")
 	return h.LegacyAddToCart(c)
+}
+
+// ListFailedOutboxEvents lists failed outbox events for DLQ replay.
+// @Summary List failed outbox events
+// @Description Returns a list of failed outbox events that can be replayed
+// @Tags dlq
+// @Accept json
+// @Produce json
+// @Param limit query int false "Maximum number of events to return (default 50)"
+// @Success 200 {object} map[string]interface{}
+// @Failure 500 {object} map[string]interface{}
+// @Router /dlq [get]
+func (h *ExtraHandler) ListFailedOutboxEvents(c *fiber.Ctx) error {
+	limit := 50
+	if v := c.Query("limit"); v != "" {
+		if parsed, err := strconv.Atoi(v); err == nil && parsed > 0 {
+			limit = parsed
+		}
+	}
+
+	events, err := h.svc.ListFailedOutboxEvents(c.Context(), limit)
+	if err != nil {
+		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{
+			"error":   "failed to list DLQ events",
+			"message": err.Error(),
+		})
+	}
+
+	return c.JSON(fiber.Map{
+		"events": events,
+		"count":  len(events),
+	})
+}
+
+// ReplayOutboxEvent resets a failed outbox event to PENDING for reprocessing.
+// @Summary Replay a failed outbox event
+// @Description Resets a failed outbox event to PENDING status so it can be reprocessed by the outbox relay
+// @Tags dlq
+// @Accept json
+// @Produce json
+// @Param id path int true "Outbox event ID"
+// @Success 200 {object} map[string]interface{}
+// @Failure 400 {object} map[string]interface{}
+// @Failure 500 {object} map[string]interface{}
+// @Router /dlq/{id}/replay [post]
+func (h *ExtraHandler) ReplayOutboxEvent(c *fiber.Ctx) error {
+	id, err := strconv.ParseInt(c.Params("id"), 10, 64)
+	if err != nil {
+		return c.Status(http.StatusBadRequest).JSON(fiber.Map{
+			"error":   "invalid event ID",
+			"message": err.Error(),
+		})
+	}
+
+	if err := h.svc.ReplayOutboxEvent(c.Context(), id); err != nil {
+		return c.Status(http.StatusInternalServerError).JSON(fiber.Map{
+			"error":   "failed to replay DLQ event",
+			"message": err.Error(),
+		})
+	}
+
+	return c.JSON(fiber.Map{
+		"id":      id,
+		"status":  "replayed",
+		"message": "Event reset to PENDING for reprocessing",
+	})
 }

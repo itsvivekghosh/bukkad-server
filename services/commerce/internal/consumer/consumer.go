@@ -5,13 +5,16 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"net"
 	"sync"
 	"time"
 
 	"github.com/bhukkad/commerce/internal/service/delivery"
 	"github.com/bhukkad/commerce/internal/service/order"
 	"github.com/bhukkad/commerce/internal/service/payment"
+	"github.com/bhukkad/commerce/internal/observability"
 	"github.com/bhukkad/commerce/pkg/kafka"
+	"github.com/bhukkad/commerce/pkg/redis"
 	"github.com/rs/zerolog"
 )
 
@@ -20,11 +23,16 @@ type Consumer struct {
 	orderSvc      *order.Service
 	paymentSvc    *payment.Service
 	deliverySvc   *delivery.Service
+	redis         redis.ClientInterface
+	metrics       *observability.Metrics
 	logger        zerolog.Logger
 	handlers      map[string]EventHandler
 	mu            sync.RWMutex
 	running       bool
 	stopCh        chan struct{}
+	// committedOffsets tracks the last committed offset per partition
+	committedOffsets map[int]int64
+	committedMu      sync.RWMutex
 }
 
 type EventHandler func(ctx context.Context, key, value []byte) error
@@ -39,7 +47,7 @@ type ConsumerConfig struct {
 	CommitInterval time.Duration
 }
 
-func NewConsumer(cfg ConsumerConfig, orderSvc *order.Service, paymentSvc *payment.Service, deliverySvc *delivery.Service) *Consumer {
+func NewConsumer(cfg ConsumerConfig, orderSvc *order.Service, paymentSvc *payment.Service, deliverySvc *delivery.Service, redisClient redis.ClientInterface, metrics *observability.Metrics) *Consumer {
 	reader := kafka.NewReader(kafka.ReaderConfig{
 		Brokers:        cfg.Brokers,
 		GroupID:        cfg.GroupID,
@@ -55,9 +63,12 @@ func NewConsumer(cfg ConsumerConfig, orderSvc *order.Service, paymentSvc *paymen
 		orderSvc:   orderSvc,
 		paymentSvc: paymentSvc,
 		deliverySvc: deliverySvc,
+		redis:      redisClient,
+		metrics:    metrics,
 		logger:     zerolog.New(zerolog.ConsoleWriter{Out: log.Writer()}).With().Timestamp().Logger(),
 		handlers:   make(map[string]EventHandler),
 		stopCh:     make(chan struct{}),
+		committedOffsets: make(map[int]int64),
 	}
 
 	c.registerHandlers()
@@ -112,6 +123,9 @@ func (c *Consumer) Stop() error {
 }
 
 func (c *Consumer) run(ctx context.Context) {
+	// Start lag monitoring goroutine
+	go c.monitorLag(ctx)
+
 	for {
 		select {
 		case <-ctx.Done():
@@ -139,14 +153,95 @@ func (c *Consumer) run(ctx context.Context) {
 
 			if err := c.reader.CommitMessages(ctx, msg); err != nil {
 				c.logger.Error().Err(err).Msg("Failed to commit message")
+			} else {
+				c.committedMu.Lock()
+				c.committedOffsets[msg.Partition] = msg.Offset + 1
+				c.committedMu.Unlock()
 			}
 		}
 	}
 }
 
+// monitorLag periodically records Kafka consumer lag metrics.
+func (c *Consumer) monitorLag(ctx context.Context) {
+	ticker := time.NewTicker(30 * time.Second)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			c.recordConsumerLag(ctx)
+		}
+	}
+}
+
+// recordConsumerLag queries Kafka for partition offsets and records lag metrics.
+// recordConsumerLag queries Kafka for partition offsets and records lag metrics.
+// recordConsumerLag queries Kafka for partition offsets and records lag metrics.
+func (c *Consumer) recordConsumerLag(ctx context.Context) {
+	if c.metrics == nil {
+		return
+	}
+
+	topic := c.reader.Config().Topic
+
+	// Connect to Kafka broker to get partition high-water marks
+	broker := c.reader.Config().Brokers[0]
+	conn, err := kafka.DialContext(ctx, "tcp", broker)
+	if err != nil {
+		c.logger.Error().Err(err).Str("broker", broker).Msg("Failed to connect to Kafka for lag monitoring")
+		return
+	}
+	defer conn.Close()
+
+	partitions, err := conn.ReadPartitions(topic)
+	if err != nil {
+		c.logger.Error().Err(err).Msg("Failed to read partitions for lag monitoring")
+		return
+	}
+
+	for _, partition := range partitions {
+		// Connect to the partition leader to get high-water mark
+		addr := net.JoinHostPort(partition.Leader.Host, fmt.Sprintf("%d", partition.Leader.Port))
+		leaderConn, err := kafka.DialLeader(ctx, "tcp", addr, topic, partition.ID)
+		if err != nil {
+			c.logger.Debug().Err(err).Str("topic", topic).Int("partition", partition.ID).Msg("Failed to dial partition leader")
+			continue
+		}
+
+		_, hwMark, err := leaderConn.ReadOffsets()
+		if err != nil {
+			c.logger.Debug().Err(err).Str("topic", topic).Int("partition", partition.ID).Msg("Failed to get high-water mark")
+			leaderConn.Close()
+			continue
+		}
+		leaderConn.Close()
+
+		// Get committed offset from our local tracking
+		c.committedMu.RLock()
+		committedOffset := c.committedOffsets[partition.ID]
+		c.committedMu.RUnlock()
+
+		lag := float64(hwMark - committedOffset)
+		if lag < 0 {
+			lag = 0
+		}
+
+		c.metrics.RecordKafkaLag(topic, fmt.Sprintf("%d", partition.ID), lag)
+	}
+}
 func (c *Consumer) processMessage(ctx context.Context, msg kafka.Message) error {
 	eventType := string(msg.Key)
 	c.logger.Debug().Str("event_type", eventType).Int64("offset", msg.Offset).Msg("Processing event")
+
+	// Idempotency: skip already-processed messages
+	msgID := fmt.Sprintf("%s:%d:%d:%s", msg.Topic, msg.Partition, msg.Offset, string(msg.Key))
+	if c.isProcessed(ctx, msgID) {
+		c.logger.Debug().Str("event_type", eventType).Int64("offset", msg.Offset).Msg("Duplicate message, skipping")
+		return nil
+	}
 
 	handler, ok := c.handlers[eventType]
 	if !ok {
@@ -154,7 +249,39 @@ func (c *Consumer) processMessage(ctx context.Context, msg kafka.Message) error 
 		return nil // Don't fail, just skip unknown events
 	}
 
-	return handler(ctx, msg.Key, msg.Value)
+	if err := handler(ctx, msg.Key, msg.Value); err != nil {
+		return err
+	}
+
+	// Mark as processed after successful handling
+	if err := c.markProcessed(ctx, msgID); err != nil {
+		c.logger.Warn().Err(err).Str("msg_id", msgID).Msg("Failed to mark message as processed")
+	}
+
+	return nil
+}
+
+// isProcessed checks if a message has already been processed
+func (c *Consumer) isProcessed(ctx context.Context, msgID string) bool {
+	if c.redis == nil {
+		return false
+	}
+	key := fmt.Sprintf("consumer:processed:%s", msgID)
+	val, err := c.redis.Get(ctx, key).Result()
+	if err != nil {
+		// Redis error - fail open (process the message)
+		return false
+	}
+	return val == "1"
+}
+
+// markProcessed marks a message as processed with a 24-hour TTL
+func (c *Consumer) markProcessed(ctx context.Context, msgID string) error {
+	if c.redis == nil {
+		return nil
+	}
+	key := fmt.Sprintf("consumer:processed:%s", msgID)
+	return c.redis.Set(ctx, key, "1", 24*time.Hour).Err()
 }
 
 // Order event handlers
