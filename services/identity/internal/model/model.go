@@ -74,8 +74,8 @@ type ReferralStats struct {
 }
 
 type User struct {
-	BigIntID int64     `json:"id" gorm:"column:id;primaryKey;autoIncrement"`
-	ID       uuid.UUID `json:"id_uuid" gorm:"column:id_uuid;type:uuid;uniqueIndex;not null"`
+	ID       uuid.UUID `json:"id" gorm:"column:id;primaryKey;type:uuid"`
+	BigIntID int64     `json:"-" gorm:"column:id_bigint"`
 	Email    string    `json:"email"`
 	FirstName string   `json:"first_name"`
 	LastName string    `json:"last_name"`
@@ -216,7 +216,7 @@ type TotpStatus struct {
 
 type RefreshToken struct {
 	ID        uuid.UUID `json:"id"`
-	UserID    int64     `json:"user_id"`
+	UserID    uuid.UUID `json:"user_id"`
 	Token     string    `json:"token"`
 	ExpiresAt time.Time `json:"expires_at"`
 	Revoked   bool      `json:"revoked"`
@@ -341,7 +341,7 @@ var (
 // UserSubscription represents a user's membership subscription.
 type UserSubscription struct {
 	ID        uuid.UUID `json:"id"`
-	UserID    int64     `json:"user_id"`
+	UserID    uuid.UUID `json:"user_id"`
 	PlanID    string    `json:"plan_id"`
 	Status    string    `json:"status"`
 	CreatedAt time.Time `json:"created_at"`

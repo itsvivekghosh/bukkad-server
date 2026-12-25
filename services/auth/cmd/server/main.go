@@ -209,6 +209,7 @@ func main() {
 	authGroup.Post("/verify-email", authHandler.VerifyEmail)
 	authGroup.Post("/verify-email", authHandler.VerifyEmail)
 	authGroup.Post("/resend-verification", authHandler.ResendVerification)
+	authGroup.Get("/encryption-key", authHandler.GetEncryptionKey)
 	authGroup.Post("/mfa/enable", optionalAuthMiddleware(), authHandler.EnableMFA)
 	authGroup.Post("/mfa/verify", optionalAuthMiddleware(), authHandler.VerifyMFA)
 	authGroup.Post("/mfa/disable", optionalAuthMiddleware(), authHandler.DisableMFA)
@@ -216,7 +217,19 @@ func main() {
 	authGroup.Delete("/sessions/:session_id", optionalAuthMiddleware(), authHandler.RevokeSession)
 	authGroup.Delete("/sessions", optionalAuthMiddleware(), authHandler.RevokeAllSessions)
 
-	// Observability
+	// /api/v1/auth prefix alias (frontend compatibility)
+	apiV1AuthGroup := httpApp.Group("/api/v1/auth", authRateLimiter)
+	apiV1AuthGroup.Post("/register", authHandler.Register)
+	apiV1AuthGroup.Post("/login", authHandler.Login)
+	apiV1AuthGroup.Post("/refresh", authHandler.RefreshToken)
+	apiV1AuthGroup.Post("/logout", authHandler.Logout)
+	apiV1AuthGroup.Post("/forgot-password", authHandler.RequestPasswordReset)
+	apiV1AuthGroup.Post("/reset-password", sessionmiddleware.ResetTokenExpiryMiddleware(sessionmiddleware.ResetTokenExpiryConfig{}), authHandler.ResetPassword)
+	apiV1AuthGroup.Post("/change-password", optionalAuthMiddleware(), authHandler.ChangePassword)
+	apiV1AuthGroup.Post("/verify-email", authHandler.VerifyEmail)
+	apiV1AuthGroup.Post("/resend-verification", authHandler.ResendVerification)
+	apiV1AuthGroup.Get("/encryption-key", authHandler.GetEncryptionKey)
+
 	_, obsShutdown, err := observability.SetupObservability("auth-service", os.Getenv("OTLP_ENDPOINT"))
 	if err != nil {
 		log.FatalContext(ctx, "Failed to setup observability", "error", err)

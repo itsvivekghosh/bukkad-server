@@ -342,7 +342,7 @@ func TestOrderHandler_CartCouponExtendedCustomer(t *testing.T) {
 	_, _ = repo.CreateCoupon(ctx, &order_domain.Coupon{ID: 1, Code: "SAVE", Active: true, DiscountType: "FIXED", DiscountValue: 10, ValidFrom: time.Now().Add(-time.Hour), ValidUntil: time.Now().Add(time.Hour)})
 
 	// carts (Handler)
-	code, _ := doReq(t, app, "POST", "/carts/", map[string]interface{}{"customer_id": 5}, nil)
+	code, _ := doReq(t, app, "POST", "/carts/", map[string]interface{}{"customer_id": "da672cee-3793-4b5c-a005-a6a5f31a2bfa"}, nil)
 	assert.Equal(t, 201, code)
 	code, _ = doReq(t, app, "POST", "/carts/items", "{bad", nil)
 	assert.Equal(t, 400, code)

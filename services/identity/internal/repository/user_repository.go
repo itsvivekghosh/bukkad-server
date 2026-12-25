@@ -107,9 +107,9 @@ func (r *UserRepository) EraseUser(ctx context.Context, id string) error {
 func (r *UserRepository) GetUserByEmail(ctx context.Context, email string) (*model.User, error) {
 	var u model.User
 	queryErr := r.db.QueryRow(context.Background(),
-		`SELECT id, id_uuid as id, email, first_name, last_name, COALESCE(phone,''), password_hash, is_verified, is_active, mfa_enabled, roles, permissions, created_at, updated_at
+		`SELECT id_uuid as id, email, first_name, last_name, COALESCE(phone,''), password_hash, is_verified, is_active, mfa_enabled, roles, permissions, created_at, updated_at
 		 FROM users WHERE email = $1`, email).
-		Scan(&u.BigIntID, &u.ID, &u.Email, &u.FirstName, &u.LastName, &u.Phone, &u.PasswordHash, &u.IsVerified, &u.IsActive, &u.MFAEnabled, &u.Roles, &u.Permissions, &u.CreatedAt, &u.UpdatedAt)
+		Scan(&u.ID, &u.Email, &u.FirstName, &u.LastName, &u.Phone, &u.PasswordHash, &u.IsVerified, &u.IsActive, &u.MFAEnabled, &u.Roles, &u.Permissions, &u.CreatedAt, &u.UpdatedAt)
 	if queryErr != nil {
 		return nil, queryErr
 	}

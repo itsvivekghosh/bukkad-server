@@ -104,12 +104,12 @@ func (b *DevAdminBootstrap) createDefaultAdmin(ctx context.Context) error {
 		return fmt.Errorf("failed to hash password: %w", err)
 	}
 
-	// Insert admin user
+	// Insert admin user (id_uuid is generated as a stored column mirroring id).
 	_, err = b.db.Exec(ctx,
-		`INSERT INTO users (id_uuid, email, password_hash, first_name, last_name, is_verified, is_active, mfa_enabled, roles, permissions, created_at, updated_at)
-		 VALUES ($1, $2, $3, $4, $5, true, true, false, $6, $7, NOW(), NOW())
+		`INSERT INTO users (email, password_hash, first_name, last_name, is_verified, is_active, mfa_enabled, roles, permissions, created_at, updated_at)
+		 VALUES ($1, $2, $3, $4, true, true, false, $5, $6, NOW(), NOW())
 		 ON CONFLICT (email) DO NOTHING`,
-		uuid.New(), adminEmail, string(hash), "Admin", "User", []string{"admin"}, []string{"*"})
+		adminEmail, string(hash), "Admin", "User", []string{"admin"}, []string{"*"})
 	if err != nil {
 		return fmt.Errorf("failed to create admin user: %w", err)
 	}

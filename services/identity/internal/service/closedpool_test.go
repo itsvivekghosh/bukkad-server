@@ -497,7 +497,7 @@ func TestRefreshTokenService_ClosedPool(t *testing.T) {
 	ctx := context.Background()
 	pool := closedPool(t)
 	svc := NewRefreshTokenService(repository.NewRefreshTokenRepository(pool), nil, pool)
-	uidBigInt := int64(1)
+	uidBigInt := uuid.New()
 
 	_, err := svc.CreateRefreshToken(ctx, uidBigInt)
 	assert.Error(t, err)

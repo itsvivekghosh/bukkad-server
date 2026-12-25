@@ -2,6 +2,8 @@ package order
 
 import (
 	"database/sql"
+	"encoding/base64"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	pmiddleware "github.com/bhukkad/platform/middleware"
@@ -10,6 +12,7 @@ import (
 
 	json "github.com/goccy/go-json"
 	"github.com/jackc/pgx/v5"
+	"github.com/google/uuid"
 	"time"
 
 	order_domain "github.com/bhukkad/commerce/internal/domain/order"
@@ -149,6 +152,9 @@ func resolveCustomerID(c *fiber.Ctx, svc *order_service.Service, current int64) 
 		sub = fmt.Sprint(v)
 	}
 	if sub == "" {
+		sub = extractUserIDFromBearer(c)
+	}
+	if sub == "" {
 		return 0
 	}
 	id, err := svc.ResolveCustomerID(c.Context(), sub)
@@ -156,6 +162,39 @@ func resolveCustomerID(c *fiber.Ctx, svc *order_service.Service, current int64) 
 		return 0
 	}
 	return id
+}
+
+// extractUserIDFromBearer parses the "Authorization: Bearer <jwt>" header and
+// returns the user id claim without re-verifying the signature (the gateway
+// is the trust boundary and already validated the token). It prefers the
+// "user_id" claim and falls back to the JWT "sub" subject.
+func extractUserIDFromBearer(c *fiber.Ctx) string {
+	auth := c.Get("Authorization")
+	if auth == "" || !strings.HasPrefix(auth, "Bearer ") {
+		return ""
+	}
+	parts := strings.SplitN(strings.TrimPrefix(auth, "Bearer "), ".", 3)
+	if len(parts) < 2 {
+		return ""
+	}
+	// JWT payload is the second segment, base64url-encoded JSON.
+	payload := parts[1]
+	if decoded, err := base64.RawURLEncoding.DecodeString(payload); err == nil {
+		var claims map[string]interface{}
+		if err := json.Unmarshal(decoded, &claims); err == nil {
+			if uid, ok := claims["user_id"]; ok {
+				if s, ok := uid.(string); ok && s != "" {
+					return s
+				}
+			}
+			if sub, ok := claims["sub"]; ok {
+				if s, ok := sub.(string); ok && s != "" {
+					return s
+				}
+			}
+		}
+	}
+	return ""
 }
 
 func (h *Handler) CreateOrder(c *fiber.Ctx) error {
@@ -368,14 +407,29 @@ func (h *Handler) UpdateOrderStatus(c *fiber.Ctx) error {
 
 func (h *Handler) CreateCart(c *fiber.Ctx) error {
 	type CartRequest struct {
-		CustomerID int64 `json:"customer_id" validate:"required"`
+		CustomerID   string `json:"customer_id" validate:"required"`
+		RestaurantID int64  `json:"restaurant_id"`
 	}
 	var req CartRequest
 	if err := c.BodyParser(&req); err != nil {
 		return c.Status(400).JSON(fiber.Map{"error": "Invalid request"})
 	}
 
-	cart, err := h.svc.CreateCart(c.Context(), &order_domain.Cart{CustomerID: req.CustomerID, Status: "ACTIVE"})
+	var customerID int64
+	if req.CustomerID != "" {
+		if parsed, err := uuid.Parse(req.CustomerID); err == nil {
+			// Convert UUID to int64 for backward compatibility with cart service
+			customerID = int64(binary.BigEndian.Uint64(parsed[:8]))
+		} else if parsed, err := strconv.ParseInt(req.CustomerID, 10, 64); err == nil {
+			customerID = parsed
+		}
+	}
+
+	if customerID == 0 {
+		return c.Status(400).JSON(fiber.Map{"error": "customer_id is required and must be a valid UUID or numeric ID"})
+	}
+
+	cart, err := h.svc.CreateCart(c.Context(), &order_domain.Cart{CustomerID: customerID, Status: "ACTIVE"})
 	if err != nil {
 		return pmiddleware.RespondError(c, 500, err)
 	}
@@ -384,7 +438,15 @@ func (h *Handler) CreateCart(c *fiber.Ctx) error {
 }
 
 func (h *Handler) GetCart(c *fiber.Ctx) error {
-	customerID := resolveCustomerID(c, h.svc, int64(c.QueryInt("customer_id")))
+	customerIDStr := c.Query("customer_id")
+	var customerID int64
+	if customerIDStr != "" {
+		if parsed, err := uuid.Parse(customerIDStr); err == nil {
+			customerID = int64(binary.BigEndian.Uint64(parsed[:8]))
+		} else if parsed, err := strconv.ParseInt(customerIDStr, 10, 64); err == nil {
+			customerID = parsed
+		}
+	}
 	if customerID == 0 {
 		return c.Status(400).JSON(fiber.Map{"error": "customer_id required"})
 	}

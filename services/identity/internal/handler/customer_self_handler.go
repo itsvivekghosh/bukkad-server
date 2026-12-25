@@ -2,7 +2,6 @@ package handler
 
 import (
 	"errors"
-	"strconv"
 
 	"github.com/bhukkad/identity/internal/model"
 	"github.com/bhukkad/identity/internal/service"
@@ -474,7 +473,7 @@ func (h *CustomerSelfHandler) Refresh(c *fiber.Ctx) error {
 	userID := refreshTokenModel.UserID
 
 	// Get user
-	user, err := h.userService.GetUserByID(c.Context(), strconv.FormatInt(userID, 10))
+	user, err := h.userService.GetUserByID(c.Context(), userID.String())
 	if err != nil {
 		return c.Status(fiber.StatusNotFound).JSON(fiber.Map{"error": "user not found"})
 	}
@@ -491,7 +490,7 @@ func (h *CustomerSelfHandler) Refresh(c *fiber.Ctx) error {
 	}
 
 	// Store new refresh token and revoke old one
-	err = h.refreshTokenService.RotateRefreshToken(c.Context(), user.BigIntID, newRefreshToken)
+	err = h.refreshTokenService.RotateRefreshToken(c.Context(), user.ID, newRefreshToken)
 	if err != nil {
 		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "failed to rotate token"})
 	}
@@ -511,12 +510,8 @@ func (h *CustomerSelfHandler) Logout(c *fiber.Ctx) error {
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "invalid user ID"})
 	}
 
-	// Convert UUID to BIGINT
-	uidBigInt, err := h.userService.GetUserBigIntID(c.Context(), uid)
-	if err == nil {
-		if err := h.refreshTokenService.RevokeAllForUser(c.Context(), uidBigInt); err != nil {
-			return pmiddleware.RespondError(c, fiber.StatusInternalServerError, err)
-		}
+	if err := h.refreshTokenService.RevokeAllForUser(c.Context(), uid); err != nil {
+		return pmiddleware.RespondError(c, fiber.StatusInternalServerError, err)
 	}
 
 	return c.JSON(fiber.Map{"message": "logged out successfully"})

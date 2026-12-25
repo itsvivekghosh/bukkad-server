@@ -143,7 +143,7 @@ func TestRepositories_ClosedPoolErrors(t *testing.T) {
 	ctx := context.Background()
 	pool := closedPool(t)
 	uid := uuid.New()
-	uidBigInt := int64(1)
+	uidBigInt := uuid.New()
 
 	user := NewUserRepository(pool)
 	_, _, err := user.ListUsers(ctx, 0, 10)

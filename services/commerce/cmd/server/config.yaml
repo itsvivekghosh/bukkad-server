@@ -3,7 +3,7 @@ server:
   host: "0.0.0.0"
 
 database:
-  host: "postgres"
+  host: "localhost"
   port: 5432
   user: "bhukkad"
   password: "bhukkad_pass"
@@ -15,13 +15,18 @@ database:
   migration_path: "migrations"
 
 redis:
-  host: "redis"
+  host: "localhost"
   port: 6379
   password: ""
   db: 0
 
 kafka:
-  brokers: ["kafka:9092"]
+  brokers: ["localhost:9092"]
   topic: "commerce-events"
 
 log_level: "info"
+
+jwt:
+  jwks_url: "http://localhost:8107/.well-known/jwks.json"
+  issuer: "bhukkad-auth"
+  audience: "bhukkad-api"

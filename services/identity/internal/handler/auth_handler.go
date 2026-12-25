@@ -1,7 +1,6 @@
 package handler
 
 import (
-	"strconv"
 	"github.com/bhukkad/platform/audit"
 	piauth "github.com/bhukkad/platform/auth"
 	pmiddleware "github.com/bhukkad/platform/middleware"
@@ -138,7 +137,7 @@ func (h *AuthHandler) Refresh(c *fiber.Ctx) error {
 	if err != nil {
 		return c.Status(http.StatusUnauthorized).JSON(fiber.Map{"error": "invalid refresh token"})
 	}
-	user, err := h.userService.GetUserByID(c.Context(), strconv.FormatInt(stored.UserID, 10))
+	user, err := h.userService.GetUserByID(c.Context(), stored.UserID.String())
 	if err != nil || user == nil {
 		return c.Status(http.StatusUnauthorized).JSON(fiber.Map{"error": "user not found"})
 	}
@@ -146,7 +145,7 @@ func (h *AuthHandler) Refresh(c *fiber.Ctx) error {
 	if err != nil {
 		return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
 	}
-	newRefresh, err := h.refreshTokenService.CreateRefreshToken(c.Context(), user.BigIntID)
+	newRefresh, err := h.refreshTokenService.CreateRefreshToken(c.Context(), user.ID)
 	if err != nil {
 		return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
 	}
@@ -225,7 +224,7 @@ func (h *AuthHandler) VerifyMFA(c *fiber.Ctx) error {
 	if err != nil {
 		return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
 	}
-	refreshToken, err := h.refreshTokenService.CreateRefreshToken(c.Context(), user.BigIntID)
+	refreshToken, err := h.refreshTokenService.CreateRefreshToken(c.Context(), user.ID)
 	if err != nil {
 		return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
 	}
@@ -250,9 +249,7 @@ func (h *AuthHandler) Logout(c *fiber.Ctx) error {
 	}
 	if userIDStr != "" {
 		if uid, err := uuid.Parse(userIDStr); err == nil {
-			if uidBigInt, err := h.userService.GetUserBigIntID(c.Context(), uid); err == nil {
-				_ = h.refreshTokenService.RevokeAllForUser(c.Context(), uidBigInt)
-			}
+			_ = h.refreshTokenService.RevokeAllForUser(c.Context(), uid)
 		}
 	}
 	return c.JSON(fiber.Map{"message": "logged out successfully"})

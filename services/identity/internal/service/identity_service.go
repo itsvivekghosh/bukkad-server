@@ -184,11 +184,10 @@ func (s *IdentityService) Register(ctx context.Context, req *RegisterRequest) (*
 
 	// Insert user
 	var userID uuid.UUID
-	var userIDBigInt int64
 	err = tx.QueryRow(ctx,
 		`INSERT INTO users (email, password_hash, first_name, last_name, phone, is_verified, is_active, created_at, updated_at)
-		 VALUES ($1, $2, $3, $4, $5, false, true, NOW(), NOW()) RETURNING id, id_uuid`,
-		req.Email, string(hash), req.FirstName, req.LastName, req.Phone).Scan(&userIDBigInt, &userID)
+		 VALUES ($1, $2, $3, $4, $5, false, true, NOW(), NOW()) RETURNING id`,
+		req.Email, string(hash), req.FirstName, req.LastName, req.Phone).Scan(&userID)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create user: %w", err)
 	}
@@ -208,14 +207,14 @@ func (s *IdentityService) Register(ctx context.Context, req *RegisterRequest) (*
 	_, err = tx.Exec(ctx,
 		`INSERT INTO refresh_tokens (user_id, token, expires_at, revoked, created_at, updated_at)
 		 VALUES ($1, $2, $3, false, NOW(), NOW())`,
-		userIDBigInt, refreshToken, time.Now().Add(7*24*time.Hour))
+		userID, refreshToken, time.Now().Add(7*24*time.Hour))
 	if err != nil {
 		return nil, fmt.Errorf("failed to store refresh token: %w", err)
 	}
 
 	// Handle referral code if provided
 	if req.ReferralCode != "" {
-		err = s.processReferral(ctx, tx, req.ReferralCode, userIDBigInt)
+		err = s.processReferral(ctx, tx, req.ReferralCode, userID)
 		if err != nil {
 			// Log error but don't fail registration
 			fmt.Printf("referral processing failed: %v\n", err)
@@ -243,7 +242,6 @@ func (s *IdentityService) Register(ctx context.Context, req *RegisterRequest) (*
 
 	user := &model.User{
 		ID:         userID,
-		BigIntID:   userIDBigInt,
 		Email:      req.Email,
 		FirstName:  req.FirstName,
 		LastName:   req.LastName,
@@ -261,7 +259,7 @@ func (s *IdentityService) Register(ctx context.Context, req *RegisterRequest) (*
 	}, nil
 }
 
-func (s *IdentityService) processReferral(ctx context.Context, tx pgx.Tx, referralCode string, referredUserID int64) error {
+func (s *IdentityService) processReferral(ctx context.Context, tx pgx.Tx, referralCode string, referredUserID uuid.UUID) error {
 	var affiliateCodeID uuid.UUID
 	err := tx.QueryRow(ctx,
 		`SELECT id FROM affiliate_codes WHERE code = $1 AND is_active = true`, referralCode).Scan(&affiliateCodeID)
@@ -406,7 +404,7 @@ func (s *IdentityService) Login(ctx context.Context, email, password string) (*R
 	_, err = s.db.Exec(ctx,
 		`INSERT INTO refresh_tokens (user_id, token, expires_at, revoked, created_at, updated_at)
 		 VALUES ($1, $2, $3, false, NOW(), NOW())`,
-		user.BigIntID, refreshToken, time.Now().Add(7*24*time.Hour))
+		user.ID, refreshToken, time.Now().Add(7*24*time.Hour))
 	if err != nil {
 		return nil, fmt.Errorf("failed to store refresh token: %w", err)
 	}
@@ -423,7 +421,6 @@ func (s *IdentityService) Login(ctx context.Context, email, password string) (*R
 
 	return &RegisterResponse{
 		User: &model.User{
-			BigIntID:     user.BigIntID,
 			ID:           user.ID,
 			Email:        user.Email,
 			FirstName:   user.FirstName,
@@ -459,7 +456,7 @@ func (s *IdentityService) ForgotPassword(ctx context.Context, email string) erro
 	_, err = s.db.Exec(ctx,
 		`INSERT INTO password_reset_tokens (user_id, token, expires_at, used, created_at)
 		 VALUES ($1, $2, $3, false, NOW())`,
-		user.BigIntID, resetToken, expiresAt)
+		user.ID, resetToken, expiresAt)
 	if err != nil {
 		return fmt.Errorf("failed to store reset token: %w", err)
 	}

@@ -81,10 +81,17 @@ func intOrString(v string) interface{} {
 func OrderBody(restaurantID, addressID, menuItemID string, qty int, unitPrice float64) map[string]interface{} {
 	_ = addressID // commerce order API takes no address id (legacy int64)
 	return map[string]interface{}{
-		"customer_id": 1, "restaurant_id": intOrString(restaurantID),
-		"items":           []map[string]interface{}{{"menu_item_id": intOrString(menuItemID), "name": "Pizza", "unit_price": unitPrice, "quantity": qty}},
-		"payment_method":  "upi",
-		"idempotency_key": fmt.Sprintf("order-%d", time.Now().UnixNano()),
+		// customerId is resolved from the JWT subject by the commerce handler.
+		"restaurantId":  intOrString(restaurantID),
+		"idempotencyKey": fmt.Sprintf("order-%d", time.Now().UnixNano()),
+		"items": []map[string]interface{}{
+			{
+				"menuItemId": intOrString(menuItemID),
+				"name":       "Pizza",
+				"unitPrice":  unitPrice,
+				"quantity":   qty,
+			},
+		},
 	}
 }
 func PaymentBody(orderID, customerID string, amount float64, idem string) map[string]interface{} {

@@ -7,6 +7,7 @@ import (
 
 	"github.com/bhukkad/platform/cache"
 	"github.com/bhukkad/identity/internal/model"
+	"github.com/google/uuid"
 	"github.com/bhukkad/identity/internal/repository"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -29,7 +30,7 @@ func NewRefreshTokenService(
 	}
 }
 
-func (s *RefreshTokenService) CreateRefreshToken(ctx context.Context, userID int64) (string, error) {
+func (s *RefreshTokenService) CreateRefreshToken(ctx context.Context, userID uuid.UUID) (string, error) {
 	token := model.GenerateRefreshToken()
 	expiresAt := time.Now().Add(24 * time.Hour)
 
@@ -69,7 +70,7 @@ func (s *RefreshTokenService) RevokeRefreshToken(ctx context.Context, tokenStrin
 	return s.refreshTokenRepo.Revoke(ctx, tokenString)
 }
 
-func (s *RefreshTokenService) RevokeAllForUser(ctx context.Context, userID int64) error {
+func (s *RefreshTokenService) RevokeAllForUser(ctx context.Context, userID uuid.UUID) error {
 	// Revoke in database
 	err := s.refreshTokenRepo.RevokeAllForUser(ctx, userID)
 	if err != nil {
@@ -82,12 +83,12 @@ func (s *RefreshTokenService) RevokeAllForUser(ctx context.Context, userID int64
 
 // revokeAccessEpoch increments the user's access epoch in cache.
 // This invalidates all existing access tokens for the user.
-func (s *RefreshTokenService) revokeAccessEpoch(ctx context.Context, userID int64) error {
+func (s *RefreshTokenService) revokeAccessEpoch(ctx context.Context, userID uuid.UUID) error {
 	if s.cache == nil {
 		return nil // Cache not configured, skip
 	}
 
-	key := fmt.Sprintf("auth:epoch:%d", userID)
+	key := fmt.Sprintf("auth:epoch:%s", userID.String())
 	err := s.cache.Set(ctx, key, 1, 30*24*time.Hour)
 	if err != nil {
 		return fmt.Errorf("failed to increment access epoch: %w", err)
@@ -96,12 +97,12 @@ func (s *RefreshTokenService) revokeAccessEpoch(ctx context.Context, userID int6
 	return nil
 }
 
-func (s *RefreshTokenService) GetAccessEpoch(ctx context.Context, userID int64) (int64, error) {
+func (s *RefreshTokenService) GetAccessEpoch(ctx context.Context, userID uuid.UUID) (int64, error) {
 	if s.cache == nil {
 		return 0, nil
 	}
 
-	key := fmt.Sprintf("auth:epoch:%d", userID)
+	key := fmt.Sprintf("auth:epoch:%s", userID.String())
 	var epoch int64
 	err := s.cache.Get(ctx, key, &epoch, func() (interface{}, error) {
 		return int64(0), nil
@@ -117,7 +118,7 @@ func (s *RefreshTokenService) CleanupExpiredTokens(ctx context.Context) (int64, 
 }
 
 // RotateRefreshToken revokes the old token and creates a new one
-func (s *RefreshTokenService) RotateRefreshToken(ctx context.Context, userID int64, newToken string) error {
+func (s *RefreshTokenService) RotateRefreshToken(ctx context.Context, userID uuid.UUID, newToken string) error {
 	// Revoke all existing tokens for the user
 	err := s.RevokeAllForUser(ctx, userID)
 	if err != nil {

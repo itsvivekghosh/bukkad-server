@@ -118,10 +118,10 @@ func (p *IdentityPage) RevokeConsent(_ context.Context, token, userID, purpose s
 // --- Addresses -----------------------------------------------------------
 
 func (p *IdentityPage) CreateAddress(_ context.Context, token string, body map[string]interface{}) *framework.Response {
-	return p.Exec(p.Auth(p.POST("/api/v1/customers/addresses"), token).Body(body))
+	return p.Exec(p.Auth(p.POST("/api/v1/customers/me/addresses"), token).Body(body))
 }
 func (p *IdentityPage) ListAddresses(_ context.Context, token string) *framework.Response {
-	return p.Exec(p.Auth(p.GET("/api/v1/customers/addresses"), token))
+	return p.Exec(p.Auth(p.GET("/api/v1/customers/me/addresses"), token))
 }
 func (p *IdentityPage) GetAddress(_ context.Context, token, id string) *framework.Response {
 	return p.Exec(p.Auth(p.GET("/api/v1/customers/addresses/"+id), token))
