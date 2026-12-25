@@ -6,6 +6,7 @@ import (
 	"time"
 
 	order_domain "github.com/bhukkad/commerce/internal/domain/order"
+	"github.com/shopspring/decimal"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -28,24 +29,24 @@ func TestETA_Helpers(t *testing.T) {
 	assert.InDelta(t, 11.1, d, 0.5)
 	assert.Equal(t, 0.0, svc.haversineDistance(1, 1, 1, 1))
 
-	assert.Equal(t, 1.0, svc.getSurgeMultiplier(context.Background(), 0, 0, time.Now()))
+	assert.Equal(t, decimal.NewFromFloat(1.0), svc.getSurgeMultiplier(context.Background(), 0, 0, time.Now()))
 
 	peak := time.Date(2026, 1, 1, 19, 0, 0, 0, time.UTC)
 	assert.Equal(t, svc.config.TrafficBufferFactor, svc.getTrafficFactor(peak, 0, 0))
 	night := time.Date(2026, 1, 1, 23, 0, 0, 0, time.UTC)
-	assert.Equal(t, 0.9, svc.getTrafficFactor(night, 0, 0))
+	assert.Equal(t, decimal.NewFromFloat(0.9), svc.getTrafficFactor(night, 0, 0))
 	mid := time.Date(2026, 1, 1, 15, 0, 0, 0, time.UTC)
-	assert.Equal(t, 1.0, svc.getTrafficFactor(mid, 0, 0))
+	assert.Equal(t, decimal.NewFromFloat(1.0), svc.getTrafficFactor(mid, 0, 0))
 	morning := time.Date(2026, 1, 1, 8, 0, 0, 0, time.UTC)
 	assert.Equal(t, svc.config.TrafficBufferFactor, svc.getTrafficFactor(morning, 0, 0))
 
-	s := svc.buildFactorsSummary(25, 40, 1.2, 1.5, order_domain.FulfillmentPickup)
+	s := svc.buildFactorsSummary(25, 40, decimal.NewFromFloat(1.2), decimal.NewFromFloat(1.5), order_domain.FulfillmentPickup)
 	assert.Contains(t, s, "complex_order")
 	assert.Contains(t, s, "long_distance")
 	assert.Contains(t, s, "peak_traffic")
 	assert.Contains(t, s, "surge_pricing")
 	assert.Contains(t, s, "pickup")
-	s2 := svc.buildFactorsSummary(10, 10, 1.0, 1.0, order_domain.FulfillmentDelivery)
+	s2 := svc.buildFactorsSummary(10, 10, decimal.NewFromFloat(1.0), decimal.NewFromFloat(1.0), order_domain.FulfillmentDelivery)
 	assert.Equal(t, "preparation,delivery", s2)
 }
 

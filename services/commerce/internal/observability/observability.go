@@ -629,6 +629,11 @@ func (m *Metrics) RecordKafkaMessageSent(topic string) {
 	m.KafkaMessagesSentTotal.WithLabelValues(topic).Inc()
 }
 
+// RecordKafkaLag records the Kafka consumer lag for a topic/partition.
+func (m *Metrics) RecordKafkaLag(topic, partition string, lag float64) {
+	m.KafkaLag.WithLabelValues(topic, partition).Set(lag)
+}
+
 // SetCircuitBreakerState updates the circuit breaker state gauge for a dependency.
 // state: 0=closed, 1=open, 2=half_open.
 func (m *Metrics) SetCircuitBreakerState(dependency string, state float64) {

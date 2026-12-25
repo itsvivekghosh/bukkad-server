@@ -2,6 +2,9 @@ package main
 
 import (
 	"context"
+	"net/http"
+	"net/http/pprof"
+
 	"github.com/bhukkad/platform/security"
 	"github.com/bhukkad/platform/logger"
 	"os"
@@ -162,6 +165,8 @@ func main() {
 		BodyLimit:                4 * 1024 * 1024,
 		ReadTimeout:              30 * time.Second,
 		WriteTimeout:             30 * time.Second,
+		IdleTimeout:              60 * time.Second,
+		Concurrency:              256 * 1024,
 		DisableHeaderNormalizing: true,
 	})
 
@@ -507,6 +512,26 @@ func main() {
 		if err := app.Listen(":" + port); err != nil {
 			log.ErrorContext(ctx, "server failed to start", "error", err)
 			os.Exit(1)
+		}
+	}()
+
+	// Start pprof profiling server on port 6060 (auth-protected via localhost-only binding)
+	go func() {
+		pprofPort := os.Getenv("PPROF_PORT")
+		if pprofPort == "" {
+			pprofPort = "6060"
+		}
+		mux := http.NewServeMux()
+		mux.HandleFunc("/debug/pprof/", pprof.Index)
+		mux.HandleFunc("/debug/pprof/cmdline", pprof.Cmdline)
+		mux.HandleFunc("/debug/pprof/profile", pprof.Profile)
+		mux.HandleFunc("/debug/pprof/symbol", pprof.Symbol)
+		mux.HandleFunc("/debug/pprof/trace", pprof.Trace)
+		// Bind to localhost only for security; expose via k8s port-forward for debugging
+		pprofAddr := "127.0.0.1:" + pprofPort
+		log.InfoContext(ctx, "starting pprof server", "addr", pprofAddr)
+		if err := http.ListenAndServe(pprofAddr, mux); err != nil {
+			log.ErrorContext(ctx, "pprof server failed", "error", err)
 		}
 	}()
 

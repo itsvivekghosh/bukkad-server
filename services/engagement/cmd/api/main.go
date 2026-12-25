@@ -243,6 +243,8 @@ func main() {
 		BodyLimit:    4 * 1024 * 1024,
 		ReadTimeout:  30 * time.Second,
 		WriteTimeout: 30 * time.Second,
+		IdleTimeout:  60 * time.Second,
+		Concurrency:  256 * 1024,
 	})
 
 	app.Use(pmiddleware.CorrelationMiddleware())

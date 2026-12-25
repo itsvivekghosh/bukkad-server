@@ -43,7 +43,7 @@ func main() {
 	zerolog.SetGlobalLevel(level)
 
 	log.Info().Msg("Starting Bhukkad Commerce Go Service")
-	db, err := database.New(database.DatabaseConfig{
+	dbCfg := database.DatabaseConfig{
 		Host:            cfg.Database.Host,
 		Port:            cfg.Database.Port,
 		User:            cfg.Database.User,
@@ -54,7 +54,13 @@ func main() {
 		MinConns:        cfg.Database.MinConns,
 		MaxConnLifetime: cfg.Database.MaxConnLifetime,
 		MigrationPath:   cfg.Database.MigrationPath,
-	})
+		// Read replica support for scaling read traffic
+		ReadReplicaDSNs:   cfg.Database.ReadReplicaDSNs,
+		ReadReplicaWeight: cfg.Database.ReadReplicaWeight,
+		ReadMaxConns:      cfg.Database.ReadMaxConns,
+		ReadMinConns:      cfg.Database.ReadMinConns,
+	}
+	db, err := database.New(dbCfg)
 	if err != nil {
 		fmt.Printf("DEBUG: db connect error: %v\n", err)
 		log.Fatal().Err(err).Msg("Failed to connect to database")

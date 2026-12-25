@@ -270,7 +270,7 @@ func main() {
 	tracer := tracing.Tracer("catalog-service")
 
 	// Initialize handler
-	catalogHandler := handler.NewCatalogHandler(catalogService, authSvc, nil, tracer)
+	catalogHandler := handler.NewCatalogHandler(catalogService, authSvc, nil, tracer, cacheRedisClient(redisClient))
 		if os.Getenv("AUTHZ_ENABLED") == "true" {
 			catalogHandler.SetAuthzEngine(authz.NewPolicyEngine(authz.NewRedisPolicyStore(cacheRedisClient(redisClient))))
 			log.InfoContext(ctx, "catalog ABAC authorization enabled (Redis policy store)")
@@ -280,6 +280,8 @@ func main() {
 		Prefork:     false, // disabled: prefork multiplies pgx pools xN and re-executes main (extra listeners collide)
 		BodyLimit:   4 * 1024 * 1024,
 		ReadTimeout: 30 * time.Second,
+		IdleTimeout: 60 * time.Second,
+		Concurrency: 256 * 1024,
 	})
 	app.Use(pmiddleware.CorrelationMiddleware())
 	app.Use(pmiddleware.ErrorMiddleware())

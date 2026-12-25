@@ -1179,6 +1179,11 @@ func (s *Service) UpdateOrder(ctx context.Context, id int64, req *order_domain.O
 		return nil, fmt.Errorf("order not found")
 	}
 
+	// Check modification window - orders cannot be modified after confirmation
+	if !o.CanModify() {
+		return nil, fmt.Errorf("order %d cannot be modified after modification window closed", id)
+	}
+
 	if req.Status != nil {
 		o.Status = *req.Status
 	}

@@ -22,7 +22,7 @@ func TestRestaurantHandler_Construction(t *testing.T) {
 	mockAuth.On("AuthMiddleware").Return(func(c *fiber.Ctx) error { return c.Next() })
 	mockAuth.On("RequireAnyRoleMiddleware", mock.Anything).Return(func(c *fiber.Ctx) error { return c.Next() })
 
-	handler := NewRestaurantHandler(nil, mockAuth, nil, nil)
+	handler := NewRestaurantHandler(nil, mockAuth, nil, nil, nil)
 	assert.NotNil(t, handler)
 	mockAuth.AssertNumberOfCalls(t, "AuthMiddleware", 0)
 	mockAuth.AssertNumberOfCalls(t, "RequireAnyRoleMiddleware", 0)
@@ -33,7 +33,7 @@ func TestRestaurantHandler_SetAuthzEngine(t *testing.T) {
 	mockAuth.On("AuthMiddleware").Return(func(c *fiber.Ctx) error { return c.Next() })
 	mockAuth.On("RequireAnyRoleMiddleware", mock.Anything).Return(func(c *fiber.Ctx) error { return c.Next() })
 
-	handler := NewRestaurantHandler(nil, mockAuth, nil, nil)
+	handler := NewRestaurantHandler(nil, mockAuth, nil, nil, nil)
 	engine := &authz.PolicyEngine{}
 	handler.SetAuthzEngine(engine)
 	assert.Equal(t, engine, handler.authzEngine)
@@ -46,7 +46,7 @@ func TestRestaurantHandler_SearchRestaurants_NoService(t *testing.T) {
 	mockAuth.On("AuthMiddleware").Return(func(c *fiber.Ctx) error { return c.Next() }).Maybe()
 	mockAuth.On("RequireAnyRoleMiddleware", mock.Anything).Return(func(c *fiber.Ctx) error { return c.Next() }).Maybe()
 
-	handler := NewRestaurantHandler(nil, mockAuth, nil, nil)
+	handler := NewRestaurantHandler(nil, mockAuth, nil, nil, nil)
 
 	app := fiber.New()
 	app.Get("/restaurants", handler.SearchRestaurants)
@@ -65,7 +65,7 @@ func TestRestaurantHandler_SearchRestaurants_WithService(t *testing.T) {
 	mockAuth.On("RequireAnyRoleMiddleware", mock.Anything).Return(func(c *fiber.Ctx) error { return c.Next() }).Maybe()
 
 	mockSvc := new(MockCatalogService)
-	handler := NewRestaurantHandler(mockSvc, mockAuth, nil, nil)
+	handler := NewRestaurantHandler(mockSvc, mockAuth, nil, nil, nil)
 
 	app := fiber.New()
 	app.Get("/restaurants", handler.SearchRestaurants)
@@ -101,7 +101,7 @@ func TestRestaurantHandler_SearchRestaurants_DefaultPagination(t *testing.T) {
 	mockAuth.On("RequireAnyRoleMiddleware", mock.Anything).Return(func(c *fiber.Ctx) error { return c.Next() }).Maybe()
 
 	mockSvc := new(MockCatalogService)
-	handler := NewRestaurantHandler(mockSvc, mockAuth, nil, nil)
+	handler := NewRestaurantHandler(mockSvc, mockAuth, nil, nil, nil)
 
 	app := fiber.New()
 	app.Get("/restaurants", handler.SearchRestaurants)
@@ -124,7 +124,7 @@ func TestRestaurantHandler_SearchRestaurants_PageSizeLimit(t *testing.T) {
 	mockAuth.On("RequireAnyRoleMiddleware", mock.Anything).Return(func(c *fiber.Ctx) error { return c.Next() }).Maybe()
 
 	mockSvc := new(MockCatalogService)
-	handler := NewRestaurantHandler(mockSvc, mockAuth, nil, nil)
+	handler := NewRestaurantHandler(mockSvc, mockAuth, nil, nil, nil)
 
 	app := fiber.New()
 	app.Get("/restaurants", handler.SearchRestaurants)
@@ -148,7 +148,7 @@ func TestRestaurantHandler_GetRestaurant_NoService(t *testing.T) {
 	mockAuth.On("AuthMiddleware").Return(func(c *fiber.Ctx) error { return c.Next() }).Maybe()
 	mockAuth.On("RequireAnyRoleMiddleware", mock.Anything).Return(func(c *fiber.Ctx) error { return c.Next() }).Maybe()
 
-	handler := NewRestaurantHandler(nil, mockAuth, nil, nil)
+	handler := NewRestaurantHandler(nil, mockAuth, nil, nil, nil)
 
 	app := fiber.New()
 	app.Get("/restaurants/:id", handler.GetRestaurant)
@@ -168,7 +168,7 @@ func TestRestaurantHandler_GetRestaurant_WithService(t *testing.T) {
 	mockAuth.On("RequireAnyRoleMiddleware", mock.Anything).Return(func(c *fiber.Ctx) error { return c.Next() }).Maybe()
 
 	mockSvc := new(MockCatalogService)
-	handler := NewRestaurantHandler(mockSvc, mockAuth, nil, nil)
+	handler := NewRestaurantHandler(mockSvc, mockAuth, nil, nil, nil)
 
 	app := fiber.New()
 	app.Get("/restaurants/:id", handler.GetRestaurant)
@@ -202,7 +202,7 @@ func TestRestaurantHandler_GetRestaurant_InvalidUUID(t *testing.T) {
 	mockAuth.On("RequireAnyRoleMiddleware", mock.Anything).Return(func(c *fiber.Ctx) error { return c.Next() }).Maybe()
 
 	mockSvc := new(MockCatalogService)
-	handler := NewRestaurantHandler(mockSvc, mockAuth, nil, nil)
+	handler := NewRestaurantHandler(mockSvc, mockAuth, nil, nil, nil)
 
 	app := fiber.New()
 	app.Get("/restaurants/:id", handler.GetRestaurant)
@@ -225,7 +225,7 @@ func TestRestaurantHandler_GetRestaurant_NotFound(t *testing.T) {
 	mockAuth.On("RequireAnyRoleMiddleware", mock.Anything).Return(func(c *fiber.Ctx) error { return c.Next() }).Maybe()
 
 	mockSvc := new(MockCatalogService)
-	handler := NewRestaurantHandler(mockSvc, mockAuth, nil, nil)
+	handler := NewRestaurantHandler(mockSvc, mockAuth, nil, nil, nil)
 
 	app := fiber.New()
 	app.Get("/restaurants/:id", handler.GetRestaurant)
@@ -247,7 +247,7 @@ func TestRestaurantHandler_GetNearbyRestaurants(t *testing.T) {
 	mockAuth.On("RequireAnyRoleMiddleware", mock.Anything).Return(func(c *fiber.Ctx) error { return c.Next() }).Maybe()
 
 	mockSvc := new(MockCatalogService)
-	handler := NewRestaurantHandler(mockSvc, mockAuth, nil, nil)
+	handler := NewRestaurantHandler(mockSvc, mockAuth, nil, nil, nil)
 
 	app := fiber.New()
 	app.Get("/restaurants/public/nearby", handler.GetNearbyRestaurants)
@@ -276,7 +276,7 @@ func TestRestaurantHandler_GetNearbyRestaurants_InvalidLat(t *testing.T) {
 	mockAuth.On("RequireAnyRoleMiddleware", mock.Anything).Return(func(c *fiber.Ctx) error { return c.Next() }).Maybe()
 
 	mockSvc := new(MockCatalogService)
-	handler := NewRestaurantHandler(mockSvc, mockAuth, nil, nil)
+	handler := NewRestaurantHandler(mockSvc, mockAuth, nil, nil, nil)
 
 	app := fiber.New()
 	app.Get("/restaurants/public/nearby", handler.GetNearbyRestaurants)
@@ -297,7 +297,7 @@ func TestRestaurantHandler_GetNearbyRestaurants_InvalidLng(t *testing.T) {
 	mockAuth.On("RequireAnyRoleMiddleware", mock.Anything).Return(func(c *fiber.Ctx) error { return c.Next() }).Maybe()
 
 	mockSvc := new(MockCatalogService)
-	handler := NewRestaurantHandler(mockSvc, mockAuth, nil, nil)
+	handler := NewRestaurantHandler(mockSvc, mockAuth, nil, nil, nil)
 
 	app := fiber.New()
 	app.Get("/restaurants/public/nearby", handler.GetNearbyRestaurants)
@@ -317,7 +317,7 @@ func TestRestaurantHandler_CreateRestaurant_NoService(t *testing.T) {
 	mockAuth.On("AuthMiddleware").Return(func(c *fiber.Ctx) error { return c.Next() }).Maybe()
 	mockAuth.On("RequireAnyRoleMiddleware", mock.Anything).Return(func(c *fiber.Ctx) error { return c.Next() }).Maybe()
 
-	handler := NewRestaurantHandler(nil, mockAuth, nil, nil)
+	handler := NewRestaurantHandler(nil, mockAuth, nil, nil, nil)
 
 	app := fiber.New()
 	app.Post("/admin/restaurants", handler.CreateRestaurant)
@@ -338,7 +338,7 @@ func TestRestaurantHandler_CreateRestaurant_WithService(t *testing.T) {
 	mockAuth.On("RequireAnyRoleMiddleware", mock.Anything).Return(func(c *fiber.Ctx) error { return c.Next() }).Maybe()
 
 	mockSvc := new(MockCatalogService)
-	handler := NewRestaurantHandler(mockSvc, mockAuth, nil, nil)
+	handler := NewRestaurantHandler(mockSvc, mockAuth, nil, nil, nil)
 
 	app := fiber.New()
 	app.Post("/admin/restaurants", handler.CreateRestaurant)
@@ -362,7 +362,7 @@ func TestRestaurantHandler_UpdateRestaurant_NoService(t *testing.T) {
 	mockAuth.On("AuthMiddleware").Return(func(c *fiber.Ctx) error { return c.Next() }).Maybe()
 	mockAuth.On("RequireAnyRoleMiddleware", mock.Anything).Return(func(c *fiber.Ctx) error { return c.Next() }).Maybe()
 
-	handler := NewRestaurantHandler(nil, mockAuth, nil, nil)
+	handler := NewRestaurantHandler(nil, mockAuth, nil, nil, nil)
 
 	app := fiber.New()
 	app.Put("/admin/restaurants/:id", handler.UpdateRestaurant)
@@ -384,7 +384,7 @@ func TestRestaurantHandler_UpdateRestaurant_WithService(t *testing.T) {
 	mockAuth.On("RequireAnyRoleMiddleware", mock.Anything).Return(func(c *fiber.Ctx) error { return c.Next() }).Maybe()
 
 	mockSvc := new(MockCatalogService)
-	handler := NewRestaurantHandler(mockSvc, mockAuth, nil, nil)
+	handler := NewRestaurantHandler(mockSvc, mockAuth, nil, nil, nil)
 
 	app := fiber.New()
 	app.Put("/admin/restaurants/:id", handler.UpdateRestaurant)
@@ -409,7 +409,7 @@ func TestRestaurantHandler_DeleteRestaurant_NoService(t *testing.T) {
 	mockAuth.On("AuthMiddleware").Return(func(c *fiber.Ctx) error { return c.Next() }).Maybe()
 	mockAuth.On("RequireAnyRoleMiddleware", mock.Anything).Return(func(c *fiber.Ctx) error { return c.Next() }).Maybe()
 
-	handler := NewRestaurantHandler(nil, mockAuth, nil, nil)
+	handler := NewRestaurantHandler(nil, mockAuth, nil, nil, nil)
 
 	app := fiber.New()
 	app.Delete("/admin/restaurants/:id", handler.DeleteRestaurant)
@@ -429,7 +429,7 @@ func TestRestaurantHandler_DeleteRestaurant_WithService(t *testing.T) {
 	mockAuth.On("RequireAnyRoleMiddleware", mock.Anything).Return(func(c *fiber.Ctx) error { return c.Next() }).Maybe()
 
 	mockSvc := new(MockCatalogService)
-	handler := NewRestaurantHandler(mockSvc, mockAuth, nil, nil)
+	handler := NewRestaurantHandler(mockSvc, mockAuth, nil, nil, nil)
 
 	app := fiber.New()
 	app.Delete("/admin/restaurants/:id", handler.DeleteRestaurant)
@@ -455,7 +455,7 @@ func TestRestaurantHandler_GetRestaurantMenu(t *testing.T) {
 	mockAuth.On("RequireAnyRoleMiddleware", mock.Anything).Return(func(c *fiber.Ctx) error { return c.Next() }).Maybe()
 
 	mockSvc := new(MockCatalogService)
-	handler := NewRestaurantHandler(mockSvc, mockAuth, nil, nil)
+	handler := NewRestaurantHandler(mockSvc, mockAuth, nil, nil, nil)
 
 	app := fiber.New()
 	app.Get("/restaurants/:id/menu", handler.GetRestaurantMenu)
@@ -487,7 +487,7 @@ func TestRestaurantHandler_CreateCategory(t *testing.T) {
 	mockAuth.On("RequireAnyRoleMiddleware", mock.Anything).Return(func(c *fiber.Ctx) error { return c.Next() }).Maybe()
 
 	mockSvc := new(MockCatalogService)
-	handler := NewRestaurantHandler(mockSvc, mockAuth, nil, nil)
+	handler := NewRestaurantHandler(mockSvc, mockAuth, nil, nil, nil)
 
 	app := fiber.New()
 	app.Post("/categories", handler.CreateCategory)
@@ -512,7 +512,7 @@ func TestRestaurantHandler_GetCategories(t *testing.T) {
 	mockAuth.On("RequireAnyRoleMiddleware", mock.Anything).Return(func(c *fiber.Ctx) error { return c.Next() }).Maybe()
 
 	mockSvc := new(MockCatalogService)
-	handler := NewRestaurantHandler(mockSvc, mockAuth, nil, nil)
+	handler := NewRestaurantHandler(mockSvc, mockAuth, nil, nil, nil)
 
 	app := fiber.New()
 	app.Get("/categories/restaurant/:restaurant_id", handler.GetCategories)
@@ -542,7 +542,7 @@ func TestRestaurantHandler_ListAdminRestaurants(t *testing.T) {
 	mockAuth.On("RequireAnyRoleMiddleware", mock.Anything).Return(func(c *fiber.Ctx) error { return c.Next() }).Maybe()
 
 	mockSvc := new(MockCatalogService)
-	handler := NewRestaurantHandler(mockSvc, mockAuth, nil, nil)
+	handler := NewRestaurantHandler(mockSvc, mockAuth, nil, nil, nil)
 
 	app := fiber.New()
 	app.Get("/admin/restaurants", handler.ListAdminRestaurants)
@@ -573,7 +573,7 @@ func TestRestaurantHandler_ApproveRestaurant(t *testing.T) {
 	mockAuth.On("RequireAnyRoleMiddleware", mock.Anything).Return(func(c *fiber.Ctx) error { return c.Next() }).Maybe()
 
 	mockSvc := new(MockCatalogService)
-	handler := NewRestaurantHandler(mockSvc, mockAuth, nil, nil)
+	handler := NewRestaurantHandler(mockSvc, mockAuth, nil, nil, nil)
 
 	app := fiber.New()
 	app.Put("/admin/restaurants/:id/approve", handler.ApproveRestaurant)
@@ -609,7 +609,7 @@ func TestRestaurantHandler_SuspendRestaurant(t *testing.T) {
 	mockAuth.On("RequireAnyRoleMiddleware", mock.Anything).Return(func(c *fiber.Ctx) error { return c.Next() }).Maybe()
 
 	mockSvc := new(MockCatalogService)
-	handler := NewRestaurantHandler(mockSvc, mockAuth, nil, nil)
+	handler := NewRestaurantHandler(mockSvc, mockAuth, nil, nil, nil)
 
 	app := fiber.New()
 	app.Put("/admin/restaurants/:id/suspend", handler.SuspendRestaurant)
@@ -645,7 +645,7 @@ func TestRestaurantHandler_SetRestaurantCommission(t *testing.T) {
 	mockAuth.On("RequireAnyRoleMiddleware", mock.Anything).Return(func(c *fiber.Ctx) error { return c.Next() }).Maybe()
 
 	mockSvc := new(MockCatalogService)
-	handler := NewRestaurantHandler(mockSvc, mockAuth, nil, nil)
+	handler := NewRestaurantHandler(mockSvc, mockAuth, nil, nil, nil)
 
 	app := fiber.New()
 	app.Put("/admin/restaurants/:id/commission", handler.SetRestaurantCommission)
@@ -674,7 +674,7 @@ func TestRestaurantHandler_SetRestaurantCommission_Validation(t *testing.T) {
 	mockAuth.On("RequireAnyRoleMiddleware", mock.Anything).Return(func(c *fiber.Ctx) error { return c.Next() }).Maybe()
 
 	mockSvc := new(MockCatalogService)
-	handler := NewRestaurantHandler(mockSvc, mockAuth, nil, nil)
+	handler := NewRestaurantHandler(mockSvc, mockAuth, nil, nil, nil)
 
 	app := fiber.New()
 	app.Put("/admin/restaurants/:id/commission", handler.SetRestaurantCommission)
@@ -706,7 +706,7 @@ func TestRestaurantHandler_SetOnboardingStatus(t *testing.T) {
 	mockAuth.On("RequireAnyRoleMiddleware", mock.Anything).Return(func(c *fiber.Ctx) error { return c.Next() }).Maybe()
 
 	mockSvc := new(MockCatalogService)
-	handler := NewRestaurantHandler(mockSvc, mockAuth, nil, nil)
+	handler := NewRestaurantHandler(mockSvc, mockAuth, nil, nil, nil)
 
 	app := fiber.New()
 	app.Put("/admin/restaurants/:id/onboarding", handler.SetOnboardingStatus)
@@ -739,7 +739,7 @@ func TestRestaurantHandler_GetOnboardingStatus(t *testing.T) {
 	mockAuth.On("RequireAnyRoleMiddleware", mock.Anything).Return(func(c *fiber.Ctx) error { return c.Next() }).Maybe()
 
 	mockSvc := new(MockCatalogService)
-	handler := NewRestaurantHandler(mockSvc, mockAuth, nil, nil)
+	handler := NewRestaurantHandler(mockSvc, mockAuth, nil, nil, nil)
 
 	app := fiber.New()
 	// Apply auth middleware to the route
@@ -768,7 +768,7 @@ func TestRestaurantHandler_GetOnboardingStatus_Unauthorized(t *testing.T) {
 	mockAuth.On("RequireAnyRoleMiddleware", mock.Anything).Return(func(c *fiber.Ctx) error { return c.Next() }).Maybe()
 
 	mockSvc := new(MockCatalogService)
-	handler := NewRestaurantHandler(mockSvc, mockAuth, nil, nil)
+	handler := NewRestaurantHandler(mockSvc, mockAuth, nil, nil, nil)
 
 	app := fiber.New()
 	app.Get("/restaurants/onboarding/status", handler.GetOnboardingStatus)
@@ -788,7 +788,7 @@ func TestRestaurantHandler_OnboardingSignup(t *testing.T) {
 	mockAuth.On("RequireAnyRoleMiddleware", mock.Anything).Return(func(c *fiber.Ctx) error { return c.Next() }).Maybe()
 
 	mockSvc := new(MockCatalogService)
-	handler := NewRestaurantHandler(mockSvc, mockAuth, nil, nil)
+	handler := NewRestaurantHandler(mockSvc, mockAuth, nil, nil, nil)
 
 	app := fiber.New()
 	// Apply auth middleware to the route
@@ -821,7 +821,7 @@ func TestRestaurantHandler_GetBestsellers(t *testing.T) {
 	mockAuth.On("RequireAnyRoleMiddleware", mock.Anything).Return(func(c *fiber.Ctx) error { return c.Next() }).Maybe()
 
 	mockSvc := new(MockCatalogService)
-	handler := NewRestaurantHandler(mockSvc, mockAuth, nil, nil)
+	handler := NewRestaurantHandler(mockSvc, mockAuth, nil, nil, nil)
 
 	app := fiber.New()
 	app.Get("/menu/items/restaurant/:restaurantId/bestsellers", handler.GetBestsellers)
@@ -851,7 +851,7 @@ func TestRestaurantHandler_GetRecommended(t *testing.T) {
 	mockAuth.On("RequireAnyRoleMiddleware", mock.Anything).Return(func(c *fiber.Ctx) error { return c.Next() }).Maybe()
 
 	mockSvc := new(MockCatalogService)
-	handler := NewRestaurantHandler(mockSvc, mockAuth, nil, nil)
+	handler := NewRestaurantHandler(mockSvc, mockAuth, nil, nil, nil)
 
 	app := fiber.New()
 	app.Get("/menu/items/restaurant/:restaurantId/recommended", handler.GetRecommended)
@@ -881,7 +881,7 @@ func TestRestaurantHandler_StockReservationEnabled(t *testing.T) {
 	mockAuth.On("RequireAnyRoleMiddleware", mock.Anything).Return(func(c *fiber.Ctx) error { return c.Next() }).Maybe()
 
 	mockSvc := new(MockCatalogService)
-	handler := NewRestaurantHandler(mockSvc, mockAuth, nil, nil)
+	handler := NewRestaurantHandler(mockSvc, mockAuth, nil, nil, nil)
 
 	app := fiber.New()
 	app.Get("/inventory/stock-reservation/enabled", handler.StockReservationEnabled)

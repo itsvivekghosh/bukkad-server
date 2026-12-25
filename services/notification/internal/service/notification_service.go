@@ -218,3 +218,75 @@ func (s *NotificationService) HealthCheck(ctx context.Context) error {
 	}
 	return nil
 }
+
+// Batcher accumulates notification requests and flushes them in batches
+// to external providers, reducing per-message overhead and improving throughput.
+type Batcher struct {
+	mu        sync.Mutex
+	messages  []*domain.SendNotificationRequest
+	maxBatch  int
+	maxWait   time.Duration
+	timer     *time.Timer
+	svc       *NotificationService
+}
+
+// NewBatcher creates a batcher that flushes when maxBatch is reached or
+// maxWait has elapsed since the first message was added.
+func NewBatcher(svc *NotificationService, maxBatch int, maxWait time.Duration) *Batcher {
+	return &Batcher{
+		maxBatch: maxBatch,
+		maxWait:  maxWait,
+		svc:      svc,
+	}
+}
+
+// Add queues a notification for batched delivery. Returns an error if the
+// batch is full and needs to be flushed immediately.
+func (b *Batcher) Add(msg *domain.SendNotificationRequest) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	b.messages = append(b.messages, msg)
+	if len(b.messages) >= b.maxBatch {
+		return b.flushLocked()
+	}
+
+	if b.timer == nil {
+		b.timer = time.AfterFunc(b.maxWait, func() {
+			b.mu.Lock()
+			defer b.mu.Unlock()
+			b.flushLocked()
+		})
+	}
+	return nil
+}
+
+// flushLocked sends all accumulated messages as a batch and resets state.
+// Must be called with b.mu held.
+func (b *Batcher) flushLocked() error {
+	if b.timer != nil {
+		b.timer.Stop()
+		b.timer = nil
+	}
+	if len(b.messages) == 0 {
+		return nil
+	}
+
+	batch := &domain.SendBatchRequest{
+		Notifications: b.messages,
+	}
+	b.messages = nil
+
+	_, err := b.svc.SendBatch(context.Background(), batch)
+	if err != nil {
+		return fmt.Errorf("failed to send batched notifications: %w", err)
+	}
+	return nil
+}
+
+// Close flushes any remaining messages and stops the timer.
+func (b *Batcher) Close() error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.flushLocked()
+}

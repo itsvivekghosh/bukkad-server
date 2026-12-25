@@ -8,6 +8,7 @@ import (
 	order_domain "github.com/bhukkad/commerce/internal/domain/order"
 	order_service "github.com/bhukkad/commerce/internal/service/order"
 	"github.com/gofiber/fiber/v2"
+	"github.com/shopspring/decimal"
 )
 
 type Controller struct {
@@ -16,6 +17,15 @@ type Controller struct {
 
 func NewController(svc *order_service.Service) *Controller {
 	return &Controller{svc: svc}
+}
+
+// ptrDecimal converts *float64 to *decimal.Decimal, returning nil if input is nil.
+func ptrDecimal(f *float64) *decimal.Decimal {
+	if f == nil {
+		return nil
+	}
+	d := decimal.NewFromFloat(*f)
+	return &d
 }
 
 func (h *Controller) RegisterRoutes(router fiber.Router) {
@@ -362,9 +372,9 @@ func (h *Controller) CreateCoupon(c *fiber.Ctx) error {
 		Code:                  req.Code,
 		Description:           req.Description,
 		DiscountType:          req.DiscountType,
-		DiscountValue:         req.DiscountValue,
-		MinimumOrderAmount:    req.MinimumOrderAmount,
-		MaximumDiscountAmount: req.MaximumDiscountAmount,
+		DiscountValue:         decimal.NewFromFloat(req.DiscountValue),
+		MinimumOrderAmount:    ptrDecimal(req.MinimumOrderAmount),
+		MaximumDiscountAmount: ptrDecimal(req.MaximumDiscountAmount),
 		ValidFrom:             validFrom,
 		ValidUntil:            validUntil,
 		UsageLimit:            req.UsageLimit,
@@ -455,13 +465,13 @@ func (h *Controller) UpdateCoupon(c *fiber.Ctx) error {
 		coupon.DiscountType = *req.DiscountType
 	}
 	if req.DiscountValue != nil {
-		coupon.DiscountValue = *req.DiscountValue
+		coupon.DiscountValue = decimal.NewFromFloat(*req.DiscountValue)
 	}
 	if req.MinimumOrderAmount != nil {
-		coupon.MinimumOrderAmount = req.MinimumOrderAmount
+		coupon.MinimumOrderAmount = ptrDecimal(req.MinimumOrderAmount)
 	}
 	if req.MaximumDiscountAmount != nil {
-		coupon.MaximumDiscountAmount = req.MaximumDiscountAmount
+		coupon.MaximumDiscountAmount = ptrDecimal(req.MaximumDiscountAmount)
 	}
 	if req.ValidFrom != nil {
 		t, _ := time.Parse(time.RFC3339, *req.ValidFrom)
@@ -517,8 +527,8 @@ func (h *Controller) CreateGiftCard(c *fiber.Ctx) error {
 	}
 
 	giftCard := &order_domain.GiftCard{
-		Amount:         req.Amount,
-		Balance:        req.Amount,
+		Amount:         decimal.NewFromFloat(req.Amount),
+		Balance:        decimal.NewFromFloat(req.Amount),
 		Status:         "ACTIVE",
 		RecipientEmail: req.RecipientEmail,
 		RecipientName:  req.RecipientName,
@@ -545,8 +555,8 @@ func (h *Controller) PurchaseGiftCard(c *fiber.Ctx) error {
 	}
 
 	giftCard := &order_domain.GiftCard{
-		Amount:         req.Amount,
-		Balance:        req.Amount,
+		Amount:         decimal.NewFromFloat(req.Amount),
+		Balance:        decimal.NewFromFloat(req.Amount),
 		Status:         "ACTIVE",
 		RecipientEmail: req.RecipientEmail,
 		RecipientName:  req.RecipientName,

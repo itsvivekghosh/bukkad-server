@@ -71,10 +71,20 @@ type Order struct {
 	Version               int64                     `json:"version" db:"version"`
 	TransitionHistory     *OrderTransitionHistory   `json:"transition_history,omitempty" db:"-"`
 	IdempotencyKey        *string                   `json:"idempotency_key,omitempty" db:"idempotency_key"`
+	ModifiableUntil       *time.Time                `json:"modifiable_until,omitempty" db:"modifiable_until"`
 }
 
 func (o *Order) CanCancel() bool {
 	return o.Status == OrderStatusCreated || o.Status == OrderStatusConfirmed
+}
+
+// CanModify returns true if the order can still be modified (before modification window closes).
+func (o *Order) CanModify() bool {
+	if o.ModifiableUntil == nil {
+		// No modification window set - allow modification if not yet delivered
+		return o.Status != OrderStatusDelivered && o.Status != OrderStatusCancelled
+	}
+	return time.Now().Before(*o.ModifiableUntil) && o.Status != OrderStatusDelivered && o.Status != OrderStatusCancelled
 }
 
 type OrderItem struct {

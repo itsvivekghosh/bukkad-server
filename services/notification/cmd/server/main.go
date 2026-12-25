@@ -194,6 +194,7 @@ func main() {
 		ReadTimeout:  25 * time.Second,
 		WriteTimeout: 25 * time.Second,
 		IdleTimeout:  60 * time.Second,
+		Concurrency:  256 * 1024,
 		ErrorHandler: func(c *fiber.Ctx, err error) error {
 			code := fiber.StatusInternalServerError
 			if e, ok := err.(*fiber.Error); ok {

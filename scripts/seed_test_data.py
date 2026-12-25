@@ -113,7 +113,7 @@ def seed_cuisines(cur):
     TEST_DATA['cuisines'] = cuisine_ids
     return cuisine_ids
 
-def seed_restaurants(cur, owner_id):
+def seed_restaurants(cur, owner_id, count=1000):
     """Seed test restaurants"""
     restaurants = []
     # Get the owner's UUID (id_uuid) from users table
@@ -123,8 +123,14 @@ def seed_restaurants(cur, owner_id):
         raise Exception("Owner user not found")
     owner_uuid = row['id_uuid']
     
-    for i in range(3):
+    cities = ["Bangalore", "Mumbai", "Delhi", "Hyderabad", "Chennai", "Pune", "Kolkata"]
+    states = ["Karnataka", "Maharashtra", "Delhi", "Telangana", "Tamil Nadu", "West Bengal"]
+    
+    for i in range(count):
         rest_id = str(uuid.uuid4())
+        city = cities[i % len(cities)]
+        state = states[i % len(states)]
+        pincode = f"{560000 + (i % 100)}"
         cur.execute("""
             INSERT INTO restaurants (id, owner_id, name, description, address, phone,
                 latitude, longitude, is_open, is_active, commission_rate, city, state, pincode,
@@ -133,9 +139,9 @@ def seed_restaurants(cur, owner_id):
             ON CONFLICT (id) DO NOTHING
             RETURNING id
         """, (
-            rest_id, owner_uuid, f"Test Restaurant {i+1}", f"Description for restaurant {i+1}",
-            f"{i+1}23 Test Street, Bangalore", f"987654321{i}",
-            12.9716 + i*0.01, 77.5946 + i*0.01, True, True, 20.0, "Bangalore", "Karnataka", "560001"
+            rest_id, owner_uuid, f"Restaurant {i+1}", f"Description for restaurant {i+1}",
+            f"{i+1}23 Test Street, {city}", f"98765432{i % 100:02d}",
+            12.9716 + (i * 0.001), 77.5946 + (i * 0.001), True, True, 20.0, city, state, pincode
         ))
         restaurants.append(rest_id)
     
@@ -323,13 +329,18 @@ def main():
         
         print("3. Seeding restaurants...")
         owner_id = users['owner']['id_bigint']
-        restaurants = seed_restaurants(cur, owner_id)
+        restaurants = seed_restaurants(cur, owner_id, count=1000)
         
-        print("4. Seeding menu categories...")
+        print("4. Seeding menu categories (for first restaurant, reused across all)...")
         cat_ids = seed_menu_categories(cur, restaurants[0])
         
-        print("5. Seeding menu items...")
-        seed_menu_items(cur, restaurants[0], cat_ids)
+        print("5. Seeding menu items (sample restaurants for load testing)...")
+        # Seed menu items for first 50 restaurants to keep load test data manageable
+        for i, rest_id in enumerate(restaurants[:50]):
+            seed_menu_items(cur, rest_id, cat_ids)
+            if (i + 1) % 10 == 0:
+                print(f"   Seeded menu items for {i + 1}/50 restaurants")
+                conn.commit()
         
         print("6. Seeding addresses...")
         user_ids = {r: {'id_bigint': u['id_bigint']} for r, u in users.items()}

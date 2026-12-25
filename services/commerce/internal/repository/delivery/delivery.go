@@ -79,6 +79,29 @@ func (r *Repository) UpdateAgent(ctx context.Context, a *delivery.DeliveryAgent)
 	return err
 }
 
+// GetAvailableRiders returns active agents within a radius (approximate).
+// For now, returns all active agents - in production, use PostGIS for proper geo queries.
+func (r *Repository) GetAvailableRiders(ctx context.Context, centerLat, centerLng, radiusKm float64) ([]*delivery.DeliveryAgent, error) {
+	// In production, use PostGIS ST_DWithin for proper geospatial queries.
+	// For now, return all active agents.
+	query := `SELECT * FROM delivery_agents WHERE is_active = true ORDER BY created_at DESC`
+	rows, err := r.db.Query(ctx, query)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var agents []*delivery.DeliveryAgent
+	for rows.Next() {
+		var a delivery.DeliveryAgent
+		if err := rows.Scan(&a.ID, &a.Name, &a.Phone, &a.IsActive, &a.CreatedAt, &a.UpdatedAt); err != nil {
+			return nil, err
+		}
+		agents = append(agents, &a)
+	}
+	return agents, rows.Err()
+}
+
 func (r *Repository) CreateAssignment(ctx context.Context, asg *delivery.DeliveryAssignment) (*delivery.DeliveryAssignment, error) {
 	query := `INSERT INTO delivery_assignments (order_id, agent_id, status, assigned_at, created_at) VALUES ($1,$2,$3,NOW(),NOW()) RETURNING id, assigned_at, created_at`
 	err := r.db.QueryRow(ctx, query, asg.OrderID, asg.AgentID, asg.Status).Scan(&asg.ID, &asg.AssignedAt, &asg.CreatedAt)
@@ -89,6 +112,17 @@ func (r *Repository) GetAssignment(ctx context.Context, id int64) (*delivery.Del
 	query := `SELECT * FROM delivery_assignments WHERE id = $1`
 	var asg delivery.DeliveryAssignment
 	err := r.db.QueryRow(ctx, query, id).Scan(&asg.ID, &asg.OrderID, &asg.AgentID, &asg.Status, &asg.AssignedAt, &asg.PickedUpAt, &asg.DeliveredAt, &asg.CreatedAt)
+	if err == pgx.ErrNoRows {
+		return nil, nil
+	}
+	return &asg, err
+}
+
+// GetAssignmentByOrderID returns the assignment for a given order.
+func (r *Repository) GetAssignmentByOrderID(ctx context.Context, orderID int64) (*delivery.DeliveryAssignment, error) {
+	query := `SELECT * FROM delivery_assignments WHERE order_id = $1 ORDER BY assigned_at DESC LIMIT 1`
+	var asg delivery.DeliveryAssignment
+	err := r.db.QueryRow(ctx, query, orderID).Scan(&asg.ID, &asg.OrderID, &asg.AgentID, &asg.Status, &asg.AssignedAt, &asg.PickedUpAt, &asg.DeliveredAt, &asg.CreatedAt)
 	if err == pgx.ErrNoRows {
 		return nil, nil
 	}

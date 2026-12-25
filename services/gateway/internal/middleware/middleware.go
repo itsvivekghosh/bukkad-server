@@ -2092,6 +2092,7 @@ type MiddlewareChain struct {
 	APIDeprecation fiber.Handler
 	MTLS           fiber.Handler
 	JWTAuth        fiber.Handler
+	RequestDedup   fiber.Handler
 }
 
 // NewMiddlewareChain creates a complete middleware chain
@@ -2144,6 +2145,7 @@ func NewMiddlewareChain(redisClient *gatewayRedis.Client, featureStore featurefl
 		APIDeprecation: NewAPIDeprecationMiddleware(DefaultAPIDeprecationConfig()),
 		MTLS:           NewMTLSMiddleware(DefaultMTLSConfig()),
 		JWTAuth:        auth.AuthMiddleware(),
+		RequestDedup:   NewRequestDedupMiddleware(DefaultRequestDedupConfig(), goRedisClient),
 	}
 }
 
@@ -2166,5 +2168,72 @@ func (m *MiddlewareChain) Apply(app *fiber.App) {
 	app.Use(m.ErrorMapping)   // 12. Upstream error mapping
 	app.Use(m.ResponseSize)   // 13. Response size limit
 	app.Use(m.CORSDedupe)     // 14. CORS deduplication
-	app.Use(m.CookieRewrite)  // 15. Cookie rewrite (last, modifies response)
+	app.Use(m.RequestDedup)   // 15. Request ID deduplication (mutating requests)
+	app.Use(m.CookieRewrite)  // 16. Cookie rewrite (last, modifies response)
+}
+
+// RequestDedupConfig holds configuration for request ID deduplication.
+type RequestDedupConfig struct {
+	Enabled  bool          `json:"enabled"`
+	TTL      time.Duration `json:"ttl"`
+	KeyPrefix string       `json:"key_prefix"`
+	Methods  []string      `json:"methods"`
+}
+
+// DefaultRequestDedupConfig returns default configuration for request deduplication.
+func DefaultRequestDedupConfig() RequestDedupConfig {
+	return RequestDedupConfig{
+		Enabled:    true,
+		TTL:        60 * time.Second,
+		KeyPrefix:  "gateway:reqid:",
+		Methods:    []string{"POST", "PUT", "PATCH", "DELETE"},
+	}
+}
+
+// NewRequestDedupMiddleware creates middleware that drops duplicate X-Request-ID
+// requests within a TTL window for mutating HTTP methods.
+func NewRequestDedupMiddleware(cfg RequestDedupConfig, redisClient redis.UniversalClient) fiber.Handler {
+	if !cfg.Enabled {
+		return func(c *fiber.Ctx) error {
+			return c.Next()
+		}
+	}
+
+	methods := make(map[string]bool, len(cfg.Methods))
+	for _, m := range cfg.Methods {
+		methods[m] = true
+	}
+
+	return func(c *fiber.Ctx) error {
+		// Only apply to mutating methods
+		if !methods[c.Method()] {
+			return c.Next()
+		}
+
+		reqID := c.Get("X-Request-ID")
+		if reqID == "" {
+			return c.Next()
+		}
+
+		key := cfg.KeyPrefix + reqID
+		// Use SET NX with expiry to atomically claim the request ID.
+		// If key already exists, this is a duplicate request.
+		ctx, cancel := context.WithTimeout(c.UserContext(), 100*time.Millisecond)
+		defer cancel()
+
+		setResult, err := redisClient.SetNX(ctx, key, "1", cfg.TTL).Result()
+		if err != nil {
+			// Redis failure: fail open (allow request)
+			return c.Next()
+		}
+		if !setResult {
+			// Duplicate request ID detected
+			return c.Status(fiber.StatusConflict).JSON(fiber.Map{
+				"error":   "duplicate request",
+				"message": "A request with this X-Request-ID has already been processed",
+			})
+		}
+
+		return c.Next()
+	}
 }

@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	order_domain "github.com/bhukkad/commerce/internal/domain/order"
+	"github.com/shopspring/decimal"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -23,26 +24,26 @@ func TestCreateOrder_Validation(t *testing.T) {
 		{"nil request", nil},
 		{"missing customer", &order_domain.OrderCreateRequest{
 			RestaurantID: 1,
-			Items:        []order_domain.OrderItemRequest{{MenuItemID: 1, Quantity: 1, UnitPrice: 10}},
+			Items:        []order_domain.OrderItemRequest{{MenuItemID: 1, Quantity: 1, UnitPrice: decimal.NewFromInt(10)}},
 		}},
 		{"missing restaurant", &order_domain.OrderCreateRequest{
 			CustomerID: 1,
-			Items:      []order_domain.OrderItemRequest{{MenuItemID: 1, Quantity: 1, UnitPrice: 10}},
+			Items:      []order_domain.OrderItemRequest{{MenuItemID: 1, Quantity: 1, UnitPrice: decimal.NewFromInt(10)}},
 		}},
 		{"empty items", &order_domain.OrderCreateRequest{
 			CustomerID: 1, RestaurantID: 1,
 		}},
 		{"zero quantity", &order_domain.OrderCreateRequest{
 			CustomerID: 1, RestaurantID: 1,
-			Items: []order_domain.OrderItemRequest{{MenuItemID: 1, Quantity: 0, UnitPrice: 10}},
+			Items: []order_domain.OrderItemRequest{{MenuItemID: 1, Quantity: 0, UnitPrice: decimal.NewFromInt(10)}},
 		}},
 		{"negative price", &order_domain.OrderCreateRequest{
 			CustomerID: 1, RestaurantID: 1,
-			Items: []order_domain.OrderItemRequest{{MenuItemID: 1, Quantity: 1, UnitPrice: -5}},
+			Items: []order_domain.OrderItemRequest{{MenuItemID: 1, Quantity: 1, UnitPrice: decimal.NewFromInt(-5)}},
 		}},
 		{"missing menu item", &order_domain.OrderCreateRequest{
 			CustomerID: 1, RestaurantID: 1,
-			Items: []order_domain.OrderItemRequest{{MenuItemID: 0, Quantity: 1, UnitPrice: 10}},
+			Items: []order_domain.OrderItemRequest{{MenuItemID: 0, Quantity: 1, UnitPrice: decimal.NewFromInt(10)}},
 		}},
 	}
 	for _, tc := range cases {
@@ -63,7 +64,7 @@ func TestCreateOrder_RestaurantUUIDRequiresItemUUIDs(t *testing.T) {
 		CustomerID:     1,
 		RestaurantUUID: "6b77b5ff-2e00-4914-ae0f-eec4123f96fb",
 		Items: []order_domain.OrderItemRequest{
-			{MenuItemID: 1, Quantity: 1, UnitPrice: 10},
+			{MenuItemID: 1, Quantity: 1, UnitPrice: decimal.NewFromInt(10)},
 		},
 	}
 	_, err := svc.CreateOrder(ctx, req)

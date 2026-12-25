@@ -7,13 +7,17 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/bhukkad/catalog/internal/model"
 	"github.com/bhukkad/platform/authz"
+	"github.com/bhukkad/platform/cache"
 	"github.com/bhukkad/platform/observability/tracing"
 	"github.com/gofiber/fiber/v2"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/redis/go-redis/v9"
+	"golang.org/x/sync/singleflight"
 	"go.opentelemetry.io/otel/trace"
 )
 
@@ -42,16 +46,25 @@ type RestaurantHandler struct {
 	metrics     interface{}
 	tracer      trace.Tracer
 	authzEngine *authz.PolicyEngine
+	cache       *cache.MultiLevelCache
+	sf          *singleflight.Group
 }
 
 // NewRestaurantHandler creates a new RestaurantHandler.
-func NewRestaurantHandler(svc RestaurantServiceInterface, authSvc AuthServiceInterface, metrics interface{}, tracer trace.Tracer) *RestaurantHandler {
-	return &RestaurantHandler{
+func NewRestaurantHandler(svc RestaurantServiceInterface, authSvc AuthServiceInterface, metrics interface{}, tracer trace.Tracer, redisClient redis.UniversalClient) *RestaurantHandler {
+	h := &RestaurantHandler{
 		service: svc,
 		authSvc: authSvc,
 		metrics: metrics,
 		tracer:  tracer,
+		sf:      &singleflight.Group{},
 	}
+	if redisClient != nil {
+		l1 := cache.NewLocalCache(10000, 5*time.Minute, nil)
+		l2 := cache.NewRedisCache(redisClient, "catalog:restaurant:", 5*time.Minute)
+		h.cache = cache.NewMultiLevelCache(l1, l2)
+	}
+	return h
 }
 
 // SetAuthzEngine sets the ABAC policy engine.
@@ -117,12 +130,35 @@ func (h *RestaurantHandler) GetRestaurant(c *fiber.Ctx) error {
 	ctx, span := h.startSpan(c.Context(), "GetRestaurant")
 	defer span.End()
 
-	restaurant, err := h.service.GetRestaurant(ctx, id)
-	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return c.Status(http.StatusNotFound).JSON(fiber.Map{"error": "Restaurant not found"})
+	var restaurant *model.Restaurant
+	if h.cache != nil {
+		// Single-flight stampede protection: only one goroutine loads on cache miss.
+		val, err, _ := h.sf.Do(id.String(), func() (interface{}, error) {
+			var out *model.Restaurant
+			getErr := h.cache.Get(ctx, id.String(), &out, func() (interface{}, error) {
+				return h.service.GetRestaurant(ctx, id)
+			})
+			if getErr != nil {
+				return nil, getErr
+			}
+			return out, nil
+		})
+		if err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return c.Status(http.StatusNotFound).JSON(fiber.Map{"error": "Restaurant not found"})
+			}
+			return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
 		}
-		return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
+		restaurant = val.(*model.Restaurant)
+	} else {
+		var err error
+		restaurant, err = h.service.GetRestaurant(ctx, id)
+		if err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return c.Status(http.StatusNotFound).JSON(fiber.Map{"error": "Restaurant not found"})
+			}
+			return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
+		}
 	}
 	if restaurant == nil {
 		return c.Status(http.StatusNotFound).JSON(fiber.Map{"error": "Restaurant not found"})
@@ -212,7 +248,9 @@ func (h *RestaurantHandler) UpdateRestaurant(c *fiber.Ctx) error {
 	if err := h.service.UpdateRestaurant(ctx, &req); err != nil {
 		return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
 	}
-
+	if h.cache != nil {
+		h.cache.Delete(ctx, id.String())
+	}
 	return c.Status(http.StatusOK).JSON(req)
 }
 
@@ -234,7 +272,9 @@ func (h *RestaurantHandler) DeleteRestaurant(c *fiber.Ctx) error {
 	if err := h.service.DeleteRestaurant(ctx, id); err != nil {
 		return pmiddleware.RespondError(c, http.StatusInternalServerError, err)
 	}
-
+	if h.cache != nil {
+		h.cache.Delete(ctx, id.String())
+	}
 	return c.Status(http.StatusOK).JSON(fiber.Map{"message": "Restaurant deleted successfully"})
 }
 

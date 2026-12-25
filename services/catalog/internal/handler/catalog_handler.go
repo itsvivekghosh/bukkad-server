@@ -9,6 +9,7 @@ import (
 	"github.com/bhukkad/platform/observability/tracing"
 	"github.com/gofiber/fiber/v2"
 	"github.com/google/uuid"
+	"github.com/redis/go-redis/v9"
 	"go.opentelemetry.io/otel/trace"
 )
 
@@ -38,13 +39,13 @@ type CatalogHandler struct {
 }
 
 // NewCatalogHandler creates a new CatalogHandler with all sub-handlers.
-func NewCatalogHandler(svc service.CatalogServiceInterface, authSvc AuthServiceInterface, metrics interface{}, tracer trace.Tracer) *CatalogHandler {
+func NewCatalogHandler(svc service.CatalogServiceInterface, authSvc AuthServiceInterface, metrics interface{}, tracer trace.Tracer, redisClient redis.UniversalClient) *CatalogHandler {
 	h := &CatalogHandler{
 		authSvc:   authSvc,
 		metrics:   metrics,
 		tracer:    tracer,
 	}
-	h.RestaurantHandler = NewRestaurantHandler(svc, authSvc, metrics, tracer)
+	h.RestaurantHandler = NewRestaurantHandler(svc, authSvc, metrics, tracer, redisClient)
 	h.MenuHandler = NewMenuHandler(svc, authSvc, metrics, tracer)
 	h.ReviewHandler = NewReviewHandler(svc, authSvc, metrics, tracer)
 	h.PromotionHandler = NewPromotionHandler(svc, authSvc, metrics, tracer)

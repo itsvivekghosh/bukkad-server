@@ -244,19 +244,81 @@ services:
     networks: [bhukkad-prod]
     volumes: ["kafka3_data:/var/lib/kafka/data"]
 
-  # --- HashiCorp Vault (single-node Raft; scale to 3-5 + auto-unseal for prod quorum) ---
-  vault:
+  # --- Kafka Topic Initialization ---
+  kafka-topics-init:
+    image: confluentinc/cp-kafka:7.5.0
+    command: >
+      bash -c '
+        kafka-topics --create --topic order.events --partitions 12 --replication-factor 3 --if-not-exists --bootstrap-server kafka:9092 &&
+        kafka-topics --create --topic payment.events --partitions 12 --replication-factor 3 --if-not-exists --bootstrap-server kafka:9092 &&
+        kafka-topics --create --topic notification.events --partitions 12 --replication-factor 3 --if-not-exists --bootstrap-server kafka:9092 &&
+        kafka-topics --create --topic inventory.events --partitions 12 --replication-factor 3 --if-not-exists --bootstrap-server kafka:9092
+      '
+    depends_on:
+      - kafka
+      - kafka-2
+      - kafka-3
+    networks: [bhukkad-prod]
+
+  # --- HashiCorp Vault (HA Raft cluster, 3 nodes; auto-unseal via KMS/HSM in prod) ---
+  vault-1:
     image: hashicorp/vault:1.17
-    command: ["server", "-config=/vault/config/vault.hcl"]
+    command: ["server", "-config=/vault/config/server.hcl"]
     environment:
-      VAULT_ADDR: http://vault:8200
+      VAULT_ADDR: https://vault-1:8200
+      VAULT_CLUSTER_ADDR: https://vault-1:8201
     volumes:
-      - ./infra/vault/vault.hcl:/vault/config/vault.hcl:ro
-      - vault_data:/vault/data
+      - ./infra/vault/server.hcl:/vault/config/server.hcl:ro
+      - ./infra/vault/tls:/vault/tls:ro
+      - vault1_data:/vault/data
     ports:
       - "8200:8200"
+      - "8201:8201"
     cap_add: [IPC_LOCK]
     networks: [bhukkad-prod]
+    healthcheck:
+      test: ["CMD", "curl", "-fsk", "https://localhost:8200/v1/sys/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+
+  vault-2:
+    image: hashicorp/vault:1.17
+    command: ["server", "-config=/vault/config/server.hcl"]
+    environment:
+      VAULT_ADDR: https://vault-2:8200
+      VAULT_CLUSTER_ADDR: https://vault-2:8201
+    volumes:
+      - ./infra/vault/server.hcl:/vault/config/server.hcl:ro
+      - ./infra/vault/tls:/vault/tls:ro
+      - vault2_data:/vault/data
+    ports:
+      - "8202:8200"
+      - "8203:8201"
+    cap_add: [IPC_LOCK]
+    networks: [bhukkad-prod]
+    depends_on:
+      vault-1:
+        condition: service_healthy
+
+  vault-3:
+    image: hashicorp/vault:1.17
+    command: ["server", "-config=/vault/config/server.hcl"]
+    environment:
+      VAULT_ADDR: https://vault-3:8200
+      VAULT_CLUSTER_ADDR: https://vault-3:8201
+    volumes:
+      - ./infra/vault/server.hcl:/vault/config/server.hcl:ro
+      - ./infra/vault/tls:/vault/tls:ro
+      - vault3_data:/vault/data
+    ports:
+      - "8204:8200"
+      - "8205:8201"
+    cap_add: [IPC_LOCK]
+    networks: [bhukkad-prod]
+    depends_on:
+      vault-1:
+        condition: service_healthy
 
   # ==========================================
   # OBSERVABILITY
@@ -336,11 +398,17 @@ services:
       - REDIS_SENTINEL_MASTER=mymaster
       - KAFKA_BROKERS=kafka:9092,kafka-2:9092,kafka-3:9092
       - JWKS_URL=http://identity:8080/.well-known/jwks.json
-      - VAULT_ADDR=http://vault:8200
+      - VAULT_ADDR=https://vault-1:8200
       - JWT_ISSUER=bhukkad-auth
       - JWT_AUDIENCE=bhukkad-api
-      - GOMEMLIMIT=256MiB
-      - GOGC=50
+      - GOMEMLIMIT=1700MiB
+      - GOGC=100
+      - READ_REPLICA_DSN1=postgres://replica_user:replica_pass@patroni-1:5432/bhukkad?sslmode=require
+      - READ_REPLICA_DSN2=postgres://replica_user:replica_pass@patroni-2:5432/bhukkad?sslmode=require
+      - READ_REPLICA_DSN3=postgres://replica_user:replica_pass@patroni-3:5432/bhukkad?sslmode=require
+      - READ_REPLICA_WEIGHT=[1,1,1]
+      - READ_MAX_CONNS=100
+      - READ_MIN_CONNS=25
     depends_on:
       postgres:
         condition: service_healthy
@@ -351,17 +419,14 @@ services:
     networks:
       - bhukkad-prod
     deploy:
-      replicas: 3
+      replicas: 6
       resources:
         limits:
-          memory: 512m
+          cpus: "4.0"
+          memory: 2G
         reservations:
-          memory: 256m
-    logging:
-      driver: "json-file"
-      options:
-        max-size: "10m"
-        max-file: "5"
+          cpus: "2.0"
+          memory: 1G
 
   gateway:
     build:
@@ -378,11 +443,11 @@ services:
       - REDIS_SENTINEL_MASTER=mymaster
       - KAFKA_BROKERS=kafka:9092,kafka-2:9092,kafka-3:9092
       - JWKS_URL=http://identity:8080/.well-known/jwks.json
-      - VAULT_ADDR=http://vault:8200
+      - VAULT_ADDR=https://vault-1:8200
       - JWT_ISSUER=bhukkad-auth
       - JWT_AUDIENCE=bhukkad-api
-      - GOMEMLIMIT=256MiB
-      - GOGC=50
+      - GOMEMLIMIT=1700MiB
+      - GOGC=100
     depends_on:
       - identity
       - redis
@@ -390,12 +455,14 @@ services:
     networks:
       - bhukkad-prod
     deploy:
-      replicas: 3
+      replicas: 6
       resources:
         limits:
-          memory: 512m
+          cpus: "4.0"
+          memory: 2G
         reservations:
-          memory: 256m
+          cpus: "2.0"
+          memory: 1G
 
   auth:
     build:
@@ -411,11 +478,17 @@ services:
       - REDIS_SENTINEL_MASTER=mymaster
       - KAFKA_BROKERS=kafka:9092,kafka-2:9092,kafka-3:9092
       - JWKS_URL=http://identity:8080/.well-known/jwks.json
-      - VAULT_ADDR=http://vault:8200
+      - VAULT_ADDR=https://vault-1:8200
       - JWT_ISSUER=bhukkad-auth
       - JWT_AUDIENCE=bhukkad-api
-      - GOMEMLIMIT=256MiB
-      - GOGC=50
+      - GOMEMLIMIT=1700MiB
+      - GOGC=100
+      - READ_REPLICA_DSN1=postgres://replica_user:replica_pass@patroni-1:5432/bhukkad?sslmode=require
+      - READ_REPLICA_DSN2=postgres://replica_user:replica_pass@patroni-2:5432/bhukkad?sslmode=require
+      - READ_REPLICA_DSN3=postgres://replica_user:replica_pass@patroni-3:5432/bhukkad?sslmode=require
+      - READ_REPLICA_WEIGHT=[1,1,1]
+      - READ_MAX_CONNS=100
+      - READ_MIN_CONNS=25
     depends_on:
       postgres:
         condition: service_healthy
@@ -428,7 +501,14 @@ services:
     networks:
       - bhukkad-prod
     deploy:
-      replicas: 3
+      replicas: 6
+      resources:
+        limits:
+          cpus: "4.0"
+          memory: 2G
+        reservations:
+          cpus: "2.0"
+          memory: 1G
 
   tenant:
     build:
@@ -443,8 +523,14 @@ services:
       - KAFKA_BROKERS=kafka:9092,kafka-2:9092,kafka-3:9092
       - JWT_ISSUER=bhukkad-tenant
       - JWT_AUDIENCE=bhukkad-api
-      - GOMEMLIMIT=128MiB
-      - GOGC=50
+      - GOMEMLIMIT=850MiB
+      - GOGC=100
+      - READ_REPLICA_DSN1=postgres://replica_user:replica_pass@patroni-1:5432/bhukkad?sslmode=require
+      - READ_REPLICA_DSN2=postgres://replica_user:replica_pass@patroni-2:5432/bhukkad?sslmode=require
+      - READ_REPLICA_DSN3=postgres://replica_user:replica_pass@patroni-3:5432/bhukkad?sslmode=require
+      - READ_REPLICA_WEIGHT=[1,1,1]
+      - READ_MAX_CONNS=50
+      - READ_MIN_CONNS=10
     depends_on:
       postgres:
         condition: service_healthy
@@ -455,7 +541,14 @@ services:
     networks:
       - bhukkad-prod
     deploy:
-      replicas: 2
+      replicas: 4
+      resources:
+        limits:
+          cpus: "2.0"
+          memory: 1G
+        reservations:
+          cpus: "1.0"
+          memory: 512M
 
   # ==========================================
   # BUSINESS SERVICES (HA)
@@ -474,8 +567,8 @@ services:
       - KAFKA_BROKERS=kafka:9092,kafka-2:9092,kafka-3:9092
       - JWT_ISSUER=bhukkad-auth
       - JWT_AUDIENCE=bhukkad-api
-      - GOMEMLIMIT=512MiB
-      - GOGC=50
+      - GOMEMLIMIT=1700MiB
+      - GOGC=100
     depends_on:
       postgres:
         condition: service_healthy
@@ -486,7 +579,14 @@ services:
     networks:
       - bhukkad-prod
     deploy:
-      replicas: 3
+      replicas: 6
+      resources:
+        limits:
+          cpus: "4.0"
+          memory: 2G
+        reservations:
+          cpus: "2.0"
+          memory: 1G
 
   commerce:
     build:
@@ -504,8 +604,9 @@ services:
       - JWT_ISSUER=bhukkad-auth
       - JWT_AUDIENCE=bhukkad-api
       - COMMERCE_PORT=8103
-      - GOMEMLIMIT=512MiB
-      - GOGC=50
+      - GOMEMLIMIT=1700MiB
+      - GOGC=100
+      - DB_MAX_CONNS=350
     depends_on:
       postgres:
         condition: service_healthy
@@ -516,7 +617,14 @@ services:
     networks:
       - bhukkad-prod
     deploy:
-      replicas: 3
+      replicas: 8
+      resources:
+        limits:
+          cpus: "4.0"
+          memory: 2G
+        reservations:
+          cpus: "2.0"
+          memory: 1G
 
   engagement:
     build:
@@ -534,11 +642,11 @@ services:
       - JWT_ISSUER=bhukkad-auth
       - JWT_AUDIENCE=bhukkad-api
       - JWKS_URL=http://identity:8080/.well-known/jwks.json
-      - VAULT_ADDR=http://vault:8200
+      - VAULT_ADDR=https://vault-1:8200
       - COMMERCE_SERVICE_URL=http://commerce:8103
       - CATALOG_SERVICE_URL=http://catalog:8080
-      - GOMEMLIMIT=512MiB
-      - GOGC=50
+      - GOMEMLIMIT=1700MiB
+      - GOGC=100
     depends_on:
       postgres:
         condition: service_healthy
@@ -551,7 +659,14 @@ services:
     networks:
       - bhukkad-prod
     deploy:
-      replicas: 3
+      replicas: 4
+      resources:
+        limits:
+          cpus: "4.0"
+          memory: 2G
+        reservations:
+          cpus: "2.0"
+          memory: 1G
 
   admin:
     build:
@@ -567,8 +682,8 @@ services:
       - JWT_ISSUER=bhukkad-auth
       - JWT_AUDIENCE=bhukkad-api
       - PORT=8102
-      - GOMEMLIMIT=256MiB
-      - GOGC=50
+      - GOMEMLIMIT=850MiB
+      - GOGC=100
     depends_on:
       postgres:
         condition: service_healthy
@@ -579,7 +694,14 @@ services:
     networks:
       - bhukkad-prod
     deploy:
-      replicas: 2
+      replicas: 4
+      resources:
+        limits:
+          cpus: "2.0"
+          memory: 1G
+        reservations:
+          cpus: "1.0"
+          memory: 512M
 
   notification:
     build:
@@ -594,8 +716,8 @@ services:
       - KAFKA_BROKERS=kafka:9092,kafka-2:9092,kafka-3:9092
       - JWT_ISSUER=bhukkad-notification
       - JWT_AUDIENCE=bhukkad-api
-      - GOMEMLIMIT=256MiB
-      - GOGC=50
+      - GOMEMLIMIT=850MiB
+      - GOGC=100
     depends_on:
       postgres:
         condition: service_healthy
@@ -606,7 +728,14 @@ services:
     networks:
       - bhukkad-prod
     deploy:
-      replicas: 2
+      replicas: 6
+      resources:
+        limits:
+          cpus: "4.0"
+          memory: 1G
+        reservations:
+          cpus: "2.0"
+          memory: 512M
 
 networks:
   bhukkad-prod:

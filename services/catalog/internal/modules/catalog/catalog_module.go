@@ -44,7 +44,7 @@ func NewCatalogModule(db interface{}, cfg *config.Config, tracer trace.Tracer) *
 	
 	// Create handler with minimal dependencies
 	// authSvc can be nil for now, metrics can be nil, tracer from otel
-	h := handler.NewCatalogHandler(svc, nil, nil, tracer)
+	h := handler.NewCatalogHandler(svc, nil, nil, tracer, nil)
 
 	return &CatalogModule{
 		Handler:   h,

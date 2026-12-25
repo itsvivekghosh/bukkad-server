@@ -23,7 +23,7 @@ func TestCatalogHandler_Construction(t *testing.T) {
 	mockAuth.On("RequireAnyRoleMiddleware", mock.Anything).Return(func(c *fiber.Ctx) error { return c.Next() }).Maybe()
 
 	mockSvc := new(MockCatalogService)
-	handler := NewCatalogHandler(mockSvc, mockAuth, nil, nil)
+	handler := NewCatalogHandler(mockSvc, mockAuth, nil, nil, nil)
 
 	assert.NotNil(t, handler)
 	assert.NotNil(t, handler.RestaurantHandler)
@@ -47,7 +47,7 @@ func TestCatalogHandler_SetAuthzEngine(t *testing.T) {
 	mockAuth.On("RequireAnyRoleMiddleware", mock.Anything).Return(func(c *fiber.Ctx) error { return c.Next() })
 
 	mockSvc := new(MockCatalogService)
-	handler := NewCatalogHandler(mockSvc, mockAuth, nil, nil)
+	handler := NewCatalogHandler(mockSvc, mockAuth, nil, nil, nil)
 
 	engine := &authz.PolicyEngine{}
 	handler.SetAuthzEngine(engine)
@@ -71,7 +71,7 @@ func TestCatalogHandler_RegisterRoutes(t *testing.T) {
 	mockAuth.On("RequireAnyRoleMiddleware", mock.Anything).Return(func(c *fiber.Ctx) error { return c.Next() })
 
 	mockSvc := new(MockCatalogService)
-	handler := NewCatalogHandler(mockSvc, mockAuth, nil, nil)
+	handler := NewCatalogHandler(mockSvc, mockAuth, nil, nil, nil)
 
 	app := fiber.New()
 	handler.RegisterRoutes(app)
@@ -143,7 +143,7 @@ func TestCatalogHandler_ParseLocalsUserID(t *testing.T) {
 	mockAuth.On("RequireAnyRoleMiddleware", mock.Anything).Return(func(c *fiber.Ctx) error { return c.Next() })
 
 	mockSvc := new(MockCatalogService)
-	_ = NewCatalogHandler(mockSvc, mockAuth, nil, nil)
+	_ = NewCatalogHandler(mockSvc, mockAuth, nil, nil, nil)
 
 	app := fiber.New()
 	app.Get("/test", func(c *fiber.Ctx) error {
@@ -167,7 +167,7 @@ func TestCatalogHandler_ParseLocalsUserID_UUID(t *testing.T) {
 	mockAuth.On("RequireAnyRoleMiddleware", mock.Anything).Return(func(c *fiber.Ctx) error { return c.Next() })
 
 	mockSvc := new(MockCatalogService)
-	_ = NewCatalogHandler(mockSvc, mockAuth, nil, nil)
+	_ = NewCatalogHandler(mockSvc, mockAuth, nil, nil, nil)
 
 	app := fiber.New()
 	app.Get("/test", func(c *fiber.Ctx) error {
@@ -192,7 +192,7 @@ func TestCatalogHandler_ParseLocalsUserID_Invalid(t *testing.T) {
 	mockAuth.On("RequireAnyRoleMiddleware", mock.Anything).Return(func(c *fiber.Ctx) error { return c.Next() })
 
 	mockSvc := new(MockCatalogService)
-	_ = NewCatalogHandler(mockSvc, mockAuth, nil, nil)
+	_ = NewCatalogHandler(mockSvc, mockAuth, nil, nil, nil)
 
 	app := fiber.New()
 	app.Get("/test", func(c *fiber.Ctx) error {
@@ -216,7 +216,7 @@ func TestCatalogHandler_ParseLocalsUserID_Missing(t *testing.T) {
 	mockAuth.On("RequireAnyRoleMiddleware", mock.Anything).Return(func(c *fiber.Ctx) error { return c.Next() })
 
 	mockSvc := new(MockCatalogService)
-	_ = NewCatalogHandler(mockSvc, mockAuth, nil, nil)
+	_ = NewCatalogHandler(mockSvc, mockAuth, nil, nil, nil)
 
 	app := fiber.New()
 	app.Get("/test", func(c *fiber.Ctx) error {
@@ -239,7 +239,7 @@ func TestCatalogHandler_StartSpan(t *testing.T) {
 	mockAuth.On("RequireAnyRoleMiddleware", mock.Anything).Return(func(c *fiber.Ctx) error { return c.Next() })
 
 	mockSvc := new(MockCatalogService)
-	handler := NewCatalogHandler(mockSvc, mockAuth, nil, nil)
+	handler := NewCatalogHandler(mockSvc, mockAuth, nil, nil, nil)
 
 	ctx := context.Background()
 	ctx, span := handler.startSpan(ctx, "TestOperation")
@@ -254,7 +254,7 @@ func TestCatalogHandler_Routes_Ordering(t *testing.T) {
 	mockAuth.On("RequireAnyRoleMiddleware", mock.Anything).Return(func(c *fiber.Ctx) error { return c.Next() })
 
 	mockSvc := new(MockCatalogService)
-	handler := NewCatalogHandler(mockSvc, mockAuth, nil, nil)
+	handler := NewCatalogHandler(mockSvc, mockAuth, nil, nil, nil)
 
 	app := fiber.New()
 	handler.RegisterRoutes(app)
@@ -285,7 +285,7 @@ func TestCatalogHandler_NilService(t *testing.T) {
 	mockAuth.On("RequireAnyRoleMiddleware", mock.Anything).Return(func(c *fiber.Ctx) error { return c.Next() })
 
 	var mockSvc service.CatalogServiceInterface = nil
-	handler := NewCatalogHandler(mockSvc, mockAuth, nil, nil)
+	handler := NewCatalogHandler(mockSvc, mockAuth, nil, nil, nil)
 	assert.NotNil(t, handler)
 	assert.NotNil(t, handler.RestaurantHandler)
 	// Sub-handlers should be created but with nil service
@@ -298,7 +298,7 @@ func TestCatalogHandler_MockServiceCalls(t *testing.T) {
 	mockAuth.On("RequireAnyRoleMiddleware", mock.Anything).Return(func(c *fiber.Ctx) error { return c.Next() })
 
 	mockSvc := new(MockCatalogService)
-	handler := NewCatalogHandler(mockSvc, mockAuth, nil, nil)
+	handler := NewCatalogHandler(mockSvc, mockAuth, nil, nil, nil)
 
 	app := fiber.New()
 	handler.RegisterRoutes(app)
@@ -353,7 +353,7 @@ func TestCatalogHandler_ConcurrentRequests(t *testing.T) {
 	mockAuth.On("RequireAnyRoleMiddleware", mock.Anything).Return(func(c *fiber.Ctx) error { return c.Next() })
 
 	mockSvc := new(MockCatalogService)
-	handler := NewCatalogHandler(mockSvc, mockAuth, nil, nil)
+	handler := NewCatalogHandler(mockSvc, mockAuth, nil, nil, nil)
 
 	app := fiber.New()
 	handler.RegisterRoutes(app)

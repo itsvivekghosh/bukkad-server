@@ -38,7 +38,7 @@ func NewContainer(cfg *config.Config, db *pgxpool.Pool) *Container {
 
 	eventPublisher := events.NewEventPublisher(cfg.Kafka.Brokers, cfg.Kafka.Topic)
 	notificationHandler := http.NewNotificationHandler(notificationService)
-	notificationConsumer := consumer.NewNotificationConsumer(cfg.Kafka.Brokers, cfg.Kafka.Topic, cfg.Kafka.GroupID, notificationService)
+	notificationConsumer := consumer.NewNotificationConsumer(cfg.Kafka.Brokers, cfg.Kafka.Topic, cfg.Kafka.GroupID, notificationService, 12)
 
 	return &Container{
 		Config:              cfg,

@@ -20,7 +20,7 @@ func TestNotificationConsumer_Start(t *testing.T) {
 	templateRepo := mocks.NewTemplateRepository(t)
 	svc := service.NewNotificationService(notificationRepo, templateRepo, nil)
 
-	consumer := NewNotificationConsumer([]string{"localhost:9092"}, "notifications", "test-group", svc)
+	consumer := NewNotificationConsumer([]string{"localhost:9092"}, "notifications", "test-group", svc, 3)
 	require.NotNil(t, consumer)
 
 	err := consumer.Close()
@@ -32,7 +32,7 @@ func TestNotificationConsumer_Close(t *testing.T) {
 	templateRepo := mocks.NewTemplateRepository(t)
 	svc := service.NewNotificationService(notificationRepo, templateRepo, nil)
 
-	consumer := NewNotificationConsumer([]string{"localhost:9092"}, "notifications", "test-group", svc)
+	consumer := NewNotificationConsumer([]string{"localhost:9092"}, "notifications", "test-group", svc, 3)
 	err := consumer.Close()
 	assert.NoError(t, err)
 }

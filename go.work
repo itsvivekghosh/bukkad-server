@@ -14,4 +14,6 @@ use (
 	./services/notification
 	./services/platform-lib
 	./services/tenant
+	./tests/e2e
+	./tests/contracts
 )

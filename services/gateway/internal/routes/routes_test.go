@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"regexp"
+	"strings"
 	"testing"
 	"time"
 
@@ -633,6 +634,11 @@ func TestRouteConfig_RegexRewritePatterns(t *testing.T) {
 				// Exact match
 				assert.True(t, re.MatchString("/api/v1/identity/login"), "regex %s should match /api/v1/identity/login", cfg.RegexRewrite)
 				assert.False(t, re.MatchString("/api/v1/identity/login/test"), "regex %s should not match /api/v1/identity/login/test", cfg.RegexRewrite)
+			} else if strings.HasPrefix(cfg.RegexRewrite, "^/api/v1/identity/mfa/") && strings.HasSuffix(cfg.RegexRewrite, "$") {
+				// MFA routes: exact match
+				exactPath := strings.TrimSuffix(strings.TrimPrefix(cfg.RegexRewrite, "^"), "$")
+				assert.True(t, re.MatchString(exactPath), "regex %s should match %s", cfg.RegexRewrite, exactPath)
+				assert.False(t, re.MatchString(exactPath+"/test"), "regex %s should not match %s/test", cfg.RegexRewrite, exactPath)
 			} else if cfg.RegexRewrite == "^/api/v1/customers/[0-9]+/reorder/[0-9]+$" {
 				// Reorder route: matches /api/v1/customers/{id}/reorder/{id}
 				assert.True(t, re.MatchString("/api/v1/customers/123/reorder/456"), "regex %s should match /api/v1/customers/123/reorder/456", cfg.RegexRewrite)

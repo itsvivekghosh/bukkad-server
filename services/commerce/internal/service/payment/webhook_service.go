@@ -16,6 +16,8 @@ import (
 	"github.com/shopspring/decimal"
 )
 
+const paymentWebhookTopic = "notifications"
+
 type WebhookService struct {
 	repo      *payment_repo.Repository
 	kafka     *kafka.Producer
@@ -101,7 +103,11 @@ func (s *WebhookService) ProcessRazorpayWebhook(ctx context.Context, payload []b
 		if entity.Amount > 0 {
 			payment.GatewayAmount = decimal.NewFromInt(entity.Amount).Div(decimal.NewFromInt(100))
 		}
-		return s.repo.UpdatePayment(ctx, payment)
+		if err := s.repo.UpdatePayment(ctx, payment); err != nil {
+			return err
+		}
+		s.publishWebhookEvent(ctx, eventType, payload)
+		return nil
 	case "payment.failed":
 		entity := event.Payload.Payment.Entity
 		payment, err := s.findPayment(ctx, entity.ID, entity.OrderID)
@@ -113,7 +119,11 @@ func (s *WebhookService) ProcessRazorpayWebhook(ctx context.Context, payload []b
 		payment.GatewayPaymentID = entity.ID
 		payment.GatewayOrderID = entity.OrderID
 		payment.PaymentGatewayResponse = entity.ErrorDescription
-		return s.repo.UpdatePayment(ctx, payment)
+		if err := s.repo.UpdatePayment(ctx, payment); err != nil {
+			return err
+		}
+		s.publishWebhookEvent(ctx, eventType, payload)
+		return nil
 	case "refund.created":
 		entity := event.Payload.Refund.Entity
 		original, err := s.findPayment(ctx, entity.PaymentID, "")
@@ -135,13 +145,34 @@ func (s *WebhookService) ProcessRazorpayWebhook(ctx context.Context, payload []b
 			GatewayPaymentID: entity.PaymentID,
 			CompletedAt:    &now,
 		}
-		_, err = s.repo.CreatePayment(ctx, refund)
-		return err
+		if _, err := s.repo.CreatePayment(ctx, refund); err != nil {
+			return err
+		}
+		s.publishWebhookEvent(ctx, eventType, payload)
+		return nil
 	case "refund.failed":
+		s.publishWebhookEvent(ctx, eventType, payload)
 		return nil
 	default:
+		s.publishWebhookEvent(ctx, eventType, payload)
 		return nil
 	}
+}
+
+// publishWebhookEvent publishes the processed webhook event to Kafka for
+// downstream consumers (notifications, order status updates, etc.). A failure
+// to publish is logged but does not block the webhook response.
+func (s *WebhookService) publishWebhookEvent(ctx context.Context, eventType string, payload []byte) {
+	if s.kafka == nil {
+		return
+	}
+	msg := map[string]interface{}{
+		"event_type": eventType,
+		"payload":    json.RawMessage(payload),
+		"processed_at": time.Now().UTC(),
+	}
+	value, _ := json.Marshal(msg)
+	_ = s.kafka.Write(ctx, []byte(eventType), value)
 }
 
 func (s *WebhookService) VerifyAndProcess(ctx context.Context, payload []byte, signature string, eventType string) error {

@@ -1,0 +1,36 @@
+# Database Sharding Configuration
+# Defines database shards for horizontal scaling
+
+[shards]
+  [shards.shard_1]
+    id = 1
+    name = "commerce_shard_1"
+    host = "commerce-db-1.bhukkad.internal"
+    port = 5432
+    database = "commerce_shard_1"
+    user = "bhukkad"
+    password = "bhukkad_pass"
+
+  [shards.shard_2]
+    id = 2
+    name = "commerce_shard_2"
+    host = "commerce-db-2.bhukkad.internal"
+    port = 5432
+    database = "commerce_shard_2"
+    user = "bhukkad"
+    password = "bhukkad_pass"
+
+  [shards.shard_3]
+    id = 3
+    name = "commerce_shard_3"
+    host = "commerce-db-3.bhukkad.internal"
+    port = 5432
+    database = "commerce_shard_3"
+    user = "bhukkad"
+    password = "bhukkad_pass"
+
+[sharding]
+  # Default sharding key
+  key = "restaurant_id"
+  # Number of shards
+  count = 3
